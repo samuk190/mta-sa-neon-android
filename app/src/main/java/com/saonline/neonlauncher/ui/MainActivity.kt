@@ -88,12 +88,16 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        FullscreenWindows.apply(window, binding.root)
         EngineDiagnostics.checkForFailure(this)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) EngineDiagnostics.checkForFailure(this)
+        if (hasFocus) {
+            FullscreenWindows.apply(window, binding.root)
+            EngineDiagnostics.checkForFailure(this)
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -144,16 +148,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyWindowInsets() {
-        WindowCompat.getInsetsController(window, binding.root).apply {
-            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            hide(WindowInsetsCompat.Type.systemBars())
-        }
+        FullscreenWindows.apply(window, binding.root)
         ViewCompat.setOnApplyWindowInsetsListener(binding.rootLayout) { _, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
-            binding.rootLayout.updatePadding(top = bars.top, bottom = bars.bottom)
-            binding.dock.updatePadding(left = bars.left, right = bars.right)
+            val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            // Keep the wallpaper edge-to-edge across cutouts; inset only interactive foreground containers.
+            binding.fragmentContainer.updatePadding(top = cutout.top)
+            binding.dock.updatePadding(
+                left = cutout.left,
+                right = cutout.right,
+                bottom = maxOf(cutout.bottom, ime.bottom)
+            )
             insets
         }
+        ViewCompat.requestApplyInsets(binding.rootLayout)
     }
 
     private fun setupNavigation(saved: Bundle?) {

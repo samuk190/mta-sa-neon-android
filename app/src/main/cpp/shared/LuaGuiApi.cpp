@@ -116,8 +116,7 @@ uint32_t g_focused = 0;
 
 // Desktop CGUI_Impl starts in INPUTMODE_NO_BINDS_ON_EDIT (CGUI_Impl.cpp:76, 343-387).
 // guiGetInputEnabled is then false until an edit has focus, or guiSetInputEnabled(true)
-// selects INPUTMODE_NO_BINDS. Bind blocking is not wired: this mode is only what
-// guiGetInputEnabled reads. Nothing on the phone drops key binds from it.
+// selects INPUTMODE_NO_BINDS. GuiBlocksBinds() suppresses key binds in LuaVMStub::ApplyKeyEvents.
 enum class InputMode { AllowBinds, NoBinds, NoBindsOnEdit };
 InputMode g_inputMode = InputMode::NoBindsOnEdit;
 // onClientGUIFocus / onClientGUIBlur. Set by the VM when it can fire Lua events.
@@ -879,6 +878,18 @@ static void DrawBranch(std::string& out, uint32_t parent) {
             const GuiElement* panel = element->parent ? Find(element->parent) : nullptr;
             if (!panel || panel->type != "gui-tabpanel" || panel->tab != id) continue;
         }
+        if (element->type == "gui-scrollpane") {
+            const Box clip = ScreenBox(id);
+            if (clip.w > 0.0 && clip.h > 0.0) {
+                char line[128];
+                std::snprintf(line, sizeof(line), "S %.1f %.1f %.1f %.1f\n",
+                              clip.x, clip.y, clip.x + clip.w, clip.y + clip.h);
+                out += line;
+                DrawBranch(out, id);
+                out += "E\n";
+            }
+            continue;
+        }
         DrawBranch(out, id);
     }
 }
@@ -918,6 +929,7 @@ uint32_t PickBranch(uint32_t parent, double x, double y) {
             const GuiElement* panel = element->parent ? Find(element->parent) : nullptr;
             if (panel && panel->type == "gui-tabpanel" && panel->tab != id) continue;
         }
+        if (element->type == "gui-scrollpane" && !BoxContains(ScreenBox(id), x, y)) continue;
         if (const uint32_t child = PickBranch(id, x, y)) hit = child;
     }
     return hit;
@@ -1804,6 +1816,12 @@ static int GuiSetSize(lua_State* L) {
         element->w = width;
         element->h = height;
         element->relSize = relative;
+        if (element->type == "gui-browser" && element->browserId != 0) {
+            const Box box = ScreenBox(id);
+            BrowserResizeFromGui(element->browserId,
+                                 static_cast<unsigned>(std::max(1.0, std::round(box.w))),
+                                 static_cast<unsigned>(std::max(1.0, std::round(box.h))));
+        }
         ActiveVmFireElementEvent(L, "onClientGUISize", id, 0);
     }
     lua_pushboolean(L, 1);
@@ -3301,6 +3319,23 @@ static int GuiGridListGetSelectionMode(lua_State* L) {
     const GuiElement* grid = Find(id);
     lua_pushinteger(L, grid ? grid->gridMode : 0);
     return 1;
+}
+
+void GuiHandleMouseMove(uint32_t id, double x, double y) {
+    const GuiElement* element = Find(id);
+    if (!element || !EffectivelyVisible(*element) || !EffectivelyEnabled(*element)) return;
+    if (element->type != "gui-browser" || !element->browserId) return;
+    const Box box = ScreenBox(id);
+    if (x < box.x || x > box.x + box.w || y < box.y || y > box.y + box.h) return;
+    BrowserInjectGuiMove(element->browserId,
+                         static_cast<int>(x - box.x), static_cast<int>(y - box.y));
+}
+
+void GuiHandleMouseWheel(uint32_t id, int upOrDown) {
+    const GuiElement* element = Find(id);
+    if (!element || !EffectivelyVisible(*element) || !EffectivelyEnabled(*element)) return;
+    if (element->type != "gui-browser" || !element->browserId) return;
+    BrowserInjectGuiWheel(element->browserId, upOrDown >= 0 ? 40 : -40);
 }
 
 void GuiHandleClick(uint32_t id, double x, double y) {

@@ -1117,13 +1117,15 @@ int DxGetStatus(lua_State* L) {
     auto text = [&](const char* key, const char* value) { lua_pushstring(L, value); lua_setfield(L, -2, key); };
     auto number = [&](const char* key, double value) { lua_pushnumber(L, value); lua_setfield(L, -2, key); };
     auto flag = [&](const char* key, bool value) { lua_pushboolean(L, value ? 1 : 0); lua_setfield(L, -2, key); };
+    const double totalRamMb = MemInfoMb("MemTotal");
+    const double vramMb = std::clamp(std::floor(totalRamMb / 4.0), 256.0, 2048.0);
     text("TestMode", kTestModes[g_testMode]);
     text("VideoCardName", "Android");
-    number("VideoCardRAM", 0);
-    text("VideoCardPSVersion", "0");
-    number("VideoCardMaxAnisotropy", 0);
-    number("VideoCardNumRenderTargets", 0);
-    number("VideoMemoryFreeForMTA", 0);
+    number("VideoCardRAM", vramMb);
+    text("VideoCardPSVersion", "3.0");
+    number("VideoCardMaxAnisotropy", 4);
+    number("VideoCardNumRenderTargets", 4);
+    number("VideoMemoryFreeForMTA", std::floor(vramMb / 2.0));
     number("VideoMemoryUsedByFonts", 0);
     number("VideoMemoryUsedByTextures", 0);
     number("VideoMemoryUsedByRenderTargets", 0);
@@ -1132,7 +1134,7 @@ int DxGetStatus(lua_State* L) {
     number("SettingFXQuality", 0);
     number("SettingDrawDistance", 0);
     flag("SettingVolumetricShadows", false);
-    number("SettingStreamingVideoMemoryForGTA", 0);
+    number("SettingStreamingVideoMemoryForGTA", 256);
     flag("AllowScreenUpload", false);
     text("DepthBufferFormat", "unknown");
     flag("UsingDepthBuffer", false);
@@ -1149,7 +1151,7 @@ int DxGetStatus(lua_State* L) {
     flag("SettingBlur", false);
     flag("SettingCoronaReflections", false);
     flag("SettingDynamicPedShadows", false);
-    number("TotalPhysicalMemory", MemInfoMb("MemTotal"));
+    number("TotalPhysicalMemory", totalRamMb);
     text("SettingDebugMode", "Default");
     return 1;
 }

@@ -101,9 +101,23 @@ public final class GameSettingsView extends FrameLayout {
         scroll.addView(list);
         card.addView(scroll, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f));
 
-        int width = Math.min(dp(620), getResources().getDisplayMetrics().widthPixels - dp(32));
-        int height = getResources().getDisplayMetrics().heightPixels - dp(32);
-        addView(card, new LayoutParams(width, height, Gravity.CENTER));
+        int basePad = dp(16);
+        setPadding(basePad, basePad, basePad, basePad);
+        addView(card, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.CENTER));
+        addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int availW = Math.max(1, (right - left) - getPaddingLeft() - getPaddingRight());
+            int desiredW = Math.min(dp(620), availW);
+            LayoutParams lp = (LayoutParams) card.getLayoutParams();
+            if (lp.width != desiredW) {
+                lp.width = desiredW;
+                card.setLayoutParams(lp);
+            }
+        });
+    }
+
+    public void setCutoutInsets(int left, int top, int right, int bottom) {
+        int basePad = dp(16);
+        setPadding(basePad + left, basePad + top, basePad + right, basePad + bottom);
     }
 
     /** Rebuilds the rows from the live values. Call each time the screen opens. */

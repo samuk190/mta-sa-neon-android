@@ -9,9 +9,14 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.InputDevice;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.webkit.ConsoleMessage;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -19,6 +24,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -28,12 +34,38 @@ import java.util.Map;
 
 /**
  * Offscreen Android WebView backend for MTA CLuaBrowserDefs (createBrowser, guiCreateBrowser).
- * Renders each active WebView into MtaDxView.MEMORY under key "tx:<browserId>" so dxDrawImage,
- * dxDrawImageSection, and gui-browser elements display live web content.
+ * Attaches WebViews to an offscreen host container inside the Activity window so Chromium's
+ * compositor and requestAnimationFrame stay active, and double-buffers captured frames into
+ * MtaDxView.MEMORY under key "tx:<browserId>" with zero per-frame bitmap allocations.
  */
 final class BrowserEngine {
     private static final String TAG = "NeonBrowser";
     private static final long CAPTURE_INTERVAL_MS = 33L;
+    private static final String MTA_BRIDGE_SHIM =
+            "(function(){"
+            + "if(!window.mta)window.mta={};"
+            + "if(!window.mta.triggerEvent){"
+            + "window.mta.triggerEvent=function(name){"
+            + "var args=[];"
+            + "for(var i=1;i<arguments.length;i++)args.push(arguments[i]);"
+            + "if(window.__mtaNativeBridge&&window.__mtaNativeBridge.triggerEvent){"
+            + "window.__mtaNativeBridge.triggerEvent(String(name),JSON.stringify(args));"
+            + "}"
+            + "};"
+            + "}"
+            + "})();";
+
+    private static final String MTA_INPUT_FOCUS_SHIM =
+            "(function(){"
+            + "if(window.__mtaFocusHooked)return;window.__mtaFocusHooked=true;"
+            + "function isEd(el){if(!el)return false;var t=(el.tagName||'').toLowerCase();"
+            + "if(t==='textarea')return true;"
+            + "if(t==='input'){var ty=(el.type||'text').toLowerCase();"
+            + "return ty!=='button'&&ty!=='submit'&&ty!=='reset'&&ty!=='checkbox'&&ty!=='radio'&&ty!=='range'&&ty!=='color'&&ty!=='file';}"
+            + "return !!el.isContentEditable;}"
+            + "document.addEventListener('focusin',function(e){if(window.__mtaNativeBridge&&window.__mtaNativeBridge.onInputFocusChanged)window.__mtaNativeBridge.onInputFocusChanged(isEd(e.target));},true);"
+            + "document.addEventListener('focusout',function(){setTimeout(function(){if(window.__mtaNativeBridge&&window.__mtaNativeBridge.onInputFocusChanged)window.__mtaNativeBridge.onInputFocusChanged(isEd(document.activeElement));},0);},true);"
+            + "})();";
 
     interface Callbacks {
         void onLoadingStart(int id, String url, boolean mainFrame);
@@ -41,11 +73,37 @@ final class BrowserEngine {
         void onLoadingFailed(int id, String url, int errorCode, String description);
         void onSourceReady(int id, String html);
         void onConsoleMessage(int id, String message);
+        void onJsEvent(int id, String eventName, String argsJson);
+        void onInputFocusChanged(int id, boolean gainedFocus);
+    }
+
+    private final class MtaJsBridge {
+        private final int browserId;
+        private final boolean allowEvents;
+
+        MtaJsBridge(int browserId, boolean allowEvents) {
+            this.browserId = browserId;
+            this.allowEvents = allowEvents;
+        }
+
+        @JavascriptInterface
+        public void triggerEvent(String eventName, String argsJson) {
+            if (released || !allowEvents || eventName == null || eventName.isEmpty()) return;
+            callbacks.onJsEvent(browserId, eventName, argsJson != null ? argsJson : "[]");
+        }
+
+        @JavascriptInterface
+        public void onInputFocusChanged(boolean gainedFocus) {
+            if (released) return;
+            callbacks.onInputFocusChanged(browserId, gainedFocus);
+        }
     }
 
     private static final class Slot {
         final int id;
         final WebView webView;
+        final boolean isLocal;
+        final boolean transparent;
         int width;
         int height;
         boolean paused;
@@ -53,16 +111,22 @@ final class BrowserEngine {
         int lastMouseY;
         boolean mouseDown;
         long downTimeMs;
+        final Bitmap[] buffers = new Bitmap[2];
+        final Canvas[] canvases = new Canvas[2];
+        int bufferIndex = 0;
 
-        Slot(int id, WebView webView, int width, int height) {
+        Slot(int id, WebView webView, int width, int height, boolean isLocal, boolean transparent) {
             this.id = id;
             this.webView = webView;
             this.width = width;
             this.height = height;
+            this.isLocal = isLocal;
+            this.transparent = transparent;
         }
     }
 
     private final Activity activity;
+    private final ViewGroup offscreenHost;
     private final File resourceCacheRoot;
     private final Callbacks callbacks;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
@@ -84,8 +148,9 @@ final class BrowserEngine {
         }
     };
 
-    BrowserEngine(Activity activity, File resourceCacheRoot, Callbacks callbacks) {
+    BrowserEngine(Activity activity, ViewGroup offscreenHost, File resourceCacheRoot, Callbacks callbacks) {
         this.activity = activity;
+        this.offscreenHost = offscreenHost;
         this.resourceCacheRoot = resourceCacheRoot;
         this.callbacks = callbacks;
     }
@@ -120,8 +185,9 @@ final class BrowserEngine {
                 int id = Integer.parseInt(parts[0]);
                 int w = Math.max(1, Math.min(4096, Integer.parseInt(parts[1])));
                 int h = Math.max(1, Math.min(4096, Integer.parseInt(parts[2])));
+                boolean isLocal = "1".equals(parts[3]);
                 boolean transparent = "1".equals(parts[4]);
-                createSlot(id, w, h, transparent);
+                createSlot(id, w, h, isLocal, transparent);
             } else if ("destroy".equals(verb)) {
                 int id = Integer.parseInt(rest);
                 Slot slot = slots.remove(id);
@@ -171,11 +237,17 @@ final class BrowserEngine {
                 if (slot != null) {
                     slot.lastMouseX = Integer.parseInt(parts[1]);
                     slot.lastMouseY = Integer.parseInt(parts[2]);
+                    long now = SystemClock.uptimeMillis();
                     if (slot.mouseDown) {
-                        long now = SystemClock.uptimeMillis();
                         MotionEvent ev = MotionEvent.obtain(slot.downTimeMs, now, MotionEvent.ACTION_MOVE,
                                 slot.lastMouseX, slot.lastMouseY, 0);
                         slot.webView.dispatchTouchEvent(ev);
+                        ev.recycle();
+                    } else {
+                        MotionEvent ev = MotionEvent.obtain(now, now, MotionEvent.ACTION_HOVER_MOVE,
+                                slot.lastMouseX, slot.lastMouseY, 0);
+                        ev.setSource(InputDevice.SOURCE_MOUSE);
+                        slot.webView.dispatchGenericMotionEvent(ev);
                         ev.recycle();
                     }
                 }
@@ -210,6 +282,17 @@ final class BrowserEngine {
                     int dx = Integer.parseInt(parts[2]);
                     slot.webView.scrollBy(-dx, -dy);
                 }
+            } else if ("key".equals(verb)) {
+                // "key|id|backspaces|specialKey|text"
+                String[] parts = rest.split("\\|", 4);
+                if (parts.length < 4) return;
+                Slot slot = slots.get(Integer.parseInt(parts[0]));
+                if (slot != null) {
+                    int backspaces = Integer.parseInt(parts[1]);
+                    String special = parts[2];
+                    String text = parts[3];
+                    injectKeyInput(slot, backspaces, special, text);
+                }
             } else if ("back".equals(verb)) {
                 Slot slot = slots.get(Integer.parseInt(rest));
                 if (slot != null && slot.webView.canGoBack()) slot.webView.goBack();
@@ -236,7 +319,8 @@ final class BrowserEngine {
                     boolean mobile = "1".equals(parts[2]) || "true".equalsIgnoreCase(parts[2]);
                     WebSettings ws = slot.webView.getSettings();
                     ws.setUseWideViewPort(!mobile);
-                    ws.setLoadWithOverviewMode(!mobile);
+                    ws.setLoadWithOverviewMode(false);
+                    slot.webView.setInitialScale(mobile ? 0 : 100);
                 }
             }
         } catch (Exception error) {
@@ -244,7 +328,56 @@ final class BrowserEngine {
         }
     }
 
-    private void createSlot(int id, int width, int height, boolean transparent) {
+    private static void injectKeyInput(Slot slot, int backspaces, String specialKey, String text) {
+        for (int i = 0; i < backspaces; i++) {
+            slot.webView.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL));
+            slot.webView.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL));
+        }
+        if (text != null && !text.isEmpty()) {
+            String escaped = escapeJsString(text);
+            String js = "(function(){"
+                    + "var el=document.activeElement;"
+                    + "if(!el)return;"
+                    + "var tag=(el.tagName||'').toLowerCase();"
+                    + "if(tag==='input'||tag==='textarea'){"
+                    + "var s=el.selectionStart||el.value.length,e=el.selectionEnd||el.value.length;"
+                    + "el.value=el.value.slice(0,s)+" + escaped + "+el.value.slice(e);"
+                    + "var pos=s+" + text.length() + ";"
+                    + "if(el.setSelectionRange)el.setSelectionRange(pos,pos);"
+                    + "el.dispatchEvent(new Event('input',{bubbles:true}));"
+                    + "}else if(el.isContentEditable){"
+                    + "document.execCommand('insertText',false," + escaped + ");"
+                    + "}"
+                    + "})();";
+            slot.webView.evaluateJavascript(js, null);
+        }
+        if ("enter".equals(specialKey)) {
+            slot.webView.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER));
+            slot.webView.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER));
+        } else if ("tab".equals(specialKey)) {
+            slot.webView.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_TAB));
+            slot.webView.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_TAB));
+        }
+    }
+
+    private static String escapeJsString(String raw) {
+        StringBuilder sb = new StringBuilder(raw.length() + 4);
+        sb.append('"');
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c == '\\') sb.append("\\\\");
+            else if (c == '"') sb.append("\\\"");
+            else if (c == '\n') sb.append("\\n");
+            else if (c == '\r') sb.append("\\r");
+            else if (c == '\t') sb.append("\\t");
+            else if (c < 0x20) sb.append(String.format(Locale.US, "\\u%04x", (int) c));
+            else sb.append(c);
+        }
+        sb.append('"');
+        return sb.toString();
+    }
+
+    private void createSlot(int id, int width, int height, boolean isLocal, boolean transparent) {
         Slot prev = slots.remove(id);
         if (prev != null) destroyWebView(prev);
 
@@ -256,6 +389,16 @@ final class BrowserEngine {
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
+        // Desktop CEF parity: 1 CSS pixel == 1 browser texture pixel regardless of Android screen density.
+        settings.setUseWideViewPort(true);
+        settings.setLoadWithOverviewMode(false);
+        webView.setInitialScale(100);
+
+        webView.addJavascriptInterface(new MtaJsBridge(id, isLocal), "__mtaNativeBridge");
+
+        if (offscreenHost != null) {
+            offscreenHost.addView(webView, new FrameLayout.LayoutParams(width, height));
+        }
 
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
@@ -269,11 +412,15 @@ final class BrowserEngine {
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                if (isLocal) view.evaluateJavascript(MTA_BRIDGE_SHIM, null);
+                view.evaluateJavascript(MTA_INPUT_FOCUS_SHIM, null);
                 callbacks.onLoadingStart(id, url != null ? url : "", true);
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
+                if (isLocal) view.evaluateJavascript(MTA_BRIDGE_SHIM, null);
+                view.evaluateJavascript(MTA_INPUT_FOCUS_SHIM, null);
                 Slot s = slots.get(id);
                 if (s != null && !s.paused) captureSlot(s);
                 callbacks.onDocumentReady(id, url != null ? url : "",
@@ -299,7 +446,7 @@ final class BrowserEngine {
         });
 
         layoutWebView(webView, width, height);
-        Slot slot = new Slot(id, webView, width, height);
+        Slot slot = new Slot(id, webView, width, height, isLocal, transparent);
         slots.put(id, slot);
         captureSlot(slot);
         if (!tickerRunning) {
@@ -322,7 +469,6 @@ final class BrowserEngine {
             relPath = p;
         }
         if (relPath == null || relPath.isEmpty() || relPath.contains("..")) return null;
-        // Strip leading "local/" if resource-relative lookup finds file directly under cache root.
         File candidate = new File(resourceCacheRoot, relPath);
         if (!candidate.isFile() && relPath.startsWith("local/")) {
             candidate = new File(resourceCacheRoot, relPath.substring(6));
@@ -330,8 +476,9 @@ final class BrowserEngine {
         if (!candidate.isFile()) return null;
         try {
             String canonRoot = resourceCacheRoot.getCanonicalPath();
+            String canonPrefix = canonRoot.endsWith(File.separator) ? canonRoot : (canonRoot + File.separator);
             String canonFile = candidate.getCanonicalPath();
-            if (!canonFile.startsWith(canonRoot)) return null;
+            if (!canonFile.startsWith(canonPrefix)) return null;
             return new WebResourceResponse(mimeForPath(canonFile), "UTF-8", new FileInputStream(candidate));
         } catch (Exception ignored) {
             return null;
@@ -354,6 +501,12 @@ final class BrowserEngine {
     }
 
     private static void layoutWebView(WebView webView, int width, int height) {
+        ViewGroup.LayoutParams lp = webView.getLayoutParams();
+        if (lp != null && (lp.width != width || lp.height != height)) {
+            lp.width = width;
+            lp.height = height;
+            webView.setLayoutParams(lp);
+        }
         int mw = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY);
         int mh = View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY);
         webView.measure(mw, mh);
@@ -362,17 +515,30 @@ final class BrowserEngine {
 
     private static void captureSlot(Slot slot) {
         try {
-            Bitmap bmp = Bitmap.createBitmap(slot.width, slot.height, Bitmap.Config.ARGB_8888);
-            Canvas canvas = new Canvas(bmp);
-            slot.webView.draw(canvas);
+            int idx = slot.bufferIndex;
+            Bitmap bmp = slot.buffers[idx];
+            if (bmp == null || bmp.isRecycled() || bmp.getWidth() != slot.width || bmp.getHeight() != slot.height) {
+                bmp = Bitmap.createBitmap(slot.width, slot.height, Bitmap.Config.ARGB_8888);
+                slot.buffers[idx] = bmp;
+                slot.canvases[idx] = new Canvas(bmp);
+            }
+            if (slot.transparent) bmp.eraseColor(Color.TRANSPARENT);
+            slot.webView.draw(slot.canvases[idx]);
             MtaDxView.putMemoryBitmap("tx:" + slot.id, bmp);
+            slot.bufferIndex = idx ^ 1;
         } catch (RuntimeException | OutOfMemoryError ignored) {
         }
     }
 
     private static void destroyWebView(Slot slot) {
         MtaDxView.removeMemoryBitmap("tx:" + slot.id);
+        slot.buffers[0] = null;
+        slot.buffers[1] = null;
+        slot.canvases[0] = null;
+        slot.canvases[1] = null;
         try {
+            ViewParent parent = slot.webView.getParent();
+            if (parent instanceof ViewGroup) ((ViewGroup) parent).removeView(slot.webView);
             slot.webView.stopLoading();
             slot.webView.loadUrl("about:blank");
             slot.webView.destroy();

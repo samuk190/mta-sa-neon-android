@@ -476,6 +476,10 @@ static void ApplyScriptInput(const ScriptInput& ev) {
         return;
     }
     if (tab) FireKey("tab");
+    if (const uint32_t focusedBrowser = BrowserFocusedId()) {
+        BrowserInjectInput(focusedBrowser, ev.text, ev.backspaces, ev.key);
+        return;
+    }
     if (!GuiKeyCapture()) return;
     for (int i = 0; i < ev.backspaces; ++i) FireKey("backspace");
     for (size_t i = 0; i < ev.text.size();) {
@@ -3245,6 +3249,7 @@ static void ApplyCursorEvent(const CursorEvent& ev) {
             }
         }
         if (hit && KnownClientElement(hit)) {
+            GuiHandleMouseMove(hit, ev.x, ev.y);
             lua_pushnumber(L, ev.x);
             lua_pushnumber(L, ev.y);
             ActiveVmFireElementEvent(L, "onClientMouseMove", hit, 2);
@@ -3296,6 +3301,7 @@ void ActiveVmOnMouseWheel(int upOrDown, float x, float y) {
     uint32_t hit = GuiPick(x, y);
     if (!hit) hit = g_guiHover;
     if (!hit || !KnownClientElement(hit)) return;
+    GuiHandleMouseWheel(hit, upOrDown);
     lua_pushinteger(L, upOrDown >= 0 ? 1 : -1);
     ActiveVmFireElementEvent(L, "onClientMouseWheel", hit, 1);
 }
@@ -3579,7 +3585,8 @@ std::string LuaVMStub::pumpDx(bool renderFrame) {
     // "K" line: a gui-edit has focus, or a script called guiSetInputEnabled(true), so the
     // activity opens the soft keyboard. EngineHostActivity reads that line.
     std::string out = GuiCursorShown() ? "C\n" + g_dx.frame : g_dx.frame;
-    const bool wantKeys = !g_imeDismissed && (GuiFocusedEdit() != 0 || (GuiCursorShown() && GuiKeyCapture()));
+    const bool wantKeys = !g_imeDismissed
+            && (GuiFocusedEdit() != 0 || BrowserHasInputFocus() || (GuiCursorShown() && GuiKeyCapture()));
     if (wantKeys) {
         const char* keyboard = GuiFocusedMemo() ? "K multiline\n" : "K\n";
         if (out.compare(0, 2, "C\n") == 0) out.insert(2, keyboard);
@@ -3591,9 +3598,11 @@ std::string LuaVMStub::pumpDx(bool renderFrame) {
         const std::string viewport = "V " + std::to_string(g_dx.screenW) + " " + std::to_string(g_dx.screenH) + "\n";
         out.insert(out.compare(0, 2, "C\n") == 0 ? 2 : 0, viewport);
     }
-    if (out.size() > 24000) {
+    // Match MtaDxView's DxFrameQueue(200000) cap so complex HUDs/GUIs/postGUI frames are not truncated at 24 KB.
+    constexpr size_t kMaxDxFrameBytes = 196000;
+    if (out.size() > kMaxDxFrameBytes) {
         // Cut at the end of a line, so the overlay never parses half a draw command.
-        const size_t cut = out.rfind('\n', 24000);
+        const size_t cut = out.rfind('\n', kMaxDxFrameBytes);
         out.resize(cut == std::string::npos ? 0 : cut + 1);
     }
     std::string clean;

@@ -591,6 +591,16 @@ public abstract class NvEventQueueActivity extends android.app.Activity implemen
     }
 
     public void hideSystemUI() {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            android.view.WindowManager.LayoutParams attrs = getWindow().getAttributes();
+            int desired = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R
+                    ? android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    : android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            if (attrs.layoutInDisplayCutoutMode != desired) {
+                attrs.layoutInDisplayCutoutMode = desired;
+                getWindow().setAttributes(attrs);
+            }
+        }
         android.view.WindowInsetsController insetsController;
         int statusBars;
         int navigationBars;

@@ -1268,6 +1268,31 @@ Java_com_saonline_neonlauncher_game_EngineHostActivity_nativeBrowserConsoleMessa
     WorldRPG::Script::BrowserNoteConsoleMessage(static_cast<uint32_t>(id), msgStr.c_str());
 }
 
+JNIEXPORT void JNICALL
+Java_com_saonline_neonlauncher_game_EngineHostActivity_nativeBrowserJsEvent(
+    JNIEnv* env, jobject, jint id, jstring eventName, jstring argsJson) {
+    std::string eventStr, argsStr;
+    if (eventName) {
+        if (const char* raw = env->GetStringUTFChars(eventName, nullptr)) {
+            eventStr = raw;
+            env->ReleaseStringUTFChars(eventName, raw);
+        }
+    }
+    if (argsJson) {
+        if (const char* raw = env->GetStringUTFChars(argsJson, nullptr)) {
+            argsStr = raw;
+            env->ReleaseStringUTFChars(argsJson, raw);
+        }
+    }
+    WorldRPG::Script::BrowserNoteJsEvent(static_cast<uint32_t>(id), eventStr.c_str(), argsStr.c_str());
+}
+
+JNIEXPORT void JNICALL
+Java_com_saonline_neonlauncher_game_EngineHostActivity_nativeBrowserInputFocus(
+    JNIEnv*, jobject, jint id, jboolean gainedFocus) {
+    WorldRPG::Script::BrowserNoteInputFocus(static_cast<uint32_t>(id), gainedFocus == JNI_TRUE);
+}
+
 JNIEXPORT jboolean JNICALL
 Java_com_saonline_neonlauncher_game_EngineHostActivity_nativeHardwareMouseReady(JNIEnv*, jobject) {
     return WorldRPG::Game::HardwareMouseReady() ? JNI_TRUE : JNI_FALSE;

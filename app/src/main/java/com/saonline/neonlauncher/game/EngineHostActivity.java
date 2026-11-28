@@ -60,10 +60,19 @@ public final class EngineHostActivity extends GTASA {
     public static final String EXTRA_GAME_ASSETS_REQUIRED = "game_assets_required";
     private static final String TAG = "NeonEngineHost";
     private static final int COMPACT_IME = EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN;
+    // Non-overlapping elevation bands (above GTA SurfaceView at 0dp):
+    // 12dp gameplay DX, 14dp radar tap zone, 16dp HUD (chat/buttons),
+    // 18dp interactive DX (cursor shown), 20dp transfer/loading overlays, 24dp modal panels.
+    private static final int DX_ELEVATION_DP = 12;
+    private static final int RADAR_ELEVATION_DP = 14;
+    private static final int HUD_ELEVATION_DP = 16;
+    private static final int DX_INTERACTIVE_ELEVATION_DP = 18;
+    private static final int OVERLAY_ELEVATION_DP = 20;
     private static final int PANEL_ELEVATION_DP = 24;
     private String gameDirectory;
     private String bootError;
     private View mtaPause;
+    private View mtaPauseCard;
     private View downloadPanel;
     private ProgressBar downloadBar;
     private TextView downloadLabel;
@@ -72,6 +81,13 @@ public final class EngineHostActivity extends GTASA {
     private MtaTransferBox transferBox;
     private ConnectionLoadingView loadingView;
     private PlayerMapView playerMap;
+    private View playerMapClose;
+    private FrameLayout browserHost;
+    private int cutoutLeft;
+    private int cutoutTop;
+    private int cutoutRight;
+    private int cutoutBottom;
+    private float[] radarLogicalArea;
     private final Handler mapHandler = new Handler(Looper.getMainLooper());
     private final Runnable mapRefresh = new Runnable() {
         @Override
@@ -198,6 +214,7 @@ public final class EngineHostActivity extends GTASA {
         nativeSetScreenSize(logicalWidth, logicalHeight);
         reportedUiWidth = logicalWidth;
         reportedUiHeight = logicalHeight;
+        layoutRadarZone();
         Log.i(TAG, "Interface viewport " + width + "x" + height + " -> " + logicalWidth + "x"
                 + logicalHeight + " density=" + density + " scale=" + interfaceScalePercent + "%");
     }
@@ -228,6 +245,8 @@ public final class EngineHostActivity extends GTASA {
     private native void nativeBrowserLoadingFailed(int id, String url, int errorCode, String description);
     private native void nativeBrowserSource(int id, String html);
     private native void nativeBrowserConsoleMessage(int id, String message);
+    private native void nativeBrowserJsEvent(int id, String eventName, String argsJson);
+    private native void nativeBrowserInputFocus(int id, boolean gainedFocus);
     private BrowserEngine browserEngine;
     private native boolean nativeHardwareMouseReady();
     private native void nativeHardwareMouse(float x, float y, int buttons, float wheel, boolean captured);
@@ -376,6 +395,7 @@ public final class EngineHostActivity extends GTASA {
     @Override
     public void onResume() {
         super.onResume();
+        hideSystemUI();
         foreground = true;
         refreshHardwareInput();
         // The launcher can change this while the separate engine process is paused.
@@ -493,29 +513,46 @@ public final class EngineHostActivity extends GTASA {
         transfer.addView(downloadLabel);
         FrameLayout.LayoutParams transferParams = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        transfer.setElevation(dp(OVERLAY_ELEVATION_DP));
         addContentView(transfer, transferParams);
         downloadPanel = transfer;
 
         // Desktop transfer box for the HTTP file downloads (kind 3 lines from nativePulse).
         transferBox = new MtaTransferBox(this);
+        transferBox.setElevation(dp(OVERLAY_ELEVATION_DP));
         addContentView(transferBox, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         loadingView = new ConnectionLoadingView(this, gameDirectory);
+        loadingView.setElevation(dp(OVERLAY_ELEVATION_DP));
         addContentView(loadingView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        // Offscreen container attached to the Activity window so Chromium WebViews used by
+        // createBrowser / guiCreateBrowser keep an active compositor and rAF loop without drawing over the game.
+        browserHost = new FrameLayout(this);
+        browserHost.setAlpha(0f);
+        browserHost.setTranslationX(-100000f);
+        browserHost.setClickable(false);
+        browserHost.setFocusable(false);
+        browserHost.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        addContentView(browserHost, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT));
 
         dxOverlay = new MtaDxView(this);
         // Keep INVISIBLE (not GONE) when idle so Android lays out dxOverlay at full
         // edge-to-edge MATCH_PARENT before startMtaSession() reports guiGetScreenSize().
         dxOverlay.setVisibility(View.INVISIBLE);
-        dxOverlay.setElevation(dp(12));
+        dxOverlay.setElevation(dp(DX_ELEVATION_DP));
         dxOverlay.setCursorListener(this::onCursorTouch);
         dxOverlay.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             int w = right - left;
             int h = bottom - top;
             boolean legacyIme = Build.VERSION.SDK_INT < 30 && scriptKeyboardShown;
-            if (!legacyIme && w > 0 && h > 0 && (w != oldRight - oldLeft || h != oldBottom - oldTop)) reportDxScreen(w, h);
+            if (!legacyIme && w > 0 && h > 0 && (w != oldRight - oldLeft || h != oldBottom - oldTop)) {
+                reportDxScreen(w, h);
+                layoutRadarZone();
+            }
             updateKeyboardViewport();
         });
         if (Build.VERSION.SDK_INT >= 30) {
@@ -530,11 +567,33 @@ public final class EngineHostActivity extends GTASA {
 
         chatLog = new MtaChatView(this);
         chatLog.setVisibility(View.GONE);
+        chatLog.setElevation(dp(HUD_ELEVATION_DP));
         addContentView(chatLog, new FrameLayout.LayoutParams(0, 0));
         hudHost = (View) chatLog.getParent();
         hudHost.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
-            if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) layoutHud();
+            if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {
+                layoutHud();
+                layoutMtaPauseCard();
+            }
         });
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            hudHost.setOnApplyWindowInsetsListener((v, insets) -> {
+                android.view.DisplayCutout cutout = insets.getDisplayCutout();
+                int l = cutout != null ? cutout.getSafeInsetLeft() : 0;
+                int t = cutout != null ? cutout.getSafeInsetTop() : 0;
+                int r = cutout != null ? cutout.getSafeInsetRight() : 0;
+                int b = cutout != null ? cutout.getSafeInsetBottom() : 0;
+                if (l != cutoutLeft || t != cutoutTop || r != cutoutRight || b != cutoutBottom) {
+                    cutoutLeft = l;
+                    cutoutTop = t;
+                    cutoutRight = r;
+                    cutoutBottom = b;
+                    applyCutoutInsets();
+                }
+                return v.onApplyWindowInsets(insets);
+            });
+            hudHost.requestApplyInsets();
+        }
         chatLog.setOnClickListener(v -> openChatInput());
         installRadarZone();
         ImageButton settingsButton = new ImageButton(this);
@@ -545,6 +604,7 @@ public final class EngineHostActivity extends GTASA {
         settingsButton.setPadding(dp(8), dp(8), dp(8), dp(8));
         settingsButton.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
         settingsButton.setOnClickListener(v -> toggleMtaPause());
+        settingsButton.setElevation(dp(HUD_ELEVATION_DP));
         addContentView(settingsButton, new FrameLayout.LayoutParams(dp(40), dp(40)));
         Button chatButton = new Button(this);
         chatButton.setText(R.string.chat);
@@ -552,6 +612,7 @@ public final class EngineHostActivity extends GTASA {
         chatButton.setTextColor(Color.WHITE);
         chatButton.setBackground(hudButtonBackground());
         chatButton.setOnClickListener(v -> openChatInput());
+        chatButton.setElevation(dp(HUD_ELEVATION_DP));
         addContentView(chatButton, new FrameLayout.LayoutParams(dp(88), dp(40)));
         settingsButtonView = settingsButton;
         chatButtonView = chatButton;
@@ -613,6 +674,7 @@ public final class EngineHostActivity extends GTASA {
         keysOpenButton.setOnClickListener(v -> openKeyList());
         // Shown while connected (legacy ButtonPanel::draw returns unless GAMESTATE_CONNECTED).
         keysOpenButton.setVisibility(View.GONE);
+        keysOpenButton.setElevation(dp(HUD_ELEVATION_DP));
         addContentView(keysOpenButton, new FrameLayout.LayoutParams(dp(56), dp(40)));
 
         keysRow = new LinearLayout(this);
@@ -622,8 +684,22 @@ public final class EngineHostActivity extends GTASA {
         scroll.addView(keysRow, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT));
         scroll.setVisibility(View.GONE);
+        scroll.setElevation(dp(HUD_ELEVATION_DP));
         addContentView(scroll, new FrameLayout.LayoutParams(0, dp(40)));
         keysPanel = scroll;
+    }
+
+    private void applyCutoutInsets() {
+        layoutHud();
+        layoutMtaPauseCard();
+        if (settingsView != null) settingsView.setCutoutInsets(cutoutLeft, cutoutTop, cutoutRight, cutoutBottom);
+        if (playerMap != null) playerMap.setCutoutInsets(cutoutLeft, cutoutTop);
+        if (playerMapClose != null) {
+            FrameLayout.LayoutParams closeParams = (FrameLayout.LayoutParams) playerMapClose.getLayoutParams();
+            closeParams.topMargin = dp(16) + cutoutTop;
+            closeParams.rightMargin = dp(16) + cutoutRight;
+            playerMapClose.setLayoutParams(closeParams);
+        }
     }
 
     private void layoutHud() {
@@ -631,42 +707,48 @@ public final class EngineHostActivity extends GTASA {
         int width = hudHost.getWidth();
         int height = hudHost.getHeight();
         if (width <= 0 || height <= 0) return;
-        int marginX = Math.min(width / 4, Math.max(dp(12), Math.round(width * 0.02f)));
-        int marginY = Math.min(height / 4, Math.max(dp(12), Math.round(height * 0.03f)));
+        int baseMarginX = Math.min(width / 4, Math.max(dp(12), Math.round(width * 0.02f)));
+        int baseMarginY = Math.min(height / 4, Math.max(dp(12), Math.round(height * 0.03f)));
+        int leftMargin = Math.min(width / 3, Math.max(baseMarginX, cutoutLeft + dp(8)));
+        int rightMargin = Math.min(width / 3, Math.max(baseMarginX, cutoutRight + dp(8)));
+        int topMargin = Math.min(height / 3, Math.max(baseMarginY, cutoutTop + dp(8)));
+        int bottomMargin = Math.min(height / 3, Math.max(baseMarginY, cutoutBottom + dp(8)));
         int gap = dp(8);
         int rowHeight = dp(40);
-        int chatWidth = Math.min(width - 2 * marginX,
+        int availWidth = Math.max(1, width - leftMargin - rightMargin);
+        int chatWidth = Math.min(availWidth,
                 Math.round(Math.max(dp(280), width * 0.44f) * chatPercent / 100f));
-        int chatLimit = Math.max(1, height - 2 * marginY - rowHeight - gap);
+        int chatLimit = Math.max(1, height - topMargin - bottomMargin - rowHeight - gap);
         float line = Math.min(chatLimit / 10f, Math.max(22f, height * 22f / 720f) * chatPercent / 100f);
         int chatHeight = (int) Math.ceil(line * 10);
-        int chatLeft = HudLayout.left(chatAnchor, width, chatWidth, marginX);
-        int chatTop = HudLayout.top(chatAnchor, height, chatHeight, marginY);
+        int chatLeft = HudLayout.left(chatAnchor, width, chatWidth, leftMargin, rightMargin);
+        int chatTop = HudLayout.top(chatAnchor, height, chatHeight, topMargin, bottomMargin);
         positionHudView(chatLog, chatLeft, chatTop, chatWidth, chatHeight);
         chatLog.setLayoutOptions(line, chatTouch, chatAnchor >= HudLayout.BOTTOM_LEFT);
 
         int anchor = buttonAnchor == HudLayout.FOLLOW_CHAT ? chatAnchor : buttonAnchor;
         int settingsWidth = dp(40), chatButtonWidth = dp(88), keysWidth = dp(56);
         int rowWidth = settingsWidth + chatButtonWidth + keysWidth + 2 * gap;
-        int rowLeft = HudLayout.left(anchor, width, rowWidth, marginX);
-        int rowTop = HudLayout.top(anchor, height, rowHeight, marginY);
+        int rowLeft = HudLayout.left(anchor, width, rowWidth, leftMargin, rightMargin);
+        int rowTop = HudLayout.top(anchor, height, rowHeight, topMargin, bottomMargin);
         if (rowLeft < chatLeft + chatWidth && chatLeft < rowLeft + rowWidth)
-            rowTop = HudLayout.besideChat(rowTop, rowHeight, chatTop, chatHeight, anchor, height, marginY, gap);
+            rowTop = HudLayout.besideChat(rowTop, rowHeight, chatTop, chatHeight, anchor, height,
+                    topMargin, bottomMargin, gap);
 
         int chatButtonLeft = rowLeft + settingsWidth + gap;
         int keysLeft = chatButtonLeft + chatButtonWidth + gap;
         positionHudView(settingsButtonView, rowLeft, rowTop, settingsWidth, rowHeight);
         positionHudView(chatButtonView, chatButtonLeft, rowTop, chatButtonWidth, rowHeight);
         positionHudView(keysOpenButton, keysLeft, rowTop, keysWidth, rowHeight);
-        int listWidth = Math.min(width - 2 * marginX, dp(480));
+        int listWidth = Math.min(availWidth, dp(480));
         int listLeft = keysLeft;
         int listTop = rowTop;
-        if (width - marginX - keysLeft < dp(160)) {
-            listLeft = HudLayout.left(anchor, width, listWidth, marginX);
+        if (width - rightMargin - keysLeft < dp(160)) {
+            listLeft = HudLayout.left(anchor, width, listWidth, leftMargin, rightMargin);
             listTop = rowTop + rowHeight + gap;
-            if (listTop + rowHeight > height - marginY) listTop = Math.max(marginY, rowTop - rowHeight - gap);
+            if (listTop + rowHeight > height - bottomMargin) listTop = Math.max(topMargin, rowTop - rowHeight - gap);
         } else {
-            listWidth = Math.min(listWidth, width - marginX - keysLeft);
+            listWidth = Math.min(listWidth, width - rightMargin - keysLeft);
         }
         positionHudView(keysPanel, listLeft, listTop, listWidth, rowHeight);
     }
@@ -1423,6 +1505,7 @@ public final class EngineHostActivity extends GTASA {
                 if (browserEngine == null) {
                     browserEngine = new BrowserEngine(
                             this,
+                            browserHost,
                             new java.io.File(getFilesDir(), "mta_resource_cache"),
                             new BrowserEngine.Callbacks() {
                                 @Override
@@ -1448,6 +1531,16 @@ public final class EngineHostActivity extends GTASA {
                                 @Override
                                 public void onConsoleMessage(int id, String message) {
                                     nativeBrowserConsoleMessage(id, message);
+                                }
+
+                                @Override
+                                public void onJsEvent(int id, String eventName, String argsJson) {
+                                    nativeBrowserJsEvent(id, eventName, argsJson);
+                                }
+
+                                @Override
+                                public void onInputFocusChanged(int id, boolean gainedFocus) {
+                                    nativeBrowserInputFocus(id, gainedFocus);
                                 }
                             });
                 }
@@ -1641,8 +1734,9 @@ public final class EngineHostActivity extends GTASA {
                 boolean wasInteractive = dxOverlay.isCursorShown();
                 dxOverlay.setFrame(shown);
                 if (wasInteractive != dxOverlay.isCursorShown()) {
-                    if (dxOverlay.isCursorShown()) raisePanel(dxOverlay);
-                    else dxOverlay.setElevation(dp(12));
+                    dxOverlay.setElevation(dp(dxOverlay.isCursorShown()
+                            ? DX_INTERACTIVE_ELEVATION_DP
+                            : DX_ELEVATION_DP));
                 }
                 setHudRowHidden(dxOverlay.isCursorShown());
             }
@@ -1742,12 +1836,28 @@ public final class EngineHostActivity extends GTASA {
         panel.addView(pauseButton(R.string.disconnect, 0, 0xFF5A1F24, 0xFF7A2A31, v -> finish()));
 
         FrameLayout.LayoutParams panelParams = new FrameLayout.LayoutParams(
-                Math.min(dp(380), getResources().getDisplayMetrics().widthPixels - dp(32)),
-                FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+                dp(380), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
         root.addView(panel, panelParams);
         addContentView(root, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         mtaPause = root;
+        mtaPauseCard = panel;
+        layoutMtaPauseCard();
+    }
+
+    private void layoutMtaPauseCard() {
+        if (mtaPause == null || mtaPauseCard == null) return;
+        int pad = dp(16);
+        mtaPause.setPadding(pad + cutoutLeft, pad + cutoutTop, pad + cutoutRight, pad + cutoutBottom);
+        int hostW = hudHost != null && hudHost.getWidth() > 0
+                ? hudHost.getWidth() : getResources().getDisplayMetrics().widthPixels;
+        int availW = Math.max(dp(200), hostW - 2 * pad - cutoutLeft - cutoutRight);
+        int desiredW = Math.min(dp(380), availW);
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) mtaPauseCard.getLayoutParams();
+        if (lp.width != desiredW) {
+            lp.width = desiredW;
+            mtaPauseCard.setLayoutParams(lp);
+        }
     }
 
     private Button pauseButton(int label, int icon, int color, int pressed, View.OnClickListener listener) {
@@ -1844,16 +1954,18 @@ public final class EngineHostActivity extends GTASA {
                 }
             }
         });
+        zone.setElevation(dp(RADAR_ELEVATION_DP));
         addContentView(zone, new FrameLayout.LayoutParams(0, 0, Gravity.TOP | Gravity.START));
         radarZone = zone;
     }
 
-    /** "x|y|w|h" in DX overlay pixels, or empty to remove the zone. */
+    /** "x|y|w|h" in logical guiGetScreenSize() coordinates, or empty to remove the zone. */
     private void setRadarArea(String text) {
         Log.i(TAG, "radar area: \"" + text + "\" zone=" + (radarZone != null));
         if (radarZone == null) return;
         String[] parts = text == null ? new String[0] : text.split("\\|");
         if (parts.length != 4) {
+            radarLogicalArea = null;
             radarZone.setVisibility(View.GONE);
             return;
         }
@@ -1862,16 +1974,30 @@ public final class EngineHostActivity extends GTASA {
             float y = Float.parseFloat(parts[1]);
             float w = Float.parseFloat(parts[2]);
             float h = Float.parseFloat(parts[3]);
-            FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) radarZone.getLayoutParams();
-            params.leftMargin = Math.round(x);
-            params.topMargin = Math.round(y);
-            params.width = Math.max(1, Math.round(w));
-            params.height = Math.max(1, Math.round(h));
-            radarZone.setLayoutParams(params);
-            radarZone.setVisibility(View.VISIBLE);
+            radarLogicalArea = new float[] {x, y, w, h};
+            layoutRadarZone();
         } catch (NumberFormatException ignored) {
+            radarLogicalArea = null;
             radarZone.setVisibility(View.GONE);
         }
+    }
+
+    private void layoutRadarZone() {
+        if (radarZone == null || radarLogicalArea == null) return;
+        float scaleX = 1f;
+        float scaleY = 1f;
+        if (dxOverlay != null && dxOverlay.getWidth() > 0 && dxOverlay.getHeight() > 0
+                && reportedUiWidth > 0 && reportedUiHeight > 0) {
+            scaleX = (float) dxOverlay.getWidth() / (float) reportedUiWidth;
+            scaleY = (float) dxOverlay.getHeight() / (float) reportedUiHeight;
+        }
+        FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) radarZone.getLayoutParams();
+        params.leftMargin = Math.round(radarLogicalArea[0] * scaleX);
+        params.topMargin = Math.round(radarLogicalArea[1] * scaleY);
+        params.width = Math.max(1, Math.round(radarLogicalArea[2] * scaleX));
+        params.height = Math.max(1, Math.round(radarLogicalArea[3] * scaleY));
+        radarZone.setLayoutParams(params);
+        radarZone.setVisibility(View.VISIBLE);
     }
 
     private int dp(int value) {
@@ -1903,9 +2029,11 @@ public final class EngineHostActivity extends GTASA {
         close.setAllCaps(false);
         close.setOnClickListener(v -> showPlayerMap(false));
         FrameLayout.LayoutParams closeParams = new FrameLayout.LayoutParams(dp(120), dp(48), Gravity.TOP | Gravity.END);
-        closeParams.topMargin = dp(16);
-        closeParams.rightMargin = dp(16);
+        closeParams.topMargin = dp(16) + cutoutTop;
+        closeParams.rightMargin = dp(16) + cutoutRight;
         container.addView(close, closeParams);
+        playerMapClose = close;
+        playerMap.setCutoutInsets(cutoutLeft, cutoutTop);
         addContentView(container, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         playerMap.setTag(container);
@@ -2132,6 +2260,7 @@ public final class EngineHostActivity extends GTASA {
     @Override
     public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
+        if (focused) hideSystemUI();
         if (!focused) releaseHardwareInput();
         refreshHardwareInput();
     }

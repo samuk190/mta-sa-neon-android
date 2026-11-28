@@ -203,6 +203,7 @@ public final class MtaDxView extends View {
         // The screen, or the bitmap of the render target selected by a "G" line.
         Canvas screen = canvas;
         screen.save();
+        int clipDepth = 0;
         try {
             screen.translate(keyboardOffsetX(), 0f);
             screen.scale(keyboardScale, keyboardScale);
@@ -210,16 +211,44 @@ public final class MtaDxView extends View {
                 screen.scale((float) getWidth() / viewportWidth, (float) getHeight() / viewportHeight);
             for (String line : lines) {
                 try {
-                    canvas = drawLineOfFrame(canvas, screen, line);
+                    if (line.startsWith("S ")) {
+                        if (pushClip(canvas, line.substring(2))) clipDepth++;
+                    } else if ("E".equals(line)) {
+                        if (clipDepth > 0) {
+                            canvas.restore();
+                            clipDepth--;
+                        }
+                    } else {
+                        if (line.startsWith("G")) {
+                            while (clipDepth > 0) {
+                                canvas.restore();
+                                clipDepth--;
+                            }
+                        }
+                        canvas = drawLineOfFrame(canvas, screen, line);
+                    }
                 } catch (RuntimeException error) {
                     // One bad draw command must not take the Activity down.
                 }
             }
         } finally {
+            while (clipDepth > 0) {
+                canvas.restore();
+                clipDepth--;
+            }
             screen.restore();
             setBlendMode(0);
             selectFont("");
         }
+    }
+
+    private boolean pushClip(Canvas canvas, String body) {
+        String[] p = body.split(" ");
+        if (p.length < 4) return false;
+        float left = f(p[0]), top = f(p[1]), right = f(p[2]), bottom = f(p[3]);
+        canvas.save();
+        canvas.clipRect(left, top, right, bottom);
+        return true;
     }
 
     private Canvas drawLineOfFrame(Canvas canvas, Canvas screen, String line) {

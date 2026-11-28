@@ -40,6 +40,8 @@ public final class PlayerMapView extends View {
     private float panY;
     private float lastX;
     private float lastY;
+    private int cutoutLeft;
+    private int cutoutTop;
 
     public PlayerMapView(android.content.Context context, Host host) {
         super(context);
@@ -53,6 +55,13 @@ public final class PlayerMapView extends View {
                 return true;
             }
         });
+    }
+
+    public void setCutoutInsets(int left, int top) {
+        if (cutoutLeft == left && cutoutTop == top) return;
+        cutoutLeft = left;
+        cutoutTop = top;
+        invalidate();
     }
 
     public void refresh() {
@@ -138,7 +147,7 @@ public final class PlayerMapView extends View {
         canvas.restore();
         paint.setTextSize(42f);
         paint.setColor(Color.WHITE);
-        canvas.drawText("Map", 24f, 64f, paint);
+        canvas.drawText("Map", 24f + cutoutLeft, 64f + cutoutTop, paint);
     }
 
     private void drawArea(Canvas canvas, String body) {

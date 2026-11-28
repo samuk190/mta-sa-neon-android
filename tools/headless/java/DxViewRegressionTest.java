@@ -176,6 +176,23 @@ public final class DxViewRegressionTest {
         check(touched[0] == 0 && touched[1] == 520f && touched[2] == 500f);
         check(HudLayout.keyboardScale(1440, 0) == 1f);
 
+        // Asymmetric display-cutout margins (e.g. left camera punch-hole in landscape).
+        check(HudLayout.left(HudLayout.TOP_LEFT, 2400, 300, 120, 16) == 120);
+        check(HudLayout.left(HudLayout.BOTTOM_RIGHT, 2400, 300, 120, 16) == 2084);
+        check(HudLayout.top(HudLayout.TOP_LEFT, 1080, 120, 48, 24) == 48);
+        check(HudLayout.top(HudLayout.BOTTOM_RIGHT, 1080, 120, 48, 24) == 936);
+        check(HudLayout.besideChat(48, 40, 48, 200, HudLayout.TOP_LEFT, 1080, 48, 24, 10) == 258);
+        check(HudLayout.besideChat(1016, 40, 856, 200, HudLayout.BOTTOM_RIGHT, 1080, 48, 24, 10) == 806);
+
+        // S/E clip-rect stack (used by gui-scrollpane) + unbalanced S recovery in finally.
+        Canvas clipCanvas = new Canvas();
+        view.setFrame("S 10 20 110 220\nR 15 25 30 30 4294967295\nE\nS 5 5 50 50\nR 10 10 10 10 4294967295\n");
+        view.onDraw(clipCanvas);
+        check(clipCanvas.clips.size() == 2);
+        check(clipCanvas.clips.get(0).left == 10f && clipCanvas.clips.get(0).top == 20f
+                && clipCanvas.clips.get(0).right == 110f && clipCanvas.clips.get(0).bottom == 220f);
+        check(clipCanvas.clips.get(1).left == 5f && clipCanvas.clips.get(1).bottom == 50f);
+
         System.out.println("DxViewRegressionTest: " + checks + " checks, 0 failures");
     }
 }

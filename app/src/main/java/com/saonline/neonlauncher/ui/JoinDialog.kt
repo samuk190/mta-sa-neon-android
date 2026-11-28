@@ -28,17 +28,26 @@ object JoinDialog {
     fun show(fragment: Fragment, server: ServerInfo, wallpaper: Drawable?) {
         val ctx = fragment.requireContext()
         val prefs = PreferencesManager(ctx)
-        val dialog = Dialog(ctx, R.style.Theme_WorldRPGNeon_Join)
+        val dialog = object : Dialog(ctx, R.style.Theme_WorldRPGNeon_Join) {
+            override fun onWindowFocusChanged(hasFocus: Boolean) {
+                super.onWindowFocusChanged(hasFocus)
+                if (hasFocus) FullscreenWindows.apply(window)
+            }
+        }
         val b = DialogJoinBinding.inflate(LayoutInflater.from(dialog.context))
         b.wallpaper.setImageDrawable(wallpaper?.constantState?.newDrawable(ctx.resources))
         dialog.setContentView(b.root)
         val window = requireNotNull(dialog.window)
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
-            WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+        FullscreenWindows.apply(window, b.root)
+        val adjustMode = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        }
+        window.setSoftInputMode(adjustMode or WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
         ViewCompat.setOnApplyWindowInsetsListener(b.joinContent) { view, insets ->
-            val safe = insets.getInsets(WindowInsetsCompat.Type.displayCutout() or
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
+            val safe = insets.getInsets(WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
             view.updatePadding(left = safe.left, top = safe.top, right = safe.right, bottom = safe.bottom)
             insets
         }
@@ -149,9 +158,8 @@ object JoinDialog {
         }
 
         dialog.show()
-        WindowCompat.getInsetsController(window, b.root).apply {
-            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            hide(WindowInsetsCompat.Type.systemBars())
-        }
+        window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
+        FullscreenWindows.apply(window, b.root)
+        ViewCompat.requestApplyInsets(b.joinContent)
     }
 }

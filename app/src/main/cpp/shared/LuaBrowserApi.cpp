@@ -49,6 +49,7 @@ struct BrowserState {
     bool devTools = false;
     bool canBack = false;
     bool canForward = false;
+    bool inputFocused = false;
     float volume = 1.0f;
     std::string url;
     std::string title;
@@ -78,6 +79,7 @@ struct BrowserEvent {
         ConsoleMessage,
         CursorChange,
         Tooltip,
+        JsEvent,
     };
     Kind kind = Kind::Created;
     uint32_t id = 0;
@@ -905,13 +907,79 @@ void BrowserReset(lua_State* L) {
     for (uint32_t id : doomed) PostBrowserCmd("destroy|" + std::to_string(id));
 }
 
+uint32_t BrowserFocusedId() {
+    std::lock_guard<std::mutex> lock(g_browserMu);
+    if (!g_focusedBrowserId || !FindBrowserLocked(g_focusedBrowserId)) return 0;
+    return g_focusedBrowserId;
+}
+
+bool BrowserHasInputFocus() {
+    std::lock_guard<std::mutex> lock(g_browserMu);
+    if (!g_focusedBrowserId) return false;
+    const BrowserState* b = FindBrowserLocked(g_focusedBrowserId);
+    return b && b->inputFocused;
+}
+
+void BrowserFocusFromGui(uint32_t browserId) {
+    {
+        std::lock_guard<std::mutex> lock(g_browserMu);
+        if (browserId != 0 && !FindBrowserLocked(browserId)) return;
+        g_focusedBrowserId = browserId;
+    }
+    PostBrowserCmd("focus|" + std::to_string(browserId));
+}
+
+void BrowserResizeFromGui(uint32_t browserId, unsigned width, unsigned height) {
+    if (width == 0 || height == 0) return;
+    width = std::clamp(width, 1u, 4096u);
+    height = std::clamp(height, 1u, 4096u);
+    {
+        std::lock_guard<std::mutex> lock(g_browserMu);
+        BrowserState* b = FindBrowserLocked(browserId);
+        if (!b) return;
+        if (b->width == width && b->height == height) return;
+        b->width = width;
+        b->height = height;
+    }
+    char cmd[96];
+    std::snprintf(cmd, sizeof(cmd), "resize|%u|%u|%u", browserId, width, height);
+    PostBrowserCmd(cmd);
+}
+
 void BrowserInjectGuiClick(uint32_t browserId, int x, int y) {
     if (!BrowserAlive(browserId)) return;
+    BrowserFocusFromGui(browserId);
     char cmd[96];
     std::snprintf(cmd, sizeof(cmd), "mouse_move|%u|%d|%d", browserId, x, y);
     PostBrowserCmd(cmd);
     PostBrowserCmd("mouse_down|" + std::to_string(browserId) + "|left");
     PostBrowserCmd("mouse_up|" + std::to_string(browserId) + "|left");
+}
+
+void BrowserInjectGuiMove(uint32_t browserId, int x, int y) {
+    if (!BrowserAlive(browserId)) return;
+    char cmd[96];
+    std::snprintf(cmd, sizeof(cmd), "mouse_move|%u|%d|%d", browserId, x, y);
+    PostBrowserCmd(cmd);
+}
+
+void BrowserInjectGuiWheel(uint32_t browserId, int deltaY) {
+    if (!BrowserAlive(browserId)) return;
+    char cmd[96];
+    std::snprintf(cmd, sizeof(cmd), "wheel|%u|%d|0", browserId, deltaY);
+    PostBrowserCmd(cmd);
+}
+
+void BrowserInjectInput(uint32_t browserId, const std::string& text, int backspaces, const std::string& specialKey) {
+    if (!BrowserAlive(browserId)) return;
+    const int bs = std::max(0, backspaces);
+    std::string safeSpecial = specialKey;
+    for (char& c : safeSpecial) {
+        if (c == '|' || c == '\n' || c == '\r') c = ' ';
+    }
+    // "key|id|backspaces|specialKey|text" (split limit 4 on Java side preserves '|' in text).
+    std::string cmd = "key|" + std::to_string(browserId) + "|" + std::to_string(bs) + "|" + safeSpecial + "|" + text;
+    PostBrowserCmd(cmd);
 }
 
 void BrowserNoteCreated(uint32_t id) {
@@ -1007,7 +1075,9 @@ void BrowserNoteSource(uint32_t id, const char* html) {
 
 void BrowserNoteInputFocus(uint32_t id, bool gainedFocus) {
     std::lock_guard<std::mutex> lock(g_browserMu);
-    if (!FindBrowserLocked(id)) return;
+    BrowserState* b = FindBrowserLocked(id);
+    if (!b) return;
+    b->inputFocused = gainedFocus;
     BrowserEvent ev;
     ev.kind = BrowserEvent::Kind::InputFocus;
     ev.id = id;
@@ -1056,6 +1126,185 @@ void BrowserNoteTooltip(uint32_t id, const char* tooltip) {
     ev.textA = tooltip ? tooltip : "";
     g_browserEvents.push_back(std::move(ev));
 }
+
+void BrowserNoteJsEvent(uint32_t id, const char* eventName, const char* argsJson) {
+    if (!eventName || !eventName[0]) return;
+    std::lock_guard<std::mutex> lock(g_browserMu);
+    const BrowserState* b = FindBrowserLocked(id);
+    // Desktop CEF security model (CWebView.cpp): mta.triggerEvent is only permitted from local browsers.
+    if (!b || !b->isLocal) return;
+    BrowserEvent ev;
+    ev.kind = BrowserEvent::Kind::JsEvent;
+    ev.id = id;
+    ev.textA = eventName;
+    ev.textB = argsJson ? argsJson : "[]";
+    g_browserEvents.push_back(std::move(ev));
+}
+
+namespace {
+
+void SkipJsonWs(const std::string& s, size_t& i) {
+    while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n')) ++i;
+}
+
+bool ParseJsonString(const std::string& s, size_t& i, std::string& out) {
+    if (i >= s.size() || s[i] != '"') return false;
+    ++i;
+    out.clear();
+    while (i < s.size()) {
+        const char c = s[i++];
+        if (c == '"') return true;
+        if (c == '\\' && i < s.size()) {
+            const char e = s[i++];
+            switch (e) {
+                case '"': case '\\': case '/': out.push_back(e); break;
+                case 'b': out.push_back('\b'); break;
+                case 'f': out.push_back('\f'); break;
+                case 'n': out.push_back('\n'); break;
+                case 'r': out.push_back('\r'); break;
+                case 't': out.push_back('\t'); break;
+                case 'u': {
+                    if (i + 4 <= s.size()) {
+                        unsigned code = 0;
+                        bool hexOk = true;
+                        for (int k = 0; k < 4; ++k) {
+                            const char h = s[i + k];
+                            code <<= 4;
+                            if (h >= '0' && h <= '9') code |= static_cast<unsigned>(h - '0');
+                            else if (h >= 'a' && h <= 'f') code |= static_cast<unsigned>(h - 'a' + 10);
+                            else if (h >= 'A' && h <= 'F') code |= static_cast<unsigned>(h - 'A' + 10);
+                            else { hexOk = false; break; }
+                        }
+                        if (hexOk) {
+                            i += 4;
+                            if (code < 0x80u) out.push_back(static_cast<char>(code));
+                            else if (code < 0x800u) {
+                                out.push_back(static_cast<char>(0xC0u | (code >> 6)));
+                                out.push_back(static_cast<char>(0x80u | (code & 0x3Fu)));
+                            } else {
+                                out.push_back(static_cast<char>(0xE0u | (code >> 12)));
+                                out.push_back(static_cast<char>(0x80u | ((code >> 6) & 0x3Fu)));
+                                out.push_back(static_cast<char>(0x80u | (code & 0x3Fu)));
+                            }
+                        }
+                    }
+                    break;
+                }
+                default: out.push_back(e); break;
+            }
+        } else {
+            out.push_back(c);
+        }
+    }
+    return false;
+}
+
+bool PushJsonValue(lua_State* L, const std::string& s, size_t& i, int depth) {
+    if (depth > 8) return false;
+    SkipJsonWs(s, i);
+    if (i >= s.size()) return false;
+    const char c = s[i];
+    if (c == '"') {
+        std::string str;
+        if (!ParseJsonString(s, i, str)) return false;
+        lua_pushlstring(L, str.data(), str.size());
+        return true;
+    }
+    if (c == 't' && s.compare(i, 4, "true") == 0) {
+        i += 4;
+        lua_pushboolean(L, 1);
+        return true;
+    }
+    if (c == 'f' && s.compare(i, 5, "false") == 0) {
+        i += 5;
+        lua_pushboolean(L, 0);
+        return true;
+    }
+    if (c == 'n' && s.compare(i, 4, "null") == 0) {
+        i += 4;
+        lua_pushnil(L);
+        return true;
+    }
+    if (c == '[') {
+        ++i;
+        lua_newtable(L);
+        SkipJsonWs(s, i);
+        int idx = 1;
+        if (i < s.size() && s[i] == ']') { ++i; return true; }
+        while (i < s.size()) {
+            if (!PushJsonValue(L, s, i, depth + 1)) { lua_pop(L, 1); return false; }
+            lua_rawseti(L, -2, idx++);
+            SkipJsonWs(s, i);
+            if (i < s.size() && s[i] == ',') { ++i; continue; }
+            if (i < s.size() && s[i] == ']') { ++i; return true; }
+            lua_pop(L, 1);
+            return false;
+        }
+        lua_pop(L, 1);
+        return false;
+    }
+    if (c == '{') {
+        ++i;
+        lua_newtable(L);
+        SkipJsonWs(s, i);
+        if (i < s.size() && s[i] == '}') { ++i; return true; }
+        while (i < s.size()) {
+            SkipJsonWs(s, i);
+            std::string key;
+            if (!ParseJsonString(s, i, key)) { lua_pop(L, 1); return false; }
+            SkipJsonWs(s, i);
+            if (i >= s.size() || s[i] != ':') { lua_pop(L, 1); return false; }
+            ++i;
+            if (!PushJsonValue(L, s, i, depth + 1)) { lua_pop(L, 1); return false; }
+            lua_setfield(L, -2, key.c_str());
+            SkipJsonWs(s, i);
+            if (i < s.size() && s[i] == ',') { ++i; continue; }
+            if (i < s.size() && s[i] == '}') { ++i; return true; }
+            lua_pop(L, 1);
+            return false;
+        }
+        lua_pop(L, 1);
+        return false;
+    }
+    // Number
+    const size_t start = i;
+    if (s[i] == '-') ++i;
+    while (i < s.size() && ((s[i] >= '0' && s[i] <= '9') || s[i] == '.' || s[i] == 'e' || s[i] == 'E' || s[i] == '+' || s[i] == '-')) ++i;
+    if (i == start) return false;
+    try {
+        const double val = std::stod(s.substr(start, i - start));
+        lua_pushnumber(L, val);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+int PushJsEventArgs(lua_State* L, const std::string& argsJson) {
+    size_t i = 0;
+    SkipJsonWs(argsJson, i);
+    if (i >= argsJson.size() || argsJson[i] != '[') return 0;
+    ++i;
+    SkipJsonWs(argsJson, i);
+    if (i < argsJson.size() && argsJson[i] == ']') return 0;
+    int count = 0;
+    const int baseTop = lua_gettop(L);
+    while (i < argsJson.size() && count < 16) {
+        if (!PushJsonValue(L, argsJson, i, 0)) {
+            lua_settop(L, baseTop);
+            return 0;
+        }
+        ++count;
+        SkipJsonWs(argsJson, i);
+        if (i < argsJson.size() && argsJson[i] == ',') { ++i; continue; }
+        if (i < argsJson.size() && argsJson[i] == ']') return count;
+        lua_settop(L, baseTop);
+        return 0;
+    }
+    return count;
+}
+
+}  // namespace
 
 void BrowserPumpEvents(lua_State* L) {
     if (!L) return;
@@ -1177,6 +1426,11 @@ void BrowserPumpEvents(lua_State* L) {
                 lua_pushstring(L, ev.textA.c_str());
                 ActiveVmFireElementEvent(L, "onClientBrowserTooltip", ev.id, 1);
                 break;
+            case BrowserEvent::Kind::JsEvent: {
+                const int argCount = PushJsEventArgs(L, ev.textB);
+                ActiveVmFireElementEvent(L, ev.textA.c_str(), ev.id, argCount);
+                break;
+            }
             default:
                 break;
         }

@@ -1,5 +1,5 @@
 <resources>
-    <style name="Theme.WorldRPGNeon.Join" parent="Theme.WorldRPGNeon">
+    <style name="Theme.WorldRPGNeon.Join" parent="Theme.WorldRPGNeon.Fullscreen">
         <item name="android:windowIsFloating">false</item>
         <item name="android:windowNoTitle">true</item>
         <item name="android:windowBackground">@color/browser_canvas</item>

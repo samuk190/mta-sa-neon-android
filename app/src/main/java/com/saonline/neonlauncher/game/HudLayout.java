@@ -16,20 +16,33 @@ final class HudLayout {
     }
 
     static int left(int anchor, int viewport, int width, int margin) {
-        return (anchor & 1) == 0 ? margin : Math.max(margin, viewport - margin - width);
+        return left(anchor, viewport, width, margin, margin);
+    }
+
+    static int left(int anchor, int viewport, int width, int leftMargin, int rightMargin) {
+        return (anchor & 1) == 0 ? leftMargin : Math.max(leftMargin, viewport - rightMargin - width);
     }
 
     static int top(int anchor, int viewport, int height, int margin) {
-        return anchor < BOTTOM_LEFT ? margin : Math.max(margin, viewport - margin - height);
+        return top(anchor, viewport, height, margin, margin);
+    }
+
+    static int top(int anchor, int viewport, int height, int topMargin, int bottomMargin) {
+        return anchor < BOTTOM_LEFT ? topMargin : Math.max(topMargin, viewport - bottomMargin - height);
     }
 
     static int besideChat(int preferred, int height, int chatTop, int chatHeight, int anchor,
                           int viewport, int margin, int gap) {
+        return besideChat(preferred, height, chatTop, chatHeight, anchor, viewport, margin, margin, gap);
+    }
+
+    static int besideChat(int preferred, int height, int chatTop, int chatHeight, int anchor,
+                          int viewport, int topMargin, int bottomMargin, int gap) {
         if (preferred + height <= chatTop || preferred >= chatTop + chatHeight) return preferred;
         int above = chatTop - gap - height;
         int below = chatTop + chatHeight + gap;
-        boolean fitsAbove = above >= margin;
-        boolean fitsBelow = below + height <= viewport - margin;
+        boolean fitsAbove = above >= topMargin;
+        boolean fitsBelow = below + height <= viewport - bottomMargin;
         if (fitsBelow && (anchor < BOTTOM_LEFT || !fitsAbove)) return below;
         if (fitsAbove) return above;
         return preferred;

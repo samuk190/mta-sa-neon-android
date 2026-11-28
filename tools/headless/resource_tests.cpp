@@ -8057,6 +8057,125 @@ int main(int argc, char** argv) {
             WorldRPG::Headless::ClearPedQueryNative();
             WorldRPG::WorldNative::RegisterHooks({});
         }
+
+        // Batch G: Architectural parity fixes (dxGetStatus GPU reporting, gui-scrollpane clipping
+        // + hit-test clipping, gui-browser resize/focus/hover/wheel/input/mta.triggerEvent bridge,
+        // and DX frame queue capacity above 24 KB).
+        {
+            WorldRPG::Script::ActiveVmSetScreen(800, 600);
+            RunLua(vm, "batch-g-setup", R"LUA(
+                -- 1. dxGetStatus reports realistic non-zero GPU capability fields.
+                local st = dxGetStatus()
+                assert(type(st) == "table", "dxGetStatus table")
+                assert(st.VideoCardRAM >= 256, "dxGetStatus VideoCardRAM >= 256")
+                assert(st.VideoMemoryFreeForMTA >= 128, "dxGetStatus VideoMemoryFreeForMTA >= 128")
+                assert(st.VideoCardNumRenderTargets >= 4, "dxGetStatus VideoCardNumRenderTargets >= 4")
+                assert(st.VideoCardPSVersion == "3.0", "dxGetStatus PS 3.0")
+                assert(st.SettingStreamingVideoMemoryForGTA >= 256, "dxGetStatus streaming mem")
+
+                -- 2. gui-scrollpane clips overflowing children visually (S/E) and in hit-testing.
+                local sp = guiCreateScrollPane(100, 100, 120, 80, false)
+                local btnInside = guiCreateButton(10, 10, 40, 20, "IN", false, sp)
+                local btnPartial = guiCreateButton(10, 70, 40, 30, "HALF", false, sp)
+                local btnOverflow = guiCreateButton(10, 140, 40, 20, "OUT", false, sp)
+                _G._gSpId = sp.id
+                _G._gBtnInId = btnInside.id
+                _G._gBtnHalfId = btnPartial.id
+                _G._gBtnOutId = btnOverflow.id
+
+                -- 3. gui-browser resize propagates to underlying browser texture + mta.triggerEvent bridge.
+                local gbLocal = guiCreateBrowser(420, 20, 200, 100, true, false, false)
+                local bLocal = guiGetBrowser(gbLocal)
+                assert(isElement(bLocal), "guiGetBrowser returns browser")
+                local bw1, bh1 = dxGetMaterialSize(bLocal)
+                assert(bw1 == 200 and bh1 == 100, "initial browser size")
+                assert(guiSetSize(gbLocal, 320, 180, false) == true, "guiSetSize browser")
+                local bw2, bh2 = dxGetMaterialSize(bLocal)
+                assert(bw2 == 320 and bh2 == 180, "guiSetSize resizes underlying browser")
+                _G._gLocalBrowserId = bLocal.id
+                _G._gLocalGuiBrowserId = gbLocal.id
+
+                _G._gJsEvents = {}
+                addEvent("onTestJsBridge", true)
+                addEventHandler("onTestJsBridge", bLocal, function(a, b, c, d)
+                    table.insert(_G._gJsEvents, {a = a, b = b, c = c, d = d})
+                end)
+
+                local gbRemote = guiCreateBrowser(20, 220, 160, 80, false, false, false)
+                local bRemote = guiGetBrowser(gbRemote)
+                _G._gRemoteBrowserId = bRemote.id
+                _G._gRemoteJsCount = 0
+                addEventHandler("onTestJsBridge", bRemote, function()
+                    _G._gRemoteJsCount = _G._gRemoteJsCount + 1
+                end)
+
+                _G._gInputFocusLog = {}
+                addEventHandler("onClientBrowserInputFocusChanged", bLocal, function(gained)
+                    table.insert(_G._gInputFocusLog, gained)
+                end)
+
+                -- 4. DX frame serialization must not truncate above 24 KB (many rectangles).
+                _G._gDrawBig = false
+                addEventHandler("onClientRender", root, function()
+                    if not _G._gDrawBig then return end
+                    for i = 1, 900 do
+                        dxDrawRectangle(i % 400, (i * 3) % 300, 12, 12, tocolor(255, 128, 64, 255))
+                    end
+                end)
+                _G._batchGOk = true
+            )LUA");
+            RunLua(vm, "batch-g-ok", "assert(_G._batchGOk == true, 'batch G setup')");
+
+            // Verify scrollpane S/E clip commands and clipped hit-testing.
+            const std::string frame = WorldRPG::Script::ActiveVmPump(true);
+            CHECK(frame.find("S 100.0 100.0 220.0 180.0\n") != std::string::npos);
+            CHECK(frame.find("\nE\n") != std::string::npos);
+
+            lua_State* gL = WorldRPG::Script::ActiveVmState();
+            auto getGlobalU32 = [&](const char* name) -> uint32_t {
+                lua_getglobal(gL, name);
+                uint32_t v = static_cast<uint32_t>(lua_tointeger(gL, -1));
+                lua_pop(gL, 1);
+                return v;
+            };
+            const uint32_t btnInId = getGlobalU32("_gBtnInId");
+            const uint32_t btnHalfId = getGlobalU32("_gBtnHalfId");
+            const uint32_t btnOutId = getGlobalU32("_gBtnOutId");
+            const uint32_t localBrowserId = getGlobalU32("_gLocalBrowserId");
+            const uint32_t remoteBrowserId = getGlobalU32("_gRemoteBrowserId");
+            CHECK(WorldRPG::Script::GuiPick(120, 115) == btnInId);
+            CHECK(WorldRPG::Script::GuiPick(120, 175) == btnHalfId);
+            CHECK(WorldRPG::Script::GuiPick(120, 190) != btnHalfId);
+            CHECK(WorldRPG::Script::GuiPick(120, 245) != btnOutId);
+
+            // Verify JS bridge mta.triggerEvent works on local browser with typed JSON args
+            // and is blocked on remote browsers.
+            WorldRPG::Script::BrowserNoteJsEvent(
+                localBrowserId, "onTestJsBridge", "[\"hello\",42,true,{\"k\":\"v\"}]");
+            WorldRPG::Script::BrowserNoteJsEvent(
+                remoteBrowserId, "onTestJsBridge", "[\"blocked\"]");
+            WorldRPG::Script::BrowserNoteInputFocus(localBrowserId, true);
+            WorldRPG::Script::BrowserFocusFromGui(localBrowserId);
+            CHECK(WorldRPG::Script::BrowserHasInputFocus());
+            WorldRPG::Script::BrowserNoteInputFocus(localBrowserId, false);
+            CHECK(!WorldRPG::Script::BrowserHasInputFocus());
+            WorldRPG::Script::ActiveVmPump(false);
+            RunLua(vm, "batch-g-js-bridge", R"LUA(
+                assert(#_G._gJsEvents == 1, "local browser received 1 JS event")
+                local ev = _G._gJsEvents[1]
+                assert(ev.a == "hello" and ev.b == 42 and ev.c == true and type(ev.d) == "table" and ev.d.k == "v",
+                       "JS bridge parsed string/number/bool/object args")
+                assert(_G._gRemoteJsCount == 0, "remote browser blocked from triggerEvent")
+                assert(#_G._gInputFocusLog == 2 and _G._gInputFocusLog[1] == true and _G._gInputFocusLog[2] == false,
+                       "onClientBrowserInputFocusChanged fired")
+            )LUA");
+
+            // Verify DX frame serialization handles > 24 KB without truncation.
+            RunLua(vm, "batch-g-big-on", "_G._gDrawBig = true");
+            const std::string bigFrame = WorldRPG::Script::ActiveVmPump(true);
+            CHECK(bigFrame.size() > 26000);
+            RunLua(vm, "batch-g-big-off", "_G._gDrawBig = false");
+        }
     }
 
     if (argc > 1) {
