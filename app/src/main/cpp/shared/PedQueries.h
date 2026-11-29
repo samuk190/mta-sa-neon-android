@@ -42,6 +42,7 @@ void Health(uint32_t id, float health, bool clearDead = true);
 // PED_SYNC on-fire / in-water bits and the keysync duck, choke and aim origin.
 void OnFire(uint32_t id, bool onFire);
 void InWater(uint32_t id, bool inWater);
+void Jetpack(uint32_t id, bool hasJetpack);
 void Keys(uint32_t id, bool ducked, bool choking);
 void Aim(uint32_t id, float x, float y, float z);
 // CNetAPI::ReadPlayerPuresync (CNetAPI.cpp:830-1021): synced SPlayerPuresyncFlags + contact element.

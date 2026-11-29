@@ -136,9 +136,10 @@ public final class MtaChatView extends View {
     private final Runnable tick = new Runnable() {
         @Override
         public void run() {
-            if (visibleCount() > 0 || scrollOffset > 0) {
+            int state = visibilityState();
+            if (state > 0 || scrollOffset > 0) {
                 invalidate();
-                postDelayed(this, 400);
+                postDelayed(this, state == 2 && scrollOffset == 0 ? 50 : 400);
             }
         }
     };
@@ -153,15 +154,20 @@ public final class MtaChatView extends View {
         }
     };
 
-    private int visibleCount() {
+    /** 0 = nothing visible, 1 = visible (steady), 2 = at least one line actively fading. */
+    private int visibilityState() {
         long now = System.currentTimeMillis();
-        int count = 0;
+        int state = 0;
         synchronized (lines) {
             for (Line line : lines) {
-                if (now - line.born < LIFE_MS + FADE_MS) count++;
+                long age = now - line.born;
+                if (age < LIFE_MS + FADE_MS) {
+                    if (age >= LIFE_MS) return 2;
+                    state = 1;
+                }
             }
         }
-        return count;
+        return state;
     }
 
     @Override
@@ -322,46 +328,68 @@ public final class MtaChatView extends View {
 
         if (drawList.isEmpty()) return;
 
-        int shown = 0;
-        if (currentOffset > 0) {
-            shown = drawList.size();
-        } else {
-            for (Line line : drawList) {
-                if (fadeAlpha(line, now) >= 8) shown++;
+        final int textWidth = Math.max(1, width - dp(16));
+        paint.setColor(Color.WHITE);
+        paint.setAlpha(255);
+
+        final class RenderedEntry {
+            final StaticLayout layout;
+            final int alpha;
+            final int rows;
+            RenderedEntry(StaticLayout layout, int alpha, int rows) {
+                this.layout = layout;
+                this.alpha = alpha;
+                this.rows = rows;
             }
         }
 
-        float firstLineY = bottomAnchor ? Math.max(0f, getHeight() - shown * lineHeight) : 0f;
-        if (shown > 0) {
-            bar.setAlpha(160);
-            canvas.drawRect(0, firstLineY, width, firstLineY + shown * lineHeight, bar);
+        List<RenderedEntry> rendered = new ArrayList<>(drawList.size());
+        int totalRows = 0;
+        for (Line line : drawList) {
+            int alpha = currentOffset > 0 ? 255 : fadeAlpha(line, now);
+            if (alpha < 8) continue;
+            StaticLayout layout = StaticLayout.Builder.obtain(line.text, 0, line.text.length(), paint, textWidth)
+                    .setMaxLines(3)
+                    .build();
+            int rows = Math.max(1, layout.getLineCount());
+            rendered.add(new RenderedEntry(layout, alpha, rows));
+            totalRows += rows;
         }
+        while (rendered.size() > 1 && totalRows > VISIBLE_MAX_LINES) {
+            totalRows -= rendered.remove(0).rows;
+        }
+
+        if (rendered.isEmpty()) return;
+
+        float totalHeight = totalRows * lineHeight;
+        float firstLineY = bottomAnchor ? Math.max(0f, getHeight() - totalHeight) : 0f;
+        bar.setAlpha(160);
+        canvas.drawRect(0, firstLineY, width, firstLineY + totalHeight, bar);
 
         float y = firstLineY;
-        paint.setColor(Color.WHITE);
-        for (Line line : drawList) {
-            int alpha;
-            if (currentOffset > 0) {
-                alpha = 255;
+        for (RenderedEntry entry : rendered) {
+            float entryHeight = entry.rows * lineHeight;
+            float offsetY = Math.max(0f, (entryHeight - entry.layout.getHeight()) * 0.5f);
+            // ForegroundColorSpan overrides TextPaint alpha back to 0xFF, so fading rows use saveLayerAlpha.
+            if (entry.alpha < 255) {
+                int layer = canvas.saveLayerAlpha(0f, y, width, y + entryHeight, entry.alpha);
+                canvas.translate(dp(8), y + offsetY);
+                entry.layout.draw(canvas);
+                canvas.restoreToCount(layer);
             } else {
-                alpha = fadeAlpha(line, now);
-                if (alpha < 8) continue;
+                canvas.save();
+                canvas.translate(dp(8), y + offsetY);
+                entry.layout.draw(canvas);
+                canvas.restore();
             }
-            paint.setAlpha(alpha);
-            StaticLayout layout = StaticLayout.Builder.obtain(line.text, 0, line.text.length(), paint,
-                    Math.max(1, width - dp(16))).setMaxLines(1).build();
-            canvas.save();
-            canvas.translate(dp(8), y + (lineHeight - layout.getHeight()) / 2f);
-            layout.draw(canvas);
-            canvas.restore();
-            y += lineHeight;
+            y += entryHeight;
         }
 
         if (currentOffset > 0) {
             paint.setColor(Color.argb(220, 255, 200, 80));
             String indicator = "▲ +" + currentOffset;
-            float textWidth = paint.measureText(indicator);
-            canvas.drawText(indicator, width - textWidth - dp(12), firstLineY + lineHeight * 0.8f, paint);
+            float indicatorWidth = paint.measureText(indicator);
+            canvas.drawText(indicator, width - indicatorWidth - dp(12), firstLineY + lineHeight * 0.8f, paint);
             paint.setColor(Color.WHITE);
         }
     }

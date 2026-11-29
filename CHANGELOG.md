@@ -8,6 +8,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added / Fixed — Round 3 element/vehicle RPC parity, jetpack sync fix & native chat polish (2026-11-29)
+
+- **`CElementRPCs::SetElementModel` (`CElementRPCs.cpp:536-647`)** (`shared/PacketHandler.cpp`):
+  - Extended `Rpc::SetElementModel` beyond peds/players to handle vehicles (including optional `ucVariant`/`ucVariant2` bytes via `VehicleRpcSetVariant`), objects/weapons (`Script::SetObjectModel`), and buildings, and now fires `onClientElementModelChange(oldModel, newModel)` whenever the model changes.
+- **`CElementRPCs::SetElementDimension` (`CElementRPCs.cpp:281-317`)** (`shared/PacketHandler.cpp`):
+  - Propagated `Rpc::SetElementDimension` on `team` elements to every team member via `ServerWorld::CopyTeam`, updating `ServerWorld::SetLocalDimension` when the local player belongs to that team.
+- **`CVehicleRPCs::SetVehicleRotation` (`CVehicleRPCs.cpp:106-122`), `SetVehicleEngineState` (`CVehicleRPCs.cpp:380-391`), `SetVehicleLocked` (`CVehicleRPCs.cpp:161-175`), `SetVehicleFrozen` (`CVehicleRPCs.cpp:459-471`), `CElementRPCs::SetElementFrozen` (`CElementRPCs.cpp:697-728`), & `SetElementInterior` (`CElementRPCs.cpp:252-280`)** (`shared/PacketHandler.cpp`, `shared/LuaVehicleApi.cpp`, `shared/LuaPedApi.cpp`, `shared/LuaApiExtra.h`):
+  - Kept Lua state and native hooks in sync across server RPCs: added `Script::VehicleRpcSetEngineState`, updated `ServerWorld::NoteVehiclePose` on `SetVehicleRotation`, wired `WorldNative::SetVehicleDoorLockMode` on `SetVehicleLocked`, propagated `SetElementFrozenField` on `SetElementFrozen`/`SetVehicleFrozen`/`SetPedFrozen` (including objects), and called `Game::RpcSetVehiclePosition` on vehicle `SetElementInterior` with `setPosition == 1`.
+- **`CNetAPI::WritePlayerPuresync` jetpack flag bug & `CPedRPCs` jetpack sync (`CNetAPI.cpp:1158-1176`)** (`net/NeonJoinProtocol.cpp`, `shared/PedQueries.{h,cpp}`, `shared/LuaPedApi.cpp`):
+  - Fixed `SendPureSync` setting the `bHasJetPack` (`0x0004`) bit whenever `localPres.hasJetpack` (the presence bit) was true instead of checking `localPres.hasJetpack && localPres.jetpack`, and added `PedQueries::Jetpack` called from `RpcSetPedJetpack`.
+- **Native chat fade-out & line wrapping (`Client/core/CChat.cpp`)** (`game/MtaChatView.java`):
+  - Fixed broken fade-out on `#RRGGBB` colorized lines (`ForegroundColorSpan` previously overwrote `TextPaint` alpha back to `0xFF`) by rendering fading rows with `canvas.saveLayerAlpha` and stepping the repaint tick at 50 ms while lines are actively fading.
+  - Replaced `.setMaxLines(1)` truncation with wrapped multi-line layout (up to 3 visual lines per message, bounded to `VISIBLE_MAX_LINES` visual rows) so long server/RP messages stay readable on mobile screens.
+
 ### Added / Fixed — Round 2 multiplayer sync parity & Extended Radar F11 bounds (2026-11-29)
 
 - **Synced health, armor & position visibility to client Lua (`CPedSync.cpp:251-261, 427-442`, `CNetAPI.cpp:898-908, 1460-1474, 2155-2175`, `CPacketHandler.cpp:1221-1255, 1330-1340`, `CElementRPCs.cpp:471-525`, `CPedRPCs.cpp:42-60`)** (`shared/ServerWorld.{h,cpp}`, `shared/LuaFieldApi.cpp`, `shared/LuaPedApi.cpp`, `shared/LuaApiExtra.h`, `shared/PacketHandler.cpp`, `shared/CorePackets.cpp`):

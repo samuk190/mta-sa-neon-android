@@ -3836,6 +3836,15 @@ void VehicleApplyUnoccupiedSync(uint32_t id, bool engineOn, bool derailed) {
     if (engineChanged) WorldNative::SetVehicleEngineState(id, engineOn);
 }
 
+void VehicleRpcSetEngineState(uint32_t id, bool on) {
+    if (!id) return;
+    {
+        std::lock_guard<std::mutex> lock(g_vehicleFlagsLock);
+        g_vehicleFlags[id].engine = on;
+    }
+    WorldNative::SetVehicleEngineState(id, on);
+}
+
 bool VehicleHasUpgrade(uint32_t id, uint16_t upgrade) {
     if (!id || !upgrade) return false;
     unsigned char slot = 0;

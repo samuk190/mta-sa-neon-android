@@ -20,6 +20,8 @@
 #include "ServerRpc.h"
 #include "LuaApiExtra.h"
 #include "LuaFieldApi.h"
+#include "LuaWorldObjectApi.h"
+#include "WorldNativeBridge.h"
 #include "PedQueries.h"
 #include "PlayerWeaponSync.h"
 #include "CombatSync.h"
@@ -286,7 +288,9 @@ bool HandleLuaElementRPC(const uint8_t* body, size_t length, size_t bits) {
             // CVehicleRPCs::SetVehicleLocked (161-175) reads a full byte.
             uint8_t locked = 0;
             if (!reader.Read(locked)) return false;
-            WorldRPG::ServerWorld::SetVehicleDoorLockMode(id, locked != 0 ? 2 : 1);
+            const int mode = locked != 0 ? 2 : 1;
+            WorldRPG::ServerWorld::SetVehicleDoorLockMode(id, mode);
+            WorldRPG::ServerRpc::Enqueue([id, mode] { WorldRPG::WorldNative::SetVehicleDoorLockMode(id, mode); });
             return true;
         }
         case Rpc::AddVehicleUpgrade: {
@@ -332,28 +336,41 @@ bool HandleLuaElementRPC(const uint8_t* body, size_t length, size_t bits) {
             return true;
         }
         case Rpc::SetVehicleRotation: {
+            // CVehicleRPCs::SetVehicleRotation (106-122): x, y, z degrees + u8 time context.
             float x = 0, y = 0, z = 0;
             uint8_t context = 0;
             if (!reader.Read(x) || !reader.Read(y) || !reader.Read(z) || !reader.Read(context)) return false;
+            if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return false;
             if (vehicleLike) {
+                const float rot[3] = {x, y, z};
+                WorldRPG::ServerWorld::NoteVehiclePose(id, false, nullptr, true, rot, false, 0.f);
                 WorldRPG::Game::RpcSetVehicleRotation(id, x, y, z);
                 WorldRPG::ServerWorld::SetSyncTimeContext(id, context);
             }
             return true;
         }
         case Rpc::SetVehicleEngineState: {
+            // CVehicleRPCs::SetVehicleEngineState (380-391): one bit.
             bool enabled = false;
             if (!ReadFlag(reader, enabled)) return false;
-            if (vehicleLike) WorldRPG::Game::SetTrafficVehicleEngine(id, enabled);
+            if (vehicleLike) {
+                WorldRPG::Game::SetTrafficVehicleEngine(id, enabled);
+                WorldRPG::Script::VehicleRpcSetEngineState(id, enabled);
+            }
             return true;
         }
         case Rpc::SetVehicleFrozen:
         case Rpc::SetElementFrozen: {
-            // CElementRPCs::SetElementFrozen (697-728): one bit.
+            // CElementRPCs::SetElementFrozen (697-728) & CVehicleRPCs::SetVehicleFrozen (459-471): one bit.
             bool frozen = false;
             if (!ReadFlag(reader, frozen)) return false;
-            if (!pedLike && !vehicleLike) { logUnported("native frozen state is unavailable for this element"); return true; }
-            WorldRPG::Game::RpcSetFrozen(id, frozen);
+            const bool objectLike = kind && std::strcmp(kind, "object") == 0;
+            if (!pedLike && !vehicleLike && !objectLike) {
+                logUnported("native frozen state is unavailable for this element");
+                return true;
+            }
+            if (pedLike || vehicleLike) WorldRPG::Game::RpcSetFrozen(id, frozen);
+            WorldRPG::ServerRpc::Enqueue([id, frozen] { WorldRPG::Script::SetElementFrozenField(id, frozen); });
             return true;
         }
         case Rpc::SetElementHealth: {
@@ -506,7 +523,10 @@ bool HandleLuaElementRPC(const uint8_t* body, size_t length, size_t bits) {
                 float x=0,y=0,z=0;
                 if(setPosition==1 && (!reader.Read(x)||!reader.Read(y)||!reader.Read(z))) return false;
                 WorldRPG::ServerWorld::NoteElementInterior(id,interior);
-                if(setPosition==1) WorldRPG::ServerWorld::NoteElementPosition(id,x,y,z);
+                if(setPosition==1) {
+                    WorldRPG::ServerWorld::NoteElementPosition(id,x,y,z);
+                    if (vehicleLike) WorldRPG::Game::RpcSetVehiclePosition(id, x, y, z);
+                }
                 logUnported("native interior on a non-ped element not ported; client area stored"); return true;
             }
             WorldRPG::ServerWorld::NoteElementInterior(id, interior);
@@ -520,13 +540,50 @@ bool HandleLuaElementRPC(const uint8_t* body, size_t length, size_t bits) {
             return true;
         }
         case Rpc::SetElementModel: {
-            // CElementRPCs::SetElementModel (536-647): u16 model, then ResolveModelID and SetModel. The model record
-            // change makes ApplyRemotePeds replace the body (_ChangeModel). Server-registry ids are not resolved.
+            // CElementRPCs::SetElementModel (536-647): u16 model, optional u8 variant1/variant2 for vehicles,
+            // then SetModel and onClientElementModelChange(oldModel, newModel) when changed.
             uint16_t model = 0;
             if (!reader.Read(model)) return false;
-            if (!pedLike) { logUnported("model on a non-ped element not ported"); return true; }
-            if (model > 312) { logUnported("server model id outside 0..312 not resolved (ResolveModelID)"); return true; }
-            WorldRPG::ServerWorld::NoteElementModel(id, model);
+            const bool objectLike = kind && (std::strcmp(kind, "object") == 0 || std::strcmp(kind, "weapon") == 0);
+            const bool buildingLike = kind && std::strcmp(kind, "building") == 0;
+            uint8_t variant1 = 255, variant2 = 255;
+            bool hasVariant = false;
+            if (vehicleLike && reader.GetRemainingBits() >= 16) {
+                if (reader.Read(variant1) && reader.Read(variant2)) hasVariant = true;
+            }
+            if (!pedLike && !vehicleLike && !objectLike && !buildingLike) {
+                logUnported("model on this element kind not ported");
+                return true;
+            }
+            if (pedLike && model > 312) {
+                logUnported("server model id outside 0..312 not resolved (ResolveModelID)");
+                return true;
+            }
+            if (vehicleLike && (model < 400 || model > 611)) {
+                logUnported("vehicle model id outside 400..611 not resolved (ResolveModelID)");
+                return true;
+            }
+            const int oldModel = WorldRPG::ServerWorld::ModelOf(id);
+            if (kind && std::strcmp(kind, "player") == 0) {
+                WorldRPG::ServerWorld::NotePlayerSkin(id, model);
+            } else {
+                WorldRPG::ServerWorld::NoteElementModel(id, model);
+            }
+            if (vehicleLike && hasVariant) {
+                WorldRPG::Script::VehicleRpcSetVariant(id, variant1, variant2);
+            }
+            if (objectLike) {
+                WorldRPG::ServerRpc::Enqueue([id, model] { WorldRPG::Script::SetObjectModel(id, model); });
+            }
+            if (oldModel >= 0 && oldModel != static_cast<int>(model)) {
+                WorldRPG::ServerRpc::Enqueue([id, oldModel, model] {
+                    lua_State* L = WorldRPG::Script::ActiveVmState();
+                    if (!L) return;
+                    lua_pushinteger(L, oldModel);
+                    lua_pushinteger(L, static_cast<lua_Integer>(model));
+                    WorldRPG::Script::ActiveVmFireElementEvent(L, "onClientElementModelChange", id, 2);
+                });
+            }
             return true;
         }
         case Rpc::SetPedAnimation: {
@@ -684,10 +741,20 @@ bool HandleLuaElementRPC(const uint8_t* body, size_t length, size_t bits) {
         }
         case Rpc::SetElementDimension: {
             // CElementRPCs::SetElementDimension (281-317): u16 dimension. The local player also sets every streamer
-            // (SetAllDimensions). Teams (each member) are not tracked here.
+            // (SetAllDimensions). Team elements propagate the dimension to every member player.
             uint16_t dimension = 0;
             if (!reader.Read(dimension)) return false;
-            if (kind && std::strcmp(kind, "team") == 0) { logUnported("team dimension (team members not tracked)"); return true; }
+            if (kind && std::strcmp(kind, "team") == 0) {
+                WorldRPG::ServerWorld::TeamFields team;
+                if (WorldRPG::ServerWorld::CopyTeam(id, team)) {
+                    const uint32_t local = WorldRPG::ServerWorld::LocalPlayer();
+                    for (uint32_t memberId : team.players) {
+                        if (memberId == local) WorldRPG::ServerWorld::SetLocalDimension(dimension);
+                        WorldRPG::ServerWorld::NoteElementDimension(memberId, dimension);
+                    }
+                }
+                return true;
+            }
             if (id == WorldRPG::ServerWorld::LocalPlayer()) WorldRPG::ServerWorld::SetLocalDimension(dimension);
             WorldRPG::ServerWorld::NoteElementDimension(id, dimension);
             return true;

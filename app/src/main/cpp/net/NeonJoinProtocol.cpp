@@ -570,7 +570,7 @@ struct NeonJoinClient::Impl {
         uint32_t syncFlags = (moving || releaseVelocity) ? 0x0402u : 0x0002u;
         const auto localPres = WorldRPG::PedQueries::ReadPresentation(ServerWorld::LocalPlayer());
         if (localPres.inWater) syncFlags |= 0x0001u;
-        if (localPres.hasJetpack) syncFlags |= 0x0004u;
+        if (localPres.hasJetpack && localPres.jetpack) syncFlags |= 0x0004u;
         if (foot.duck) syncFlags |= 0x0008u;
         if (localPres.choking) syncFlags |= 0x0040u;
         if (localWeapon.aim.akimboUp) syncFlags |= 0x0080u;

@@ -190,6 +190,13 @@ void InWater(uint32_t id, bool inWater) {
     std::lock_guard lock(mutex);
     Flags(id).inWater = inWater;
 }
+void Jetpack(uint32_t id, bool hasJetpack) {
+    if (!Valid(id)) return;
+    std::lock_guard lock(mutex);
+    Presentation& flags = Flags(id);
+    flags.jetpack = hasJetpack;
+    flags.hasJetpack = true;
+}
 void Keys(uint32_t id, bool ducked, bool choking) {
     if (!Valid(id)) return;
     std::lock_guard lock(mutex);

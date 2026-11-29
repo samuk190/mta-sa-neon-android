@@ -66,6 +66,7 @@ void VehicleDetachTowedBy(uint32_t vehicleId);
 void VehicleFlagsResetSession();
 
 // Vehicle RPC state setters (CVehicleRPCs.cpp & CHandlingRPCs.cpp). Thread-safe via g_vehicleFlagsLock.
+void VehicleRpcSetEngineState(uint32_t id, bool on);
 void VehicleRpcSetDoorsUndamageable(uint32_t id, bool undamageable);
 void VehicleRpcSetSirensOn(uint32_t id, bool on);
 void VehicleRpcSetLandingGearDown(uint32_t id, bool down);

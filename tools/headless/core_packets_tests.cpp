@@ -2269,6 +2269,144 @@ void TestRound2SyncAndExtendedRadarFixes() {
     }
 }
 
+void TestRound3ElementRpcAndJetpackFixes() {
+    Fixture f;
+
+    // Seed local player (10), remote player (20), team (30), vehicle (40), ped (50), and object (60).
+    ServerWorld::SetLocalPlayer(10);
+    ServerWorld::NotePlayerSeen(20);
+    ServerWorld::NotePlayerSkin(10, 7);
+    ServerWorld::NotePlayerSkin(20, 29);
+    {
+        Pkt p(PktId::EntityAdd);
+        p.Compressed(1, 4);
+        WriteEntityCommon(p, 30, Entity::kTypeTeam);
+        const std::string tname = "Alpha";
+        p.Compressed(static_cast<uint32_t>(tname.size()), 2);
+        p.Bytes(reinterpret_cast<const uint8_t*>(tname.data()), tname.size());
+        p.U8(255).U8(128).U8(0).Bit(true).U32(0);
+        Check(f.Send(p), "ENTITY_ADD team for Round 3");
+    }
+    ServerWorld::NotePlayerTeam(10, 30);
+    ServerWorld::NotePlayerTeam(20, 30);
+    ServerWorld::NoteVehicle(40, 411);
+    {
+        Pkt ped(PktId::EntityAdd);
+        ped.Compressed(1, 4);
+        WriteEntityCommon(ped, 50, Entity::kTypePed);
+        ped.Pos(10.f, 20.f, 5.f).Compressed(45, 2).Bits(32768, 16)
+            .U8(100).U8(0).Bit(false)
+            .Bit(false).Bit(true).Bit(false).Bit(false)
+            .Compressed(0, 1).U8(0).U8(0).U8(0xFF).U8(0).Bit(false);
+        Check(f.Send(ped), "ENTITY_ADD ped for Round 3");
+    }
+    AddServerObject(f.handler, 60, 1337, 1.f, 2.f, 3.f);
+
+    // Track onClientElementModelChange events in Lua.
+    f.Lua(
+        "_G.modelChanges = {}\n"
+        "addEventHandler('onClientElementModelChange', root, function(oldM, newM)\n"
+        "  table.insert(_G.modelChanges, {el = source, oldM = oldM, newM = newM})\n"
+        "end)\n");
+
+    // 1. SetElementModel on vehicle (with optional variant1/variant2), player, and object (CElementRPCs.cpp:536-647).
+    {
+        Pkt p(77);
+        p.U8(MtaIds::Rpc::SetElementModel).Id(40).U16(560).U8(2).U8(4);
+        Check(f.Send(p), "SetElementModel vehicle RPC succeeds");
+        Check(ServerWorld::ModelOf(40) == 560, "SetElementModel updates vehicle model to 560");
+    }
+    {
+        Pkt p(77);
+        p.U8(MtaIds::Rpc::SetElementModel).Id(20).U16(105);
+        Check(f.Send(p), "SetElementModel player RPC succeeds");
+        Check(ServerWorld::ModelOf(20) == 105, "SetElementModel updates player skin to 105");
+    }
+    {
+        Pkt p(77);
+        p.U8(MtaIds::Rpc::SetElementModel).Id(60).U16(1440);
+        Check(f.Send(p), "SetElementModel object RPC succeeds");
+        Check(ServerWorld::ModelOf(60) == 1440, "SetElementModel updates object model to 1440");
+    }
+    f.Pump();
+    f.Lua(
+        "assert(#_G.modelChanges == 3, 'expected 3 onClientElementModelChange events, got ' .. tostring(#_G.modelChanges))\n"
+        "assert(_G.modelChanges[1].oldM == 411 and _G.modelChanges[1].newM == 560, 'vehicle model change args')\n"
+        "assert(_G.modelChanges[2].oldM == 29 and _G.modelChanges[2].newM == 105, 'player model change args')\n"
+        "assert(_G.modelChanges[3].oldM == 1337 and _G.modelChanges[3].newM == 1440, 'object model change args')\n"
+        "local v = {id = 40, element = true}\n"
+        "local v1, v2 = getVehicleVariant(v)\n"
+        "assert(v1 == 2 and v2 == 4, 'vehicle SetElementModel variants applied')\n"
+        "local o = {id = 60, element = true}\n"
+        "assert(getElementModel(o) == 1440, 'object Lua model updated')\n");
+
+    // 2. SetElementDimension on a team propagates to all team members and updates local dimension (CElementRPCs.cpp:281-317).
+    {
+        Pkt p(77);
+        p.U8(MtaIds::Rpc::SetElementDimension).Id(30).U16(77);
+        Check(f.Send(p), "SetElementDimension team RPC succeeds");
+        Check(ServerWorld::DimensionOf(10) == 77, "team dimension updates local player member");
+        Check(ServerWorld::DimensionOf(20) == 77, "team dimension updates remote player member");
+        Check(ServerWorld::LocalDimension() == 77, "team dimension updates local streamer dimension");
+    }
+
+    // 3. SetVehicleRotation, SetVehicleEngineState, SetElementFrozen/SetVehicleFrozen, SetPedFrozen Lua state parity.
+    {
+        Pkt p(77);
+        p.U8(MtaIds::Rpc::SetVehicleRotation).Id(40).F32(12.5f).F32(-4.0f).F32(185.0f).U8(3);
+        Check(f.Send(p), "SetVehicleRotation RPC succeeds");
+        Check(ServerWorld::SyncTimeContext(40) == 3, "SetVehicleRotation updates sync time context");
+    }
+    {
+        Pkt p(77);
+        p.U8(MtaIds::Rpc::SetVehicleEngineState).Id(40).Bit(true);
+        Check(f.Send(p), "SetVehicleEngineState RPC succeeds");
+    }
+    {
+        Pkt p(77);
+        p.U8(MtaIds::Rpc::SetVehicleFrozen).Id(40).Bit(true);
+        Check(f.Send(p), "SetVehicleFrozen RPC succeeds");
+    }
+    {
+        Pkt p(77);
+        p.U8(MtaIds::Rpc::SetElementFrozen).Id(60).Bit(true);
+        Check(f.Send(p), "SetElementFrozen object RPC succeeds");
+    }
+    {
+        Pkt p(77);
+        p.U8(MtaIds::Rpc::SetPedFrozen).Id(50).Bit(true);
+        Check(f.Send(p), "SetPedFrozen RPC succeeds");
+    }
+    f.Pump();
+    f.Lua(
+        "local v = {id = 40, element = true}\n"
+        "local rx, ry, rz = getElementRotation(v)\n"
+        "assert(math.abs(rx - 12.5) < 0.01 and math.abs(ry + 4.0) < 0.01 and math.abs(rz - 185.0) < 0.01, 'SetVehicleRotation visible to Lua')\n"
+        "assert(getVehicleEngineState(v) == true, 'SetVehicleEngineState visible to Lua')\n"
+        "assert(isElementFrozen(v) == true, 'SetVehicleFrozen visible to Lua')\n"
+        "local o = {id = 60, element = true}\n"
+        "assert(isElementFrozen(o) == true, 'SetElementFrozen on object visible to Lua')\n"
+        "local p = {id = 50, element = true}\n"
+        "assert(isElementFrozen(p) == true, 'SetPedFrozen visible to Lua')\n");
+
+    // 4. PedQueries::Jetpack sync from GivePedJetpack / RemovePedJetpack RPCs.
+    {
+        Pkt p(77);
+        p.U8(MtaIds::Rpc::GivePedJetpack).Id(10);
+        Check(f.Send(p), "GivePedJetpack RPC succeeds");
+        f.Pump();
+        const auto presOn = PedQueries::ReadPresentation(10);
+        Check(presOn.hasJetpack && presOn.jetpack, "GivePedJetpack marks jetpack active in PedQueries");
+
+        Pkt p2(77);
+        p2.U8(MtaIds::Rpc::RemovePedJetpack).Id(10);
+        Check(f.Send(p2), "RemovePedJetpack RPC succeeds");
+        f.Pump();
+        const auto presOff = PedQueries::ReadPresentation(10);
+        Check(presOff.hasJetpack && !presOff.jetpack, "RemovePedJetpack clears jetpack flag in PedQueries");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -2289,6 +2427,7 @@ int main() {
     TestPcCompatTextAndEncodingFixes();
     TestMultiplayerSyncParityFixes();
     TestRound2SyncAndExtendedRadarFixes();
+    TestRound3ElementRpcAndJetpackFixes();
     std::printf("core_packets_tests: %u checks passed\n", checks);
     return 0;
 }

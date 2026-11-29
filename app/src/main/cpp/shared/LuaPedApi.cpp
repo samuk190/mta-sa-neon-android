@@ -1,6 +1,7 @@
 // Ped/player queries. Native ped snapshots are collected on the game thread.
 
 #include "LuaApiExtra.h"
+#include "LuaFieldApi.h"
 #include "LuaVMStub.h"
 #include "ServerWorld.h"
 #include "PedQueries.h"
@@ -4891,6 +4892,7 @@ void RpcSetPedJetpack(uint32_t id, bool hasJetpack) {
     state.haveJetpack = true;
     state.jetpack = hasJetpack;
     StoreBody(id, state);
+    PedQueries::Jetpack(id, hasJetpack);
 }
 
 void RpcRemovePedClothes(uint32_t id, uint8_t type) {
@@ -4958,6 +4960,7 @@ void RpcSetPedFrozen(uint32_t id, bool frozen) {
     state.haveFrozen = true;
     state.frozen = frozen;
     StoreBody(id, state);
+    SetElementFrozenField(id, frozen);
     Game::RpcSetFrozen(id, frozen);
 }
 
