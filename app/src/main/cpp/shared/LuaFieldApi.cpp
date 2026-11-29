@@ -715,7 +715,10 @@ int l_setElementHealth(lua_State* L) {
         ServerWorld::NoteVehiclePose(id, false, nullptr, false, nullptr, true, health);
         Game::RpcSetVehicleHealth(id, health);
     } else if (kind == Kind::Ped || kind == Kind::Player) {
+        ServerWorld::NoteElementHealth(id, health);
         Game::RpcSetHealth(id, health);
+    } else if (kind == Kind::Object) {
+        ServerWorld::NoteElementHealth(id, health);
     }
     lua_pushboolean(L, 1);
     return 1;
@@ -729,8 +732,14 @@ int l_getElementHealth(lua_State* L) {
         return 1;
     }
     const auto found = g_fields.find(id);
-    if (found != g_fields.end() && found->second.healthSet) {
-        lua_pushnumber(L, found->second.health);
+    if (id == ServerWorld::LocalPlayer()) {
+        if (found != g_fields.end() && found->second.healthSet) {
+            lua_pushnumber(L, found->second.health);
+            return 1;
+        }
+        float x = 0, y = 0, z = 0, heading = 0, vx = 0, vy = 0, vz = 0, health = 100.f;
+        Game::CopyBody(x, y, z, heading, vx, vy, vz, health);
+        lua_pushnumber(L, health);
         return 1;
     }
     Game::LocalCarState car;
@@ -738,15 +747,13 @@ int l_getElementHealth(lua_State* L) {
         lua_pushnumber(L, car.health);
         return 1;
     }
-    if (id == ServerWorld::LocalPlayer()) {
-        float x = 0, y = 0, z = 0, heading = 0, vx = 0, vy = 0, vz = 0, health = 100.f;
-        Game::CopyBody(x, y, z, heading, vx, vy, vz, health);
-        lua_pushnumber(L, health);
-        return 1;
-    }
     ServerWorld::ActorSpawn visual;
     if (ServerWorld::CopyVisual(id, visual) && visual.health >= 0.f) {
         lua_pushnumber(L, visual.health);
+        return 1;
+    }
+    if (found != g_fields.end() && found->second.healthSet) {
+        lua_pushnumber(L, found->second.health);
         return 1;
     }
     lua_pushnumber(L, (kind == Kind::Vehicle || kind == Kind::Object) ? 1000 : 100);

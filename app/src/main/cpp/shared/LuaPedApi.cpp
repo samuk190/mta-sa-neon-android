@@ -4942,6 +4942,16 @@ void RpcSetPedHeadless(uint32_t id, bool headless) {
     StoreBody(id, state);
 }
 
+void NotePedArmor(uint32_t id, float armor) {
+    if (!id) return;
+    if (armor < 0.f) armor = 0.f;
+    if (armor > 100.f) armor = 100.f;
+    BodyState state = LoadBody(id);
+    state.haveArmor = true;
+    state.armor = armor;
+    StoreBody(id, state);
+}
+
 void RpcSetPedFrozen(uint32_t id, bool frozen) {
     if (!id) return;
     BodyState state = LoadBody(id);

@@ -1,5 +1,6 @@
 #include "ControlToggles.h"
 #include "CorePackets.h"
+#include "EngineRenderer.h"
 #include "LuaApiExtra.h"
 #include "ServerWorld.h"
 #include "ServerRpc.h"
@@ -1273,6 +1274,22 @@ void NoteElementPosition(uint32_t id, float x, float y, float z) {
     found->second.z = z;
 }
 
+void NoteElementHealth(uint32_t id, float health) {
+    if (id == 0 || id == 0xFFFFFFFFu) return;
+    if (health < 0.f) health = 0.f;
+    std::lock_guard<std::mutex> lock(g_lock);
+    auto found = g_visuals.find(id);
+    if (found == g_visuals.end()) {
+        if (id == g_local || g_nicks.find(id) == g_nicks.end()) return;
+        auto& stored = g_visuals[id];
+        if (stored.kind == 0) stored.kind = 1;
+        if (!stored.generation) stored.generation = ++g_generation;
+        stored.health = health;
+        return;
+    }
+    found->second.health = health;
+}
+
 void NoteElementInterior(uint32_t id, uint8_t interior) {
     std::lock_guard<std::mutex> lock(g_lock);
     if(id==g_local) g_localInterior=interior;
@@ -1875,11 +1892,21 @@ void Tick(float playerX, float playerY, float playerZ) {
 }
 
 std::string MapSnapshot(float playerX, float playerY, float playerHeading) {
+    float minX = -3000.f, maxX = 3000.f, minY = -3000.f, maxY = 3000.f;
+    std::vector<std::pair<int, int>> radarTiles;
+    Script::CopyRadarMapSnapshotInfo(minX, maxX, minY, maxY, radarTiles);
+
     std::lock_guard<std::mutex> lock(g_lock);
     char line[128];
     std::string out;
     std::snprintf(line, sizeof(line), "P %.2f %.2f %.3f\n", playerX, playerY, playerHeading);
     out += line;
+    std::snprintf(line, sizeof(line), "W %.1f %.1f %.1f %.1f\n", minX, maxX, minY, maxY);
+    out += line;
+    for (const auto& [col, row] : radarTiles) {
+        std::snprintf(line, sizeof(line), "T %d %d\n", col, row);
+        out += line;
+    }
     int drawn = 0;
     for (const auto& [id, visual] : g_visuals) {
         if (drawn > 200) break;

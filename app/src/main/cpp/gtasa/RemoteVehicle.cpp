@@ -90,6 +90,11 @@ void ApplyUnoccupied(const VehicleSync::UnoccupiedUpdate& update) {
     if (std::strcmp(ServerWorld::ElementKindName(update.vehicleId), "vehicle") != 0) return;
     const uint8_t local = ServerWorld::SyncTimeContext(update.vehicleId);
     if (local && update.timeContext && local != update.timeContext) return;
+    const float pos[3] = {update.position.x, update.position.y, update.position.z};
+    const float rot[3] = {update.rotation.x, update.rotation.y, update.rotation.z};
+    ServerWorld::NoteVehiclePose(update.vehicleId, update.syncPosition, pos,
+                                 update.syncRotation, rot, update.syncHealth, update.health);
+    Script::VehicleApplyUnoccupiedSync(update.vehicleId, update.engineOn, update.derailed);
     Game::NoteUnoccupiedVehicleSync(update);
 }
 

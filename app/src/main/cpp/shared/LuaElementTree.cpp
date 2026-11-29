@@ -26,6 +26,7 @@ extern "C" {
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -65,6 +66,7 @@ std::unordered_map<uint32_t, Matrix> g_matrix;
 std::unordered_map<unsigned, Lease> g_leases;
 std::unordered_map<uint32_t, unsigned short> g_streamRefs;
 std::unordered_map<uint32_t, BuildingLink> g_buildings;
+std::mutex g_entityOnFireMu;
 std::unordered_map<uint32_t, bool> g_entityOnFire;
 unsigned g_nextLease = 1;
 bool g_diagMove = false;
@@ -774,7 +776,7 @@ int SetElementOnFire(lua_State* L) {
     }
     if (type == "vehicle" || type == "object" || type == "weapon") {
         if (WorldNative::SetEntityOnFire(id, onFire)) {
-            g_entityOnFire[id] = onFire;
+            NoteElementOnFire(id, onFire);
             lua_pushboolean(L, 1);
             return 1;
         }
@@ -798,8 +800,7 @@ int IsElementOnFire(lua_State* L) {
         return 1;
     }
     if (type == "vehicle" || type == "object" || type == "weapon") {
-        const auto found = g_entityOnFire.find(id);
-        lua_pushboolean(L, found != g_entityOnFire.end() && found->second ? 1 : 0);
+        lua_pushboolean(L, IsElementOnFireFlag(id) ? 1 : 0);
         return 1;
     }
     lua_pushboolean(L, 0);
@@ -886,7 +887,10 @@ void NoteClientElementDestroyed(uint32_t id) {
     g_turn.erase(id);
     g_matrix.erase(id);
     g_streamRefs.erase(id);
-    g_entityOnFire.erase(id);
+    {
+        std::lock_guard<std::mutex> lock(g_entityOnFireMu);
+        g_entityOnFire.erase(id);
+    }
     for (auto it = g_leases.begin(); it != g_leases.end();) {
         if (it->second.element == id) it = g_leases.erase(it);
         else ++it;
@@ -901,7 +905,10 @@ void ResetElementTreeExtras() {
     g_leases.clear();
     g_streamRefs.clear();
     g_buildings.clear();
-    g_entityOnFire.clear();
+    {
+        std::lock_guard<std::mutex> lock(g_entityOnFireMu);
+        g_entityOnFire.clear();
+    }
     g_nextLease = 1;
 }
 
@@ -952,6 +959,19 @@ void RpcSetLowLodElement(uint32_t id, uint32_t lowLodId) {
     ApplyLowLod(id, lowLodId, lowLodId == 0 || lowLodId == 0xFFFFFFFFu, 0);
 }
 
+void NoteElementOnFire(uint32_t id, bool onFire) {
+    if (!id) return;
+    std::lock_guard<std::mutex> lock(g_entityOnFireMu);
+    g_entityOnFire[id] = onFire;
+}
+
+bool IsElementOnFireFlag(uint32_t id) {
+    if (!id) return false;
+    std::lock_guard<std::mutex> lock(g_entityOnFireMu);
+    const auto found = g_entityOnFire.find(id);
+    return found != g_entityOnFire.end() && found->second;
+}
+
 void RpcSetElementOnFire(uint32_t id, bool onFire) {
     if (!id) return;
     const std::string type = ClientElementTypeName(id);
@@ -960,7 +980,7 @@ void RpcSetElementOnFire(uint32_t id, bool onFire) {
         Game::SetPedOnFire(id, onFire);
         WorldNative::SetEntityOnFire(id, onFire);
     } else if (type == "vehicle" || type == "object" || type == "weapon") {
-        if (WorldNative::SetEntityOnFire(id, onFire)) g_entityOnFire[id] = onFire;
+        if (WorldNative::SetEntityOnFire(id, onFire)) NoteElementOnFire(id, onFire);
     }
 }
 

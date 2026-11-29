@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <utility>
+#include <vector>
 
 struct lua_State;
 
@@ -49,4 +51,8 @@ void RemoveRadarMapTilesForSource(uint32_t txdId);
 void RemoveRadarMapTilesForOwner(uint32_t ownerGeneration);
 void ResetRadarMapTiles();
 uint32_t GetRadarMapRevision();
+// EXTENDED_RADAR.md:92-98 — square F11 world bounds unioning stock SA [-3000, 3000]
+// with all registered extended tiles, plus the registered (col, row) coordinates.
+void CopyRadarMapSnapshotInfo(float& minX, float& maxX, float& minY, float& maxY,
+                              std::vector<std::pair<int, int>>& outTiles);
 }

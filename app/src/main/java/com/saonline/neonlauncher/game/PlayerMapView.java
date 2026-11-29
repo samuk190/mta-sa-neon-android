@@ -19,11 +19,12 @@ import java.util.Locale;
 
 /** Built-in F11 map. The stock image covers -3000 to 3000 on both world axes. */
 public final class PlayerMapView extends View {
-    private static final float WORLD_SIZE = 6000f;
-    private static final float WORLD_HALF = WORLD_SIZE / 2f;
+    private static final float STOCK_WORLD_SIZE = 6000f;
+    private static final float STOCK_WORLD_HALF = STOCK_WORLD_SIZE / 2f;
     // MTA Neon extends valid world coordinates to [-10000, 10000); keep stock map_1024.png
-    // aligned to [-3000, 3000] while allowing panning across the full extended world.
+    // aligned to [-3000, 3000] while expanding square F11 bounds for registered custom tiles.
     private static final float EXTENDED_WORLD_HALF = 10000f;
+    private static final float RADAR_TILE_SIZE = 500f;
 
     public interface Host {
         String snapshot();
@@ -38,6 +39,7 @@ public final class PlayerMapView extends View {
     private final Paint badgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF mapBounds = new RectF();
+    private final RectF stockBounds = new RectF();
     private final RectF recenterButton = new RectF();
     private final RectF badgeRect = new RectF();
     private final Path arrowPath = new Path();
@@ -48,6 +50,10 @@ public final class PlayerMapView extends View {
     private float zoom = 1f;
     private float panX;
     private float panY;
+    private float worldMinX = -STOCK_WORLD_HALF;
+    private float worldMaxX = STOCK_WORLD_HALF;
+    private float worldMinY = -STOCK_WORLD_HALF;
+    private float worldMaxY = STOCK_WORLD_HALF;
     private float lastPlayerX;
     private float lastPlayerY;
     private boolean hasPlayerPose;
@@ -146,7 +152,8 @@ public final class PlayerMapView extends View {
                 float dy = event.getY() - lastY;
                 if (!dragging && Math.hypot(dx, dy) > dp(4f)) dragging = true;
                 if (dragging) {
-                    float worldPerPixel = WORLD_SIZE / Math.max(1f, mapSize());
+                    float worldSpan = Math.max(1f, worldMaxX - worldMinX);
+                    float worldPerPixel = worldSpan / Math.max(1f, mapSize());
                     panX -= dx * worldPerPixel;
                     panY += dy * worldPerPixel;
                     lastX = event.getX();
@@ -178,23 +185,13 @@ public final class PlayerMapView extends View {
             }
         }
 
-        float size = mapSize();
-        if (size <= 0f) return;
-        float pixelsPerWorldUnit = size / WORLD_SIZE;
-        float maxPanX = Math.max(EXTENDED_WORLD_HALF, (size - getWidth()) / 2f / pixelsPerWorldUnit);
-        float maxPanY = Math.max(EXTENDED_WORLD_HALF, (size - getHeight()) / 2f / pixelsPerWorldUnit);
-        panX = Math.max(-maxPanX, Math.min(maxPanX, panX));
-        panY = Math.max(-maxPanY, Math.min(maxPanY, panY));
-        float left = (getWidth() - size) / 2f - panX * pixelsPerWorldUnit;
-        float top = (getHeight() - size) / 2f + panY * pixelsPerWorldUnit;
-        mapBounds.set(left, top, left + size, top + size);
-        if (mapImage != null && !mapImage.isRecycled()) {
-            canvas.drawBitmap(mapImage, null, mapBounds, mapPaint);
-        }
-
         float playerX = lastPlayerX;
         float playerY = lastPlayerY;
         float heading = 0f;
+        float nextMinX = -STOCK_WORLD_HALF;
+        float nextMaxX = STOCK_WORLD_HALF;
+        float nextMinY = -STOCK_WORLD_HALF;
+        float nextMaxY = STOCK_WORLD_HALF;
         String[] lines = snapshot.split("\n");
         for (String line : lines) {
             if (line.startsWith("P ")) {
@@ -204,6 +201,48 @@ public final class PlayerMapView extends View {
                     playerY = f(p[1]);
                     heading = f(p[2]);
                 }
+            } else if (line.startsWith("W ")) {
+                String[] w = line.substring(2).split(" ");
+                if (w.length >= 4) {
+                    float wMinX = f(w[0]);
+                    float wMaxX = f(w[1]);
+                    float wMinY = f(w[2]);
+                    float wMaxY = f(w[3]);
+                    if (wMaxX > wMinX && wMaxY > wMinY) {
+                        nextMinX = wMinX;
+                        nextMaxX = wMaxX;
+                        nextMinY = wMinY;
+                        nextMaxY = wMaxY;
+                    }
+                }
+            }
+        }
+        worldMinX = nextMinX;
+        worldMaxX = nextMaxX;
+        worldMinY = nextMinY;
+        worldMaxY = nextMaxY;
+
+        float size = mapSize();
+        if (size <= 0f) return;
+        float worldSpan = Math.max(1f, worldMaxX - worldMinX);
+        float pixelsPerWorldUnit = size / worldSpan;
+        float maxPanX = Math.max(EXTENDED_WORLD_HALF, (size - getWidth()) / 2f / pixelsPerWorldUnit);
+        float maxPanY = Math.max(EXTENDED_WORLD_HALF, (size - getHeight()) / 2f / pixelsPerWorldUnit);
+        panX = Math.max(-maxPanX, Math.min(maxPanX, panX));
+        panY = Math.max(-maxPanY, Math.min(maxPanY, panY));
+        float left = getWidth() * 0.5f - (panX - worldMinX) * pixelsPerWorldUnit;
+        float top = getHeight() * 0.5f - (worldMaxY - panY) * pixelsPerWorldUnit;
+        mapBounds.set(left, top, left + size, top + size);
+        if (mapImage != null && !mapImage.isRecycled()) {
+            float[] stockTL = project(-STOCK_WORLD_HALF, STOCK_WORLD_HALF);
+            float[] stockBR = project(STOCK_WORLD_HALF, -STOCK_WORLD_HALF);
+            stockBounds.set(stockTL[0], stockTL[1], stockBR[0], stockBR[1]);
+            canvas.drawBitmap(mapImage, null, stockBounds, mapPaint);
+        }
+
+        for (String line : lines) {
+            if (line.startsWith("T ")) {
+                drawRadarTile(canvas, line.substring(2));
             }
         }
         for (String line : lines) {
@@ -291,6 +330,27 @@ public final class PlayerMapView extends View {
         }
     }
 
+    private void drawRadarTile(Canvas canvas, String body) {
+        String[] p = body.split(" ");
+        if (p.length < 2) return;
+        int col = i(p[0]);
+        int row = i(p[1]);
+        if (col < 0 || col >= 40 || row < 0 || row >= 40) return;
+        float tileMinX = -EXTENDED_WORLD_HALF + col * RADAR_TILE_SIZE;
+        float tileMaxX = tileMinX + RADAR_TILE_SIZE;
+        float tileMaxY = EXTENDED_WORLD_HALF - row * RADAR_TILE_SIZE;
+        float tileMinY = tileMaxY - RADAR_TILE_SIZE;
+        float[] tl = project(tileMinX, tileMaxY);
+        float[] br = project(tileMaxX, tileMinY);
+        if (br[0] < 0f || br[1] < 0f || tl[0] > getWidth() || tl[1] > getHeight()) return;
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(Color.argb(120, 78, 114, 104));
+        canvas.drawRect(tl[0], tl[1], br[0], br[1], paint);
+        strokePaint.setColor(Color.argb(135, 186, 218, 210));
+        strokePaint.setStrokeWidth(dp(1f));
+        canvas.drawRect(tl[0], tl[1], br[0], br[1], strokePaint);
+    }
+
     private void drawArea(Canvas canvas, String body) {
         String[] p = body.split(" ");
         if (p.length < 8) return;
@@ -323,8 +383,10 @@ public final class PlayerMapView extends View {
     }
 
     private float[] project(float x, float y) {
-        float sx = mapBounds.left + (x + WORLD_HALF) / WORLD_SIZE * mapBounds.width();
-        float sy = mapBounds.top + (WORLD_HALF - y) / WORLD_SIZE * mapBounds.height();
+        float worldSpanX = Math.max(1f, worldMaxX - worldMinX);
+        float worldSpanY = Math.max(1f, worldMaxY - worldMinY);
+        float sx = mapBounds.left + (x - worldMinX) / worldSpanX * mapBounds.width();
+        float sy = mapBounds.top + (worldMaxY - y) / worldSpanY * mapBounds.height();
         return new float[]{sx, sy};
     }
 

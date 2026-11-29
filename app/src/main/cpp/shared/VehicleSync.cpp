@@ -513,21 +513,38 @@ bool WriteDriverPuresync(Writer& w, const DriverPuresyncIn& in) {
 
     // WriteFullVehicleSpecific (CNetAPI 2005, called at 1815; reader 555 and CVehiclePuresyncPacket::ReadVehicleSpecific 832).
     // Each block is gated by the model, so the reader expects it whatever the phone knows.
+    auto writeTurret = [&](float tx, float ty) {
+        const auto toShort = [](float rad) -> uint16_t {
+            if (!std::isfinite(rad)) rad = 0.f;
+            if (rad > kPi) rad = kPi;
+            if (rad < -kPi) rad = -kPi;
+            return static_cast<uint16_t>(static_cast<int16_t>(std::lround(rad * (32767.0f / kPi))));
+        };
+        w.Write(toShort(tx));
+        w.Write(toShort(ty));
+    };
+    auto writeDoorRatio = [&](float ratio) {
+        if (!std::isfinite(ratio) || ratio <= 0.0f) {
+            WriteFlag(w, false);
+            WriteFlag(w, false);
+        } else if (ratio >= 1.0f) {
+            WriteFlag(w, false);
+            WriteFlag(w, true);
+        } else {
+            WriteFlag(w, true);
+            WriteFloatAsBits(w, 10, 0.0f, 1.0f, ratio);
+        }
+    };
     if (in.seat == 0) {
         if (VM::HasTurret(model)) {
-            // SVehicleTurretSync: two int16 angles. Turret angle is not sampled, so 0 (centred).
-            w.Write(static_cast<uint16_t>(0));
-            w.Write(static_cast<uint16_t>(0));
+            writeTurret(in.turretX, in.turretY);
         }
         if (VM::HasAdjustableProperty(model)) {
-            // uint16 adjustable property. Not sampled, so 0.
-            w.Write(static_cast<uint16_t>(0));
+            w.Write(in.adjustable);
         }
         if (VM::HasDoors(model)) {
-            // SDoorOpenRatioSync for doors 2..5. Not sampled, so 0 (closed): flag 0, flag 0 (SyncStructures 1424-1470).
             for (int door = 0; door < 4; ++door) {
-                WriteFlag(w, false);
-                WriteFlag(w, false);
+                writeDoorRatio(in.doorRatio[door]);
             }
         }
     }
@@ -538,8 +555,8 @@ bool WriteDriverPuresync(Writer& w, const DriverPuresyncIn& in) {
         WriteFlag(w, in.lookRight);
     }
 
-    // OnFire bit (CNetAPI 1826; reader 585). Not sampled on Android, so false.
-    WriteFlag(w, false);
+    // OnFire bit (CNetAPI 1826; reader 585).
+    WriteFlag(w, in.onFire);
     return true;
 }
 
@@ -574,17 +591,24 @@ void WriteDriverKeysync(Writer& w, const DriverKeysyncIn& in) {
 
     if (in.seat != 0) return;
 
-    // WriteSmallVehicleSpecific (CNetAPI 1952-1963; reader 138-141): SVehicleTurretSync for turret models. The turret
-    // angle is not sampled, so 0 (centred), as in WriteDriverPuresync.
+    // WriteSmallVehicleSpecific (CNetAPI 1952-1963; reader 138-141): SVehicleTurretSync for turret models.
     if (VM::HasTurret(model)) {
-        w.Write(static_cast<uint16_t>(0));
-        w.Write(static_cast<uint16_t>(0));
+        const auto toShort = [](float rad) -> uint16_t {
+            if (!std::isfinite(rad)) rad = 0.f;
+            if (rad > kPi) rad = kPi;
+            if (rad < -kPi) rad = -kPi;
+            return static_cast<uint16_t>(static_cast<int16_t>(std::lround(rad * (32767.0f / kPi))));
+        };
+        w.Write(toShort(in.turretX));
+        w.Write(toShort(in.turretY));
     }
 
-    // Hydraulics (CNetAPI 814-818; reader 143-151): RightStickX and RightStickY as two shorts when the vehicle has
-    // upgrade 1087. DIAG gap: the phone does not track vehicle upgrades (ENTITY_ADD skips the upgrade list) and has no
-    // right-stick sample, so the two shorts are not written. For a car with hydraulics the server's read comes up
-    // short and it drops this keysync; the next puresync still carries the keys.
+    // Hydraulics (CNetAPI 814-818; reader 143-151): RightStickX and RightStickY as two shorts when upgrade 1087
+    // is installed on the driven vehicle.
+    if (in.hasHydraulics) {
+        w.Write(static_cast<uint16_t>(in.rightStickX));
+        w.Write(static_cast<uint16_t>(in.rightStickY));
+    }
 
     // Look left / right for planes and helicopters (CNetAPI 820-824; reader 153-161).
     if (VM::IsPlaneOrHeliModel(model)) {

@@ -349,6 +349,60 @@ uint32_t GetRadarMapRevision() {
     return g_radarRevision;
 }
 
+void CopyRadarMapSnapshotInfo(float& minX, float& maxX, float& minY, float& maxY,
+                              std::vector<std::pair<int, int>>& outTiles) {
+    outTiles.clear();
+    minX = -3000.f;
+    maxX = 3000.f;
+    minY = -3000.f;
+    maxY = 3000.f;
+    {
+        std::lock_guard<std::mutex> lock(g_radarMutex);
+        for (int row = 0; row < kRadarGridSize; ++row) {
+            for (int col = 0; col < kRadarGridSize; ++col) {
+                const RadarMapTile& tile = g_radarTiles[RadarTileIndex(col, row)];
+                if (tile.ownerGeneration == 0) continue;
+                outTiles.emplace_back(col, row);
+                const float tileMinX = -10000.f + static_cast<float>(col) * 500.f;
+                const float tileMaxX = tileMinX + 500.f;
+                const float tileMaxY = 10000.f - static_cast<float>(row) * 500.f;
+                const float tileMinY = tileMaxY - 500.f;
+                if (tileMinX < minX) minX = tileMinX;
+                if (tileMaxX > maxX) maxX = tileMaxX;
+                if (tileMinY < minY) minY = tileMinY;
+                if (tileMaxY > maxY) maxY = tileMaxY;
+            }
+        }
+    }
+    const float spanX = maxX - minX;
+    const float spanY = maxY - minY;
+    if (spanX > spanY) {
+        const float midY = (minY + maxY) * 0.5f;
+        minY = midY - spanX * 0.5f;
+        maxY = midY + spanX * 0.5f;
+        if (minY < -10000.f) {
+            maxY += (-10000.f - minY);
+            minY = -10000.f;
+        }
+        if (maxY > 10000.f) {
+            minY -= (maxY - 10000.f);
+            maxY = 10000.f;
+        }
+    } else if (spanY > spanX) {
+        const float midX = (minX + maxX) * 0.5f;
+        minX = midX - spanY * 0.5f;
+        maxX = midX + spanY * 0.5f;
+        if (minX < -10000.f) {
+            maxX += (-10000.f - minX);
+            minX = -10000.f;
+        }
+        if (maxX > 10000.f) {
+            minX -= (maxX - 10000.f);
+            maxX = 10000.f;
+        }
+    }
+}
+
 void BindEngineRendererLua(lua_State* L) {
     const struct { const char* name; lua_CFunction fn; } binds[] = {
         {"engineGetRendererStats", GetRendererStats},

@@ -395,15 +395,15 @@ Desktop: literal `AddEvent("name", ...)` calls under `Client/mods/deathmatch/log
 | onClientPlayerQuit | fired | app/src/main/cpp/shared/LuaVMStub.cpp:3833 | Client/mods/deathmatch/logic/CClientGame.cpp:2748 |
 | onClientPlayerTarget | fired | app/src/main/cpp/shared/LuaVMStub.cpp:3340 | Client/mods/deathmatch/logic/CClientGame.cpp:2749 |
 | onClientPlayerSpawn | fired | app/src/main/cpp/shared/LuaVMStub.cpp:3809 | Client/mods/deathmatch/logic/CClientGame.cpp:2750 |
-| onClientPlayerChangeNick | fired | app/src/main/cpp/shared/CorePackets.cpp:1132 | Client/mods/deathmatch/logic/CClientGame.cpp:2751 |
+| onClientPlayerChangeNick | fired | app/src/main/cpp/shared/CorePackets.cpp:1135 | Client/mods/deathmatch/logic/CClientGame.cpp:2751 |
 | onClientPlayerVehicleEnter | fired | app/src/main/cpp/shared/LuaVMStub.cpp:3883, app/src/main/cpp/shared/LuaVMStub.cpp:3883 | Client/mods/deathmatch/logic/CClientGame.cpp:2752 |
 | onClientPlayerVehicleExit | fired | app/src/main/cpp/shared/LuaVMStub.cpp:3886, app/src/main/cpp/shared/LuaVMStub.cpp:3886 | Client/mods/deathmatch/logic/CClientGame.cpp:2753 |
-| onClientPlayerTask | fired | app/src/main/cpp/shared/CorePackets.cpp:1073 | Client/mods/deathmatch/logic/CClientGame.cpp:2754 |
+| onClientPlayerTask | fired | app/src/main/cpp/shared/CorePackets.cpp:1076 | Client/mods/deathmatch/logic/CClientGame.cpp:2754 |
 | onClientPlayerWeaponSwitch | fired | app/src/main/cpp/shared/LuaPedApi.cpp:1185 | Client/mods/deathmatch/logic/CClientGame.cpp:2755 |
 | onClientPlayerStuntStart | fired | app/src/main/cpp/shared/LuaVMStub.cpp:3350 | Client/mods/deathmatch/logic/CClientGame.cpp:2756 |
 | onClientPlayerStuntFinish | fired | app/src/main/cpp/shared/LuaVMStub.cpp:3354 | Client/mods/deathmatch/logic/CClientGame.cpp:2757 |
 | onClientPlayerRadioSwitch | fired | app/src/main/cpp/shared/LuaAudioApi.cpp:1171 | Client/mods/deathmatch/logic/CClientGame.cpp:2758 |
-| onClientPlayerDamage | fired | app/src/main/cpp/shared/PacketHandler.cpp:430 | Client/mods/deathmatch/logic/CClientGame.cpp:2759 |
+| onClientPlayerDamage | fired | app/src/main/cpp/shared/PacketHandler.cpp:431 | Client/mods/deathmatch/logic/CClientGame.cpp:2759 |
 | onClientPedNativeDamageAttempt | fired | app/src/main/cpp/shared/LuaVMStub.cpp:3368 | Client/mods/deathmatch/logic/CClientGame.cpp:2760 |
 | onClientPlayerNativeDamageAttempt | fired | app/src/main/cpp/shared/LuaVMStub.cpp:3367 | Client/mods/deathmatch/logic/CClientGame.cpp:2761 |
 | onClientPlayerWeaponFire | fired | app/src/main/cpp/shared/LuaVMStub.cpp:3551, app/src/main/cpp/shared/LuaVMStub.cpp:3551 | Client/mods/deathmatch/logic/CClientGame.cpp:2762 |
@@ -420,7 +420,7 @@ Desktop: literal `AddEvent("name", ...)` calls under `Client/mods/deathmatch/log
 | onClientPlayerPickupHit | fired | app/src/main/cpp/shared/LuaSpatialApi.cpp:344, app/src/main/cpp/shared/LuaSpatialApi.cpp:344 | Client/mods/deathmatch/logic/CClientGame.cpp:2773 |
 | onClientPlayerPickupLeave | fired | app/src/main/cpp/shared/LuaSpatialApi.cpp:344 | Client/mods/deathmatch/logic/CClientGame.cpp:2774 |
 | onClientPlayerNetworkStatus | fired | app/src/main/cpp/shared/LuaVMStub.cpp:3774 | Client/mods/deathmatch/logic/CClientGame.cpp:2775 |
-| onClientPedDamage | fired | app/src/main/cpp/shared/PacketHandler.cpp:432 | Client/mods/deathmatch/logic/CClientGame.cpp:2778 |
+| onClientPedDamage | fired | app/src/main/cpp/shared/PacketHandler.cpp:433 | Client/mods/deathmatch/logic/CClientGame.cpp:2778 |
 | onClientPedNativeBikeJackAttempt | fired | app/src/main/cpp/shared/LuaVMStub.cpp:3421 | Client/mods/deathmatch/logic/CClientGame.cpp:2779 |
 | onClientPedVehicleEnter | fired | app/src/main/cpp/shared/LuaVMStub.cpp:3883 | Client/mods/deathmatch/logic/CClientGame.cpp:2780 |
 | onClientPedVehicleExit | fired | app/src/main/cpp/shared/LuaVMStub.cpp:3886 | Client/mods/deathmatch/logic/CClientGame.cpp:2781 |
@@ -432,16 +432,16 @@ Desktop: literal `AddEvent("name", ...)` calls under `Client/mods/deathmatch/log
 | onClientPedCarryStateChange | fired | app/src/main/cpp/shared/LuaVMStub.cpp:3430 | Client/mods/deathmatch/logic/CClientGame.cpp:2787 |
 | onClientPedHitByWaterCannon | fired | app/src/main/cpp/shared/LuaVMStub.cpp:3404 | Client/mods/deathmatch/logic/CClientGame.cpp:2788 |
 | onClientPedStep | fired | app/src/main/cpp/shared/LuaVMStub.cpp:3437 | Client/mods/deathmatch/logic/CClientGame.cpp:2789 |
-| onClientVehicleRespawn | fired | app/src/main/cpp/shared/CorePackets.cpp:716 | Client/mods/deathmatch/logic/CClientGame.cpp:2792 |
+| onClientVehicleRespawn | fired | app/src/main/cpp/shared/CorePackets.cpp:719 | Client/mods/deathmatch/logic/CClientGame.cpp:2792 |
 | onClientVehicleEnter | fired | app/src/main/cpp/shared/LuaVMStub.cpp:3884 | Client/mods/deathmatch/logic/CClientGame.cpp:2793 |
 | onClientVehicleExit | fired | app/src/main/cpp/shared/LuaVMStub.cpp:3887 | Client/mods/deathmatch/logic/CClientGame.cpp:2794 |
 | onClientVehicleStartEnter | fired | app/src/main/cpp/shared/LuaVMStub.cpp:3903, app/src/main/cpp/shared/LuaVMStub.cpp:3903 | Client/mods/deathmatch/logic/CClientGame.cpp:2795 |
 | onClientVehicleStartExit | fired | app/src/main/cpp/shared/LuaVMStub.cpp:3903 | Client/mods/deathmatch/logic/CClientGame.cpp:2796 |
-| onClientTrailerAttach | fired | app/src/main/cpp/shared/CorePackets.cpp:807 | Client/mods/deathmatch/logic/CClientGame.cpp:2797 |
-| onClientTrailerDetach | fired | app/src/main/cpp/shared/CorePackets.cpp:816 | Client/mods/deathmatch/logic/CClientGame.cpp:2798 |
-| onClientVehicleExplode | fired | app/src/main/cpp/shared/CorePackets.cpp:486 | Client/mods/deathmatch/logic/CClientGame.cpp:2799 |
+| onClientTrailerAttach | fired | app/src/main/cpp/shared/CorePackets.cpp:810 | Client/mods/deathmatch/logic/CClientGame.cpp:2797 |
+| onClientTrailerDetach | fired | app/src/main/cpp/shared/CorePackets.cpp:819 | Client/mods/deathmatch/logic/CClientGame.cpp:2798 |
+| onClientVehicleExplode | fired | app/src/main/cpp/shared/CorePackets.cpp:489 | Client/mods/deathmatch/logic/CClientGame.cpp:2799 |
 | onClientVehicleCollision | fired | app/src/main/cpp/shared/LuaVMStub.cpp:3457 | Client/mods/deathmatch/logic/CClientGame.cpp:2800 |
-| onClientVehicleDamage | fired | app/src/main/cpp/shared/CorePackets.cpp:769, app/src/main/cpp/shared/PacketHandler.cpp:392 | Client/mods/deathmatch/logic/CClientGame.cpp:2801 |
+| onClientVehicleDamage | fired | app/src/main/cpp/shared/CorePackets.cpp:772, app/src/main/cpp/shared/PacketHandler.cpp:386 | Client/mods/deathmatch/logic/CClientGame.cpp:2801 |
 | onClientVehicleNitroStateChange | fired | app/src/main/cpp/shared/LuaVehicleApi.cpp:2476, app/src/main/cpp/shared/LuaVehicleApi.cpp:3713 | Client/mods/deathmatch/logic/CClientGame.cpp:2802 |
 | onClientVehicleWeaponHit | fired | app/src/main/cpp/shared/LuaVMStub.cpp:3472 | Client/mods/deathmatch/logic/CClientGame.cpp:2803 |
 | onClientGUIClick | fired | app/src/main/cpp/shared/LuaVMStub.cpp:3207, app/src/main/cpp/shared/LuaVMStub.cpp:3215 | Client/mods/deathmatch/logic/CClientGame.cpp:2806 |
@@ -465,10 +465,10 @@ Desktop: literal `AddEvent("name", ...)` calls under `Client/mods/deathmatch/log
 | onClientKey | fired | app/src/main/cpp/shared/LuaVMStub.cpp:401, app/src/main/cpp/shared/LuaVMStub.cpp:404, app/src/main/cpp/shared/LuaVMStub.cpp:653 | Client/mods/deathmatch/logic/CClientGame.cpp:2828 |
 | onClientCharacter | fired | app/src/main/cpp/shared/LuaVMStub.cpp:492 | Client/mods/deathmatch/logic/CClientGame.cpp:2829 |
 | onClientPaste | fired | app/src/main/cpp/shared/LuaVMStub.cpp:3322 | Client/mods/deathmatch/logic/CClientGame.cpp:2830 |
-| onClientConsole | fired | app/src/main/cpp/shared/CorePackets.cpp:1190, app/src/main/cpp/shared/LuaVMStub.cpp:619 | Client/mods/deathmatch/logic/CClientGame.cpp:2833 |
+| onClientConsole | fired | app/src/main/cpp/shared/CorePackets.cpp:1193, app/src/main/cpp/shared/LuaVMStub.cpp:619 | Client/mods/deathmatch/logic/CClientGame.cpp:2833 |
 | onClientCoreCommand | fired | app/src/main/cpp/shared/LuaVMStub.cpp:3330 | Client/mods/deathmatch/logic/CClientGame.cpp:2834 |
 | onClientChatMessage | fired | app/src/main/cpp/shared/LuaVMStub.cpp:3129, app/src/main/cpp/shared/LuaVMStub.cpp:3137, app/src/main/cpp/shared/LuaVMStub.cpp:3149, app/src/main/cpp/shared/LuaVMStub.cpp:3157, app/src/main/cpp/shared/LuaVMStub.cpp:4042 | Client/mods/deathmatch/logic/CClientGame.cpp:2837 |
-| onClientDebugMessage | fired | app/src/main/cpp/shared/CorePackets.cpp:1222, app/src/main/cpp/shared/CorePackets.cpp:1693 | Client/mods/deathmatch/logic/CClientGame.cpp:2840 |
+| onClientDebugMessage | fired | app/src/main/cpp/shared/CorePackets.cpp:1225, app/src/main/cpp/shared/CorePackets.cpp:1696 | Client/mods/deathmatch/logic/CClientGame.cpp:2840 |
 | onClientPreRender | fired | app/src/main/cpp/shared/LuaVMStub.cpp:3575 | Client/mods/deathmatch/logic/CClientGame.cpp:2843 |
 | onClientPedsProcessed | fired | app/src/main/cpp/shared/LuaVMStub.cpp:3577 | Client/mods/deathmatch/logic/CClientGame.cpp:2844 |
 | onClientNativeUI | fired | app/src/main/cpp/shared/LuaNativeUiApi.cpp:812 | Client/mods/deathmatch/logic/CClientGame.cpp:2845 |
@@ -489,8 +489,8 @@ Desktop: literal `AddEvent("name", ...)` calls under `Client/mods/deathmatch/log
 | onClientColShapeLeave | fired | app/src/main/cpp/shared/LuaSpatialApi.cpp:349 | Client/mods/deathmatch/logic/CClientGame.cpp:2869 |
 | onClientElementColShapeHit | fired | app/src/main/cpp/shared/LuaSpatialApi.cpp:355 | Client/mods/deathmatch/logic/CClientGame.cpp:2870 |
 | onClientElementColShapeLeave | fired | app/src/main/cpp/shared/LuaSpatialApi.cpp:356 | Client/mods/deathmatch/logic/CClientGame.cpp:2871 |
-| onClientExplosion | fired | app/src/main/cpp/shared/CorePackets.cpp:473 | Client/mods/deathmatch/logic/CClientGame.cpp:2874 |
-| onClientProjectileCreation | fired | app/src/main/cpp/shared/CorePackets.cpp:630 | Client/mods/deathmatch/logic/CClientGame.cpp:2877 |
+| onClientExplosion | fired | app/src/main/cpp/shared/CorePackets.cpp:476 | Client/mods/deathmatch/logic/CClientGame.cpp:2874 |
+| onClientProjectileCreation | fired | app/src/main/cpp/shared/CorePackets.cpp:633 | Client/mods/deathmatch/logic/CClientGame.cpp:2877 |
 | onClientSoundStream | fired | app/src/main/cpp/shared/LuaVMStub.cpp:726, app/src/main/cpp/shared/LuaVMStub.cpp:728 | Client/mods/deathmatch/logic/CClientGame.cpp:2880 |
 | onClientSoundFinishedDownload | fired | app/src/main/cpp/shared/LuaVMStub.cpp:735 | Client/mods/deathmatch/logic/CClientGame.cpp:2881 |
 | onClientSoundChangedMeta | fired | app/src/main/cpp/shared/LuaVMStub.cpp:732 | Client/mods/deathmatch/logic/CClientGame.cpp:2882 |
@@ -518,7 +518,7 @@ Desktop: literal `AddEvent("name", ...)` calls under `Client/mods/deathmatch/log
 | onClientResourceFileDownload | fired | app/src/main/cpp/shared/LuaVMStub.cpp:4150 | Client/mods/deathmatch/logic/CClientGame.cpp:2911 |
 | onClientTransferBoxProgressChange | fired | app/src/main/cpp/shared/LuaVMStub.cpp:4239, app/src/main/cpp/shared/LuaVMStub.cpp:4245 | Client/mods/deathmatch/logic/CClientGame.cpp:2912 |
 | onClientTransferBoxVisibilityChange | fired | app/src/main/cpp/shared/LuaVMStub.cpp:4250, app/src/main/cpp/shared/LuaVMStub.cpp:4255 | Client/mods/deathmatch/logic/CClientGame.cpp:2913 |
-| onClientWeaponFire | fired | app/src/main/cpp/shared/PacketHandler.cpp:1334 | Client/mods/deathmatch/logic/CClientGame.cpp:2915 |
+| onClientWeaponFire | fired | app/src/main/cpp/shared/PacketHandler.cpp:1378 | Client/mods/deathmatch/logic/CClientGame.cpp:2915 |
 | onClientWorldSound | fired | app/src/main/cpp/shared/LuaAudioApi.cpp:2224 | Client/mods/deathmatch/logic/CClientGame.cpp:2917 |
 | onClientWorldObjectDamage | fired | app/src/main/cpp/shared/LuaWorldObjectApi.cpp:1360 | Client/mods/deathmatch/logic/CClientWorldObjectManager.cpp:140 |
 | onClientWorldObjectBreak | fired | app/src/main/cpp/shared/LuaWorldObjectApi.cpp:1375 | Client/mods/deathmatch/logic/CClientWorldObjectManager.cpp:141 |
@@ -531,68 +531,68 @@ Desktop ids come from `Shared/sdk/net/Packets.h` (`ePacketID`, 111 ids). Anchors
 
 | Id | Packet | Desktop case (file:line) | Desktop owner | Handler call | Port status | Port site |
 |---|---|---|---|---|---|---|
-| 2 | SERVER_JOIN_COMPLETE | Client/mods/deathmatch/logic/CPacketHandler.cpp:63 | CPacketHandler::ProcessPacket | Packet_ServerConnected | handled | (block) (app/src/main/cpp/net/NeonJoinProtocol.cpp:1659) |
-| 5 | PLAYER_QUIT | Client/mods/deathmatch/logic/CPacketHandler.cpp:79 | CPacketHandler::ProcessPacket | Packet_PlayerQuit | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1952) |
-| 8 | PACKET_PROGRESS | Client/mods/deathmatch/logic/CPacketHandler.cpp:141 | CPacketHandler::ProcessPacket | Packet_PartialPacketInfo | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1888) |
-| 22 | SERVER_JOINEDGAME | Client/mods/deathmatch/logic/CPacketHandler.cpp:67 | CPacketHandler::ProcessPacket | Packet_ServerJoined | handled | (block) (app/src/main/cpp/net/NeonJoinProtocol.cpp:1669) |
-| 23 | SERVER_DISCONNECTED | Client/mods/deathmatch/logic/CPacketHandler.cpp:71 | CPacketHandler::ProcessPacket | Packet_ServerDisconnected | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1889) |
-| 25 | PLAYER_LIST | Client/mods/deathmatch/logic/CPacketHandler.cpp:75 | CPacketHandler::ProcessPacket | Packet_PlayerList | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1987) |
-| 26 | PLAYER_SPAWN | Client/mods/deathmatch/logic/CPacketHandler.cpp:83 | CPacketHandler::ProcessPacket | Packet_PlayerSpawn | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1951) |
-| 27 | PLAYER_WASTED | Client/mods/deathmatch/logic/CPacketHandler.cpp:91 | CPacketHandler::ProcessPacket | Packet_PlayerWasted | handled | HandleWasted (app/src/main/cpp/shared/PacketHandler.cpp:1985) |
-| 28 | PLAYER_CHANGE_NICK | Client/mods/deathmatch/logic/CPacketHandler.cpp:95 | CPacketHandler::ProcessPacket | Packet_PlayerChangeNick | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1891) |
-| 29 | PLAYER_STATS | Client/mods/deathmatch/logic/CPacketHandler.cpp:191 | CPacketHandler::ProcessPacket | Packet_PlayerStats | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1892) |
-| 30 | PLAYER_CLOTHES | Client/mods/deathmatch/logic/CPacketHandler.cpp:195 | CPacketHandler::ProcessPacket | Packet_PlayerClothes | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1984) |
-| 31 | PLAYER_KEYSYNC | Client/mods/deathmatch/logic/CNetAPI.cpp:115 | CNetAPI::ProcessPacket | (inline) | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1893) |
-| 32 | PLAYER_PURESYNC | Client/mods/deathmatch/logic/CNetAPI.cpp:74 | CNetAPI::ProcessPacket | (inline) | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1894) |
-| 33 | PLAYER_VEHICLE_PURESYNC | Client/mods/deathmatch/logic/CNetAPI.cpp:92 | CNetAPI::ProcessPacket | (inline) | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1947) |
-| 34 | LIGHTSYNC | Client/mods/deathmatch/logic/CNetAPI.cpp:43 | CNetAPI::ProcessPacket | (inline) | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1895) |
-| 35 | VEHICLE_RESYNC | Client/mods/deathmatch/logic/CNetAPI.cpp:56 | CNetAPI::ProcessPacket | (inline) | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1896) |
-| 36 | RETURN_SYNC | Client/mods/deathmatch/logic/CNetAPI.cpp:161 | CNetAPI::ProcessPacket | (inline) | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1897) |
-| 37 | EXPLOSION | Client/mods/deathmatch/logic/CPacketHandler.cpp:179 | CPacketHandler::ProcessPacket | Packet_ExplosionSync | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1898) |
-| 38 | FIRE | Client/mods/deathmatch/logic/CPacketHandler.cpp:183 | CPacketHandler::ProcessPacket | Packet_FireSync | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1899) |
-| 39 | PROJECTILE | Client/mods/deathmatch/logic/CPacketHandler.cpp:187 | CPacketHandler::ProcessPacket | Packet_ProjectileSync | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1900) |
-| 40 | DETONATE_SATCHELS | Client/mods/deathmatch/logic/CPacketHandler.cpp:215 | CPacketHandler::ProcessPacket | Packet_DetonateSatchels | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1901) |
-| 41 | DESTROY_SATCHELS | Client/mods/deathmatch/logic/CPacketHandler.cpp:219 | CPacketHandler::ProcessPacket | Packet_DestroySatchels | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1902) |
-| 43 | CHAT_ECHO | Client/mods/deathmatch/logic/CPacketHandler.cpp:99 | CPacketHandler::ProcessPacket | Packet_ChatEcho | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1890) |
-| 44 | CONSOLE_ECHO | Client/mods/deathmatch/logic/CPacketHandler.cpp:107 | CPacketHandler::ProcessPacket | Packet_ConsoleEcho | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1903) |
-| 45 | DEBUG_ECHO | Client/mods/deathmatch/logic/CPacketHandler.cpp:111 | CPacketHandler::ProcessPacket | Packet_DebugEcho | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1904) |
-| 46 | MAP_INFO | Client/mods/deathmatch/logic/CPacketHandler.cpp:136 | CPacketHandler::ProcessPacket | Packet_MapInfo | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1905) |
-| 50 | ENTITY_ADD | Client/mods/deathmatch/logic/CPacketHandler.cpp:150 | CPacketHandler::ProcessPacket | Packet_EntityAdd | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1988) |
-| 51 | ENTITY_REMOVE | Client/mods/deathmatch/logic/CPacketHandler.cpp:155 | CPacketHandler::ProcessPacket | Packet_EntityRemove | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1989) |
-| 52 | PICKUP_HIDESHOW | Client/mods/deathmatch/logic/CPacketHandler.cpp:160 | CPacketHandler::ProcessPacket | Packet_PickupHideShow | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1906) |
-| 53 | PICKUP_HIT_CONFIRM | Client/mods/deathmatch/logic/CPacketHandler.cpp:165 | CPacketHandler::ProcessPacket | Packet_PickupHitConfirm | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1907) |
-| 54 | UNOCCUPIED_VEHICLE_STARTSYNC | Client/mods/deathmatch/logic/CUnoccupiedVehicleSync.cpp:35 | CUnoccupiedVehicleSync::ProcessPacket | Packet_UnoccupiedVehicleStartSync | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1945) |
-| 55 | UNOCCUPIED_VEHICLE_STOPSYNC | Client/mods/deathmatch/logic/CUnoccupiedVehicleSync.cpp:41 | CUnoccupiedVehicleSync::ProcessPacket | Packet_UnoccupiedVehicleStopSync | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1946) |
-| 56 | UNOCCUPIED_VEHICLE_SYNC | Client/mods/deathmatch/logic/CUnoccupiedVehicleSync.cpp:47 | CUnoccupiedVehicleSync::ProcessPacket | Packet_UnoccupiedVehicleSync | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1948) |
-| 57 | VEHICLE_SPAWN | Client/mods/deathmatch/logic/CPacketHandler.cpp:119 | CPacketHandler::ProcessPacket | Packet_VehicleSpawn | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1908) |
-| 58 | VEHICLE_INOUT | Client/mods/deathmatch/logic/CPacketHandler.cpp:123 | CPacketHandler::ProcessPacket | Packet_Vehicle_InOut | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1949) |
-| 59 | VEHICLE_DAMAGE_SYNC | Client/mods/deathmatch/logic/CPacketHandler.cpp:127 | CPacketHandler::ProcessPacket | Packet_VehicleDamageSync | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1909) |
-| 60 | VEHICLE_TRAILER | Client/mods/deathmatch/logic/CPacketHandler.cpp:131 | CPacketHandler::ProcessPacket | Packet_VehicleTrailer | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1910) |
-| 61 | PED_STARTSYNC | Client/mods/deathmatch/logic/CPedSync.cpp:103 | CPedSync::ProcessPacket | Packet_PedStartSync | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1943) |
-| 62 | PED_STOPSYNC | Client/mods/deathmatch/logic/CPedSync.cpp:109 | CPedSync::ProcessPacket | Packet_PedStopSync | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1944) |
-| 63 | PED_SYNC | Client/mods/deathmatch/logic/CPedSync.cpp:115 | CPedSync::ProcessPacket | Packet_PedSync | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1942) |
-| 64 | PED_WASTED | Client/mods/deathmatch/logic/CPacketHandler.cpp:87 | CPacketHandler::ProcessPacket | Packet_PlayerWasted | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1879) |
-| 71 | VOICE_DATA | Client/mods/deathmatch/logic/CPacketHandler.cpp:223 | CPacketHandler::ProcessPacket | Packet_VoiceData | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1991) |
-| 76 | LUA | Client/mods/deathmatch/logic/CPacketHandler.cpp:170 | CPacketHandler::ProcessPacket | Packet_Lua | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1879) |
-| 77 | LUA_ELEMENT_RPC | Client/mods/deathmatch/logic/CPacketHandler.cpp:171 | CPacketHandler::ProcessPacket | Packet_Lua | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1879) |
-| 78 | TEXT_ITEM | Client/mods/deathmatch/logic/CPacketHandler.cpp:175 | CPacketHandler::ProcessPacket | Packet_TextItem | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1912) |
-| 81 | LUA_EVENT | Client/mods/deathmatch/logic/CPacketHandler.cpp:199 | CPacketHandler::ProcessPacket | Packet_LuaEvent | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1950) |
-| 82 | RESOURCE_START | Client/mods/deathmatch/logic/CPacketHandler.cpp:203 | CPacketHandler::ProcessPacket | Packet_ResourceStart | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:2006) |
-| 83 | RESOURCE_STOP | Client/mods/deathmatch/logic/CPacketHandler.cpp:207 | CPacketHandler::ProcessPacket | Packet_ResourceStop | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:2007) |
-| 86 | OBJECT_STARTSYNC | Client/mods/deathmatch/logic/CObjectSync.cpp:43 | CObjectSync::ProcessPacket | Packet_ObjectStartSync | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1913) |
-| 87 | OBJECT_STOPSYNC | Client/mods/deathmatch/logic/CObjectSync.cpp:46 | CObjectSync::ProcessPacket | Packet_ObjectStopSync | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1914) |
-| 88 | OBJECT_SYNC | Client/mods/deathmatch/logic/CObjectSync.cpp:49 | CObjectSync::ProcessPacket | Packet_ObjectSync | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1915) |
-| 89 | UPDATE_INFO | Client/mods/deathmatch/logic/CPacketHandler.cpp:227 | CPacketHandler::ProcessPacket | Packet_UpdateInfo | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1916) |
-| 95 | RESOURCE_CLIENT_SCRIPTS | Client/mods/deathmatch/logic/CPacketHandler.cpp:211 | CPacketHandler::ProcessPacket | Packet_ResourceClientScripts | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:2011) |
-| 96 | LATENT_TRANSFER | Client/mods/deathmatch/logic/CPacketHandler.cpp:231 | CPacketHandler::ProcessPacket | Packet_LatentTransfer | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1917) |
-| 98 | PLAYER_BULLETSYNC | Client/mods/deathmatch/logic/CNetAPI.cpp:133 | CNetAPI::ProcessPacket | (inline) | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1939) |
-| 99 | SYNC_SETTINGS | Client/mods/deathmatch/logic/CPacketHandler.cpp:235 | CPacketHandler::ProcessPacket | Packet_SyncSettings | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1940) |
-| 100 | WEAPON_BULLETSYNC | Client/mods/deathmatch/logic/CNetAPI.cpp:147 | CNetAPI::ProcessPacket | (inline) | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1941) |
-| 101 | PED_TASK | Client/mods/deathmatch/logic/CPacketHandler.cpp:239 | CPacketHandler::ProcessPacket | Packet_PedTask | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1879) |
-| 103 | PLAYER_NETWORK_STATUS | Client/mods/deathmatch/logic/CPacketHandler.cpp:145 | CPacketHandler::ProcessPacket | Packet_PlayerNetworkStatus | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1928) |
-| 105 | CHAT_CLEAR | Client/mods/deathmatch/logic/CPacketHandler.cpp:103 | CPacketHandler::ProcessPacket | Packet_ChatClear | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1925) |
-| 106 | SERVER_INFO_SYNC | Client/mods/deathmatch/logic/CPacketHandler.cpp:243 | CPacketHandler::ProcessPacket | Packet_ServerInfoSync | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1926) |
-| 110 | DEBUG_EVENT | Client/mods/deathmatch/logic/CPacketHandler.cpp:115 | CPacketHandler::ProcessPacket | Packet_DebugEvent | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1927) |
+| 2 | SERVER_JOIN_COMPLETE | Client/mods/deathmatch/logic/CPacketHandler.cpp:63 | CPacketHandler::ProcessPacket | Packet_ServerConnected | handled | (block) (app/src/main/cpp/net/NeonJoinProtocol.cpp:1686) |
+| 5 | PLAYER_QUIT | Client/mods/deathmatch/logic/CPacketHandler.cpp:79 | CPacketHandler::ProcessPacket | Packet_PlayerQuit | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:2003) |
+| 8 | PACKET_PROGRESS | Client/mods/deathmatch/logic/CPacketHandler.cpp:141 | CPacketHandler::ProcessPacket | Packet_PartialPacketInfo | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1939) |
+| 22 | SERVER_JOINEDGAME | Client/mods/deathmatch/logic/CPacketHandler.cpp:67 | CPacketHandler::ProcessPacket | Packet_ServerJoined | handled | (block) (app/src/main/cpp/net/NeonJoinProtocol.cpp:1696) |
+| 23 | SERVER_DISCONNECTED | Client/mods/deathmatch/logic/CPacketHandler.cpp:71 | CPacketHandler::ProcessPacket | Packet_ServerDisconnected | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1940) |
+| 25 | PLAYER_LIST | Client/mods/deathmatch/logic/CPacketHandler.cpp:75 | CPacketHandler::ProcessPacket | Packet_PlayerList | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:2038) |
+| 26 | PLAYER_SPAWN | Client/mods/deathmatch/logic/CPacketHandler.cpp:83 | CPacketHandler::ProcessPacket | Packet_PlayerSpawn | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:2002) |
+| 27 | PLAYER_WASTED | Client/mods/deathmatch/logic/CPacketHandler.cpp:91 | CPacketHandler::ProcessPacket | Packet_PlayerWasted | handled | HandleWasted (app/src/main/cpp/shared/PacketHandler.cpp:2036) |
+| 28 | PLAYER_CHANGE_NICK | Client/mods/deathmatch/logic/CPacketHandler.cpp:95 | CPacketHandler::ProcessPacket | Packet_PlayerChangeNick | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1942) |
+| 29 | PLAYER_STATS | Client/mods/deathmatch/logic/CPacketHandler.cpp:191 | CPacketHandler::ProcessPacket | Packet_PlayerStats | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1943) |
+| 30 | PLAYER_CLOTHES | Client/mods/deathmatch/logic/CPacketHandler.cpp:195 | CPacketHandler::ProcessPacket | Packet_PlayerClothes | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:2035) |
+| 31 | PLAYER_KEYSYNC | Client/mods/deathmatch/logic/CNetAPI.cpp:115 | CNetAPI::ProcessPacket | (inline) | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1944) |
+| 32 | PLAYER_PURESYNC | Client/mods/deathmatch/logic/CNetAPI.cpp:74 | CNetAPI::ProcessPacket | (inline) | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1945) |
+| 33 | PLAYER_VEHICLE_PURESYNC | Client/mods/deathmatch/logic/CNetAPI.cpp:92 | CNetAPI::ProcessPacket | (inline) | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1998) |
+| 34 | LIGHTSYNC | Client/mods/deathmatch/logic/CNetAPI.cpp:43 | CNetAPI::ProcessPacket | (inline) | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1946) |
+| 35 | VEHICLE_RESYNC | Client/mods/deathmatch/logic/CNetAPI.cpp:56 | CNetAPI::ProcessPacket | (inline) | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1947) |
+| 36 | RETURN_SYNC | Client/mods/deathmatch/logic/CNetAPI.cpp:161 | CNetAPI::ProcessPacket | (inline) | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1948) |
+| 37 | EXPLOSION | Client/mods/deathmatch/logic/CPacketHandler.cpp:179 | CPacketHandler::ProcessPacket | Packet_ExplosionSync | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1949) |
+| 38 | FIRE | Client/mods/deathmatch/logic/CPacketHandler.cpp:183 | CPacketHandler::ProcessPacket | Packet_FireSync | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1950) |
+| 39 | PROJECTILE | Client/mods/deathmatch/logic/CPacketHandler.cpp:187 | CPacketHandler::ProcessPacket | Packet_ProjectileSync | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1951) |
+| 40 | DETONATE_SATCHELS | Client/mods/deathmatch/logic/CPacketHandler.cpp:215 | CPacketHandler::ProcessPacket | Packet_DetonateSatchels | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1952) |
+| 41 | DESTROY_SATCHELS | Client/mods/deathmatch/logic/CPacketHandler.cpp:219 | CPacketHandler::ProcessPacket | Packet_DestroySatchels | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1953) |
+| 43 | CHAT_ECHO | Client/mods/deathmatch/logic/CPacketHandler.cpp:99 | CPacketHandler::ProcessPacket | Packet_ChatEcho | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1941) |
+| 44 | CONSOLE_ECHO | Client/mods/deathmatch/logic/CPacketHandler.cpp:107 | CPacketHandler::ProcessPacket | Packet_ConsoleEcho | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1954) |
+| 45 | DEBUG_ECHO | Client/mods/deathmatch/logic/CPacketHandler.cpp:111 | CPacketHandler::ProcessPacket | Packet_DebugEcho | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1955) |
+| 46 | MAP_INFO | Client/mods/deathmatch/logic/CPacketHandler.cpp:136 | CPacketHandler::ProcessPacket | Packet_MapInfo | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1956) |
+| 50 | ENTITY_ADD | Client/mods/deathmatch/logic/CPacketHandler.cpp:150 | CPacketHandler::ProcessPacket | Packet_EntityAdd | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:2039) |
+| 51 | ENTITY_REMOVE | Client/mods/deathmatch/logic/CPacketHandler.cpp:155 | CPacketHandler::ProcessPacket | Packet_EntityRemove | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:2040) |
+| 52 | PICKUP_HIDESHOW | Client/mods/deathmatch/logic/CPacketHandler.cpp:160 | CPacketHandler::ProcessPacket | Packet_PickupHideShow | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1957) |
+| 53 | PICKUP_HIT_CONFIRM | Client/mods/deathmatch/logic/CPacketHandler.cpp:165 | CPacketHandler::ProcessPacket | Packet_PickupHitConfirm | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1958) |
+| 54 | UNOCCUPIED_VEHICLE_STARTSYNC | Client/mods/deathmatch/logic/CUnoccupiedVehicleSync.cpp:35 | CUnoccupiedVehicleSync::ProcessPacket | Packet_UnoccupiedVehicleStartSync | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1996) |
+| 55 | UNOCCUPIED_VEHICLE_STOPSYNC | Client/mods/deathmatch/logic/CUnoccupiedVehicleSync.cpp:41 | CUnoccupiedVehicleSync::ProcessPacket | Packet_UnoccupiedVehicleStopSync | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1997) |
+| 56 | UNOCCUPIED_VEHICLE_SYNC | Client/mods/deathmatch/logic/CUnoccupiedVehicleSync.cpp:47 | CUnoccupiedVehicleSync::ProcessPacket | Packet_UnoccupiedVehicleSync | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1999) |
+| 57 | VEHICLE_SPAWN | Client/mods/deathmatch/logic/CPacketHandler.cpp:119 | CPacketHandler::ProcessPacket | Packet_VehicleSpawn | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1959) |
+| 58 | VEHICLE_INOUT | Client/mods/deathmatch/logic/CPacketHandler.cpp:123 | CPacketHandler::ProcessPacket | Packet_Vehicle_InOut | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:2000) |
+| 59 | VEHICLE_DAMAGE_SYNC | Client/mods/deathmatch/logic/CPacketHandler.cpp:127 | CPacketHandler::ProcessPacket | Packet_VehicleDamageSync | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1960) |
+| 60 | VEHICLE_TRAILER | Client/mods/deathmatch/logic/CPacketHandler.cpp:131 | CPacketHandler::ProcessPacket | Packet_VehicleTrailer | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1961) |
+| 61 | PED_STARTSYNC | Client/mods/deathmatch/logic/CPedSync.cpp:103 | CPedSync::ProcessPacket | Packet_PedStartSync | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1994) |
+| 62 | PED_STOPSYNC | Client/mods/deathmatch/logic/CPedSync.cpp:109 | CPedSync::ProcessPacket | Packet_PedStopSync | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1995) |
+| 63 | PED_SYNC | Client/mods/deathmatch/logic/CPedSync.cpp:115 | CPedSync::ProcessPacket | Packet_PedSync | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1993) |
+| 64 | PED_WASTED | Client/mods/deathmatch/logic/CPacketHandler.cpp:87 | CPacketHandler::ProcessPacket | Packet_PlayerWasted | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1930) |
+| 71 | VOICE_DATA | Client/mods/deathmatch/logic/CPacketHandler.cpp:223 | CPacketHandler::ProcessPacket | Packet_VoiceData | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:2042) |
+| 76 | LUA | Client/mods/deathmatch/logic/CPacketHandler.cpp:170 | CPacketHandler::ProcessPacket | Packet_Lua | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1930) |
+| 77 | LUA_ELEMENT_RPC | Client/mods/deathmatch/logic/CPacketHandler.cpp:171 | CPacketHandler::ProcessPacket | Packet_Lua | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1930) |
+| 78 | TEXT_ITEM | Client/mods/deathmatch/logic/CPacketHandler.cpp:175 | CPacketHandler::ProcessPacket | Packet_TextItem | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1963) |
+| 81 | LUA_EVENT | Client/mods/deathmatch/logic/CPacketHandler.cpp:199 | CPacketHandler::ProcessPacket | Packet_LuaEvent | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:2001) |
+| 82 | RESOURCE_START | Client/mods/deathmatch/logic/CPacketHandler.cpp:203 | CPacketHandler::ProcessPacket | Packet_ResourceStart | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:2057) |
+| 83 | RESOURCE_STOP | Client/mods/deathmatch/logic/CPacketHandler.cpp:207 | CPacketHandler::ProcessPacket | Packet_ResourceStop | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:2058) |
+| 86 | OBJECT_STARTSYNC | Client/mods/deathmatch/logic/CObjectSync.cpp:43 | CObjectSync::ProcessPacket | Packet_ObjectStartSync | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1964) |
+| 87 | OBJECT_STOPSYNC | Client/mods/deathmatch/logic/CObjectSync.cpp:46 | CObjectSync::ProcessPacket | Packet_ObjectStopSync | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1965) |
+| 88 | OBJECT_SYNC | Client/mods/deathmatch/logic/CObjectSync.cpp:49 | CObjectSync::ProcessPacket | Packet_ObjectSync | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1966) |
+| 89 | UPDATE_INFO | Client/mods/deathmatch/logic/CPacketHandler.cpp:227 | CPacketHandler::ProcessPacket | Packet_UpdateInfo | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1967) |
+| 95 | RESOURCE_CLIENT_SCRIPTS | Client/mods/deathmatch/logic/CPacketHandler.cpp:211 | CPacketHandler::ProcessPacket | Packet_ResourceClientScripts | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:2062) |
+| 96 | LATENT_TRANSFER | Client/mods/deathmatch/logic/CPacketHandler.cpp:231 | CPacketHandler::ProcessPacket | Packet_LatentTransfer | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1968) |
+| 98 | PLAYER_BULLETSYNC | Client/mods/deathmatch/logic/CNetAPI.cpp:133 | CNetAPI::ProcessPacket | (inline) | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1990) |
+| 99 | SYNC_SETTINGS | Client/mods/deathmatch/logic/CPacketHandler.cpp:235 | CPacketHandler::ProcessPacket | Packet_SyncSettings | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1991) |
+| 100 | WEAPON_BULLETSYNC | Client/mods/deathmatch/logic/CNetAPI.cpp:147 | CNetAPI::ProcessPacket | (inline) | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1992) |
+| 101 | PED_TASK | Client/mods/deathmatch/logic/CPacketHandler.cpp:239 | CPacketHandler::ProcessPacket | Packet_PedTask | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1930) |
+| 103 | PLAYER_NETWORK_STATUS | Client/mods/deathmatch/logic/CPacketHandler.cpp:145 | CPacketHandler::ProcessPacket | Packet_PlayerNetworkStatus | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1979) |
+| 105 | CHAT_CLEAR | Client/mods/deathmatch/logic/CPacketHandler.cpp:103 | CPacketHandler::ProcessPacket | Packet_ChatClear | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1976) |
+| 106 | SERVER_INFO_SYNC | Client/mods/deathmatch/logic/CPacketHandler.cpp:243 | CPacketHandler::ProcessPacket | Packet_ServerInfoSync | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1977) |
+| 110 | DEBUG_EVENT | Client/mods/deathmatch/logic/CPacketHandler.cpp:115 | CPacketHandler::ProcessPacket | Packet_DebugEvent | handled | (block) (app/src/main/cpp/shared/PacketHandler.cpp:1978) |
 
 Port inbound ids with no desktop inbound case: 68 (PLAYER_RCON_BAN), 72 (VOICE_END), 84 (CUSTOM_DATA), 4 (PLAYER_JOINDATA)
 
@@ -601,36 +601,36 @@ Port inbound ids with no desktop inbound case: 68 (PLAYER_RCON_BAN), 72 (VOICE_E
 | Id | Packet | Desktop send (file:line) | Port status | Port site |
 |---|---|---|---|---|
 | 4 | PLAYER_JOINDATA | Client/mods/deathmatch/logic/CClientGame.cpp:769 | sent | app/src/main/cpp/net/JoinDataCodec.h:20 |
-| 24 | RPC | Client/mods/deathmatch/logic/CNetAPI.cpp:2102 | sent | app/src/main/cpp/net/NeonJoinProtocol.cpp:457 |
-| 27 | PLAYER_WASTED | Client/mods/deathmatch/logic/CClientGame.cpp:6638 | sent | app/src/main/cpp/net/NeonJoinProtocol.cpp:369 |
-| 31 | PLAYER_KEYSYNC | Client/mods/deathmatch/logic/CNetAPI.cpp:394 | sent | app/src/main/cpp/net/NeonJoinProtocol.cpp:348 |
-| 32 | PLAYER_PURESYNC | Client/mods/deathmatch/logic/CNetAPI.cpp:340 | sent | app/src/main/cpp/net/NeonJoinProtocol.cpp:556 |
-| 33 | PLAYER_VEHICLE_PURESYNC | Client/mods/deathmatch/logic/CNetAPI.cpp:352 | sent | app/src/main/cpp/net/NeonJoinProtocol.cpp:271 |
-| 37 | EXPLOSION | Client/mods/deathmatch/logic/CClientGame.cpp:6315 | sent | app/src/main/cpp/shared/CorePackets.cpp:1736 |
-| 39 | PROJECTILE | Client/mods/deathmatch/logic/CClientGame.cpp:6413 | sent | app/src/main/cpp/shared/CorePackets.cpp:1885 |
-| 40 | DETONATE_SATCHELS | Client/mods/deathmatch/logic/CClientGame.cpp:2044 | sent | app/src/main/cpp/shared/CorePackets.cpp:1751 |
-| 41 | DESTROY_SATCHELS | Client/mods/deathmatch/logic/CClientGame.cpp:6515 | sent | app/src/main/cpp/shared/CorePackets.cpp:1758 |
-| 42 | COMMAND | Client/mods/deathmatch/ClientCommands.cpp:91 | sent | app/src/main/cpp/net/NeonJoinProtocol.cpp:1719 |
-| 56 | UNOCCUPIED_VEHICLE_SYNC | Client/mods/deathmatch/logic/CUnoccupiedVehicleSync.cpp:260 | sent | app/src/main/cpp/net/NeonJoinProtocol.cpp:1027 |
-| 58 | VEHICLE_INOUT | Client/mods/deathmatch/logic/CClientPed.cpp:10075 | sent | app/src/main/cpp/net/NeonJoinProtocol.cpp:1064 |
-| 59 | VEHICLE_DAMAGE_SYNC | Client/mods/deathmatch/logic/CDeathmatchVehicle.cpp:127 | sent | app/src/main/cpp/shared/CorePackets.cpp:1767 |
-| 63 | PED_SYNC | Client/mods/deathmatch/logic/CPedSync.cpp:632 | sent | app/src/main/cpp/net/NeonJoinProtocol.cpp:813 |
-| 64 | PED_WASTED | Client/mods/deathmatch/logic/CClientGame.cpp:6573 | sent | app/src/main/cpp/net/NeonJoinProtocol.cpp:369 |
+| 24 | RPC | Client/mods/deathmatch/logic/CNetAPI.cpp:2102 | sent | app/src/main/cpp/net/NeonJoinProtocol.cpp:479 |
+| 27 | PLAYER_WASTED | Client/mods/deathmatch/logic/CClientGame.cpp:6638 | sent | app/src/main/cpp/net/NeonJoinProtocol.cpp:391 |
+| 31 | PLAYER_KEYSYNC | Client/mods/deathmatch/logic/CNetAPI.cpp:394 | sent | app/src/main/cpp/net/NeonJoinProtocol.cpp:370 |
+| 32 | PLAYER_PURESYNC | Client/mods/deathmatch/logic/CNetAPI.cpp:340 | sent | app/src/main/cpp/net/NeonJoinProtocol.cpp:581 |
+| 33 | PLAYER_VEHICLE_PURESYNC | Client/mods/deathmatch/logic/CNetAPI.cpp:352 | sent | app/src/main/cpp/net/NeonJoinProtocol.cpp:284 |
+| 37 | EXPLOSION | Client/mods/deathmatch/logic/CClientGame.cpp:6315 | sent | app/src/main/cpp/shared/CorePackets.cpp:1739 |
+| 39 | PROJECTILE | Client/mods/deathmatch/logic/CClientGame.cpp:6413 | sent | app/src/main/cpp/shared/CorePackets.cpp:1888 |
+| 40 | DETONATE_SATCHELS | Client/mods/deathmatch/logic/CClientGame.cpp:2044 | sent | app/src/main/cpp/shared/CorePackets.cpp:1754 |
+| 41 | DESTROY_SATCHELS | Client/mods/deathmatch/logic/CClientGame.cpp:6515 | sent | app/src/main/cpp/shared/CorePackets.cpp:1761 |
+| 42 | COMMAND | Client/mods/deathmatch/ClientCommands.cpp:91 | sent | app/src/main/cpp/net/NeonJoinProtocol.cpp:1746 |
+| 56 | UNOCCUPIED_VEHICLE_SYNC | Client/mods/deathmatch/logic/CUnoccupiedVehicleSync.cpp:260 | sent | app/src/main/cpp/net/NeonJoinProtocol.cpp:1052 |
+| 58 | VEHICLE_INOUT | Client/mods/deathmatch/logic/CClientPed.cpp:10075 | sent | app/src/main/cpp/net/NeonJoinProtocol.cpp:1089 |
+| 59 | VEHICLE_DAMAGE_SYNC | Client/mods/deathmatch/logic/CDeathmatchVehicle.cpp:127 | sent | app/src/main/cpp/shared/CorePackets.cpp:1770 |
+| 63 | PED_SYNC | Client/mods/deathmatch/logic/CPedSync.cpp:632 | sent | app/src/main/cpp/net/NeonJoinProtocol.cpp:838 |
+| 64 | PED_WASTED | Client/mods/deathmatch/logic/CClientGame.cpp:6573 | sent | app/src/main/cpp/net/NeonJoinProtocol.cpp:391 |
 | 71 | VOICE_DATA | Client/mods/deathmatch/CVoiceRecorder.cpp:313 | sent | app/src/main/cpp/shared/VoiceRuntime.cpp:260 |
 | 72 | VOICE_END | Client/mods/deathmatch/CVoiceRecorder.cpp:335 | sent | app/src/main/cpp/shared/VoiceRuntime.cpp:219 |
 | 81 | LUA_EVENT | Client/mods/deathmatch/logic/CStaticFunctionDefinitions.cpp:195 | sent | app/src/main/cpp/shared/LuaVMStub.cpp:1586 |
-| 84 | CUSTOM_DATA | Client/mods/deathmatch/logic/CStaticFunctionDefinitions.cpp:1045 | sent | app/src/main/cpp/shared/CorePackets.cpp:1793 |
-| 85 | CAMERA_SYNC | Client/mods/deathmatch/logic/CNetAPI.cpp:454 | sent | app/src/main/cpp/shared/CorePackets.cpp:1812 |
-| 88 | OBJECT_SYNC | Client/mods/deathmatch/logic/CObjectSync.cpp:212 | sent | app/src/main/cpp/shared/CorePackets.cpp:1836 |
-| 91 | PLAYER_TRANSGRESSION | Client/mods/deathmatch/logic/CClientGame.cpp:1254 | sent | app/src/main/cpp/shared/CorePackets.cpp:1947 |
-| 92 | PLAYER_DIAGNOSTIC | Client/mods/deathmatch/logic/CClientGame.cpp:1281 | sent | app/src/main/cpp/shared/CorePackets.cpp:1958 |
-| 94 | PLAYER_SCREENSHOT | Client/mods/deathmatch/logic/CClientGame.cpp:7271 | sent | app/src/main/cpp/shared/CorePackets.cpp:1970 |
-| 97 | VEHICLE_PUSH_SYNC | Client/mods/deathmatch/logic/CClientGame.cpp:4959 | sent | app/src/main/cpp/shared/CorePackets.cpp:1859 |
-| 98 | PLAYER_BULLETSYNC | Client/mods/deathmatch/logic/CNetAPI.cpp:2412 | sent | app/src/main/cpp/net/NeonJoinProtocol.cpp:409 |
-| 100 | WEAPON_BULLETSYNC | Client/mods/deathmatch/logic/CNetAPI.cpp:2428 | sent | app/src/main/cpp/shared/CorePackets.cpp:1984 |
-| 101 | PED_TASK | Client/mods/deathmatch/logic/CClientGame.cpp:5360 | sent | app/src/main/cpp/shared/CorePackets.cpp:2001 |
+| 84 | CUSTOM_DATA | Client/mods/deathmatch/logic/CStaticFunctionDefinitions.cpp:1045 | sent | app/src/main/cpp/shared/CorePackets.cpp:1796 |
+| 85 | CAMERA_SYNC | Client/mods/deathmatch/logic/CNetAPI.cpp:454 | sent | app/src/main/cpp/shared/CorePackets.cpp:1815 |
+| 88 | OBJECT_SYNC | Client/mods/deathmatch/logic/CObjectSync.cpp:212 | sent | app/src/main/cpp/shared/CorePackets.cpp:1839 |
+| 91 | PLAYER_TRANSGRESSION | Client/mods/deathmatch/logic/CClientGame.cpp:1254 | sent | app/src/main/cpp/shared/CorePackets.cpp:1950 |
+| 92 | PLAYER_DIAGNOSTIC | Client/mods/deathmatch/logic/CClientGame.cpp:1281 | sent | app/src/main/cpp/shared/CorePackets.cpp:1961 |
+| 94 | PLAYER_SCREENSHOT | Client/mods/deathmatch/logic/CClientGame.cpp:7271 | sent | app/src/main/cpp/shared/CorePackets.cpp:1973 |
+| 97 | VEHICLE_PUSH_SYNC | Client/mods/deathmatch/logic/CClientGame.cpp:4959 | sent | app/src/main/cpp/shared/CorePackets.cpp:1862 |
+| 98 | PLAYER_BULLETSYNC | Client/mods/deathmatch/logic/CNetAPI.cpp:2412 | sent | app/src/main/cpp/net/NeonJoinProtocol.cpp:431 |
+| 100 | WEAPON_BULLETSYNC | Client/mods/deathmatch/logic/CNetAPI.cpp:2428 | sent | app/src/main/cpp/shared/CorePackets.cpp:1987 |
+| 101 | PED_TASK | Client/mods/deathmatch/logic/CClientGame.cpp:5360 | sent | app/src/main/cpp/shared/CorePackets.cpp:2004 |
 | 108 | PLAYER_RESOURCE_START | Client/mods/deathmatch/logic/CResource.cpp:1636 | sent | app/src/main/cpp/shared/ResourcePackets.cpp:7 |
-| 109 | PLAYER_WORLD_SPECIAL_PROPERTY | Client/mods/deathmatch/logic/luadefs/CLuaWorldDefs.cpp:2011 | sent | app/src/main/cpp/shared/CorePackets.cpp:1869 |
+| 109 | PLAYER_WORLD_SPECIAL_PROPERTY | Client/mods/deathmatch/logic/luadefs/CLuaWorldDefs.cpp:2011 | sent | app/src/main/cpp/shared/CorePackets.cpp:1872 |
 
 Port sends with no desktop SendPacket site: none
 
@@ -675,11 +675,11 @@ Desktop ids come from `Shared/sdk/net/rpc_enums.h` (`eElementRPCFunctions`, 224 
 | 31 | SET_PED_CHOKING | Client/mods/deathmatch/logic/rpc/CPedRPCs.cpp:27 | SetPedChoking | handled | MtaIds::Rpc::SetPedChoking (shared/ServerRpc.cpp:1186) |
 | 32 | SET_PED_FIGHTING_STYLE | Client/mods/deathmatch/logic/rpc/CPedRPCs.cpp:28 | SetPedFightingStyle | handled | MtaIds::Rpc::SetPedFightingStyle (shared/ServerRpc.cpp:1192) |
 | 33 | SET_PED_MOVE_ANIM | Client/mods/deathmatch/logic/rpc/CPedRPCs.cpp:29 | SetPedMoveAnim | handled | MtaIds::Rpc::SetPedMoveAnim (shared/ServerRpc.cpp:1198) |
-| 34 | WARP_PED_INTO_VEHICLE | Client/mods/deathmatch/logic/rpc/CPedRPCs.cpp:30 | WarpPedIntoVehicle | handled | MtaIds::Rpc::WarpPedIntoVehicle (shared/PacketHandler.cpp:467) |
-| 35 | REMOVE_PED_FROM_VEHICLE | Client/mods/deathmatch/logic/rpc/CPedRPCs.cpp:31 | RemovePedFromVehicle | handled | MtaIds::Rpc::RemovePedFromVehicle (shared/PacketHandler.cpp:480) |
-| 36 | SET_PED_DOING_GANG_DRIVEBY | Client/mods/deathmatch/logic/rpc/CPedRPCs.cpp:32 | SetPedDoingGangDriveby | handled | MtaIds::Rpc::SetPedDoingGangDriveby (shared/PacketHandler.cpp:457) |
-| 37 | SET_PED_ANIMATION | Client/mods/deathmatch/logic/rpc/CPedRPCs.cpp:33 | SetPedAnimation | handled | MtaIds::Rpc::SetPedAnimation (shared/PacketHandler.cpp:529) |
-| 38 | SET_PED_ANIMATION_PROGRESS | Client/mods/deathmatch/logic/rpc/CPedRPCs.cpp:34 | SetPedAnimationProgress | handled | MtaIds::Rpc::SetPedAnimationProgress (shared/PacketHandler.cpp:554) |
+| 34 | WARP_PED_INTO_VEHICLE | Client/mods/deathmatch/logic/rpc/CPedRPCs.cpp:30 | WarpPedIntoVehicle | handled | MtaIds::Rpc::WarpPedIntoVehicle (shared/PacketHandler.cpp:470) |
+| 35 | REMOVE_PED_FROM_VEHICLE | Client/mods/deathmatch/logic/rpc/CPedRPCs.cpp:31 | RemovePedFromVehicle | handled | MtaIds::Rpc::RemovePedFromVehicle (shared/PacketHandler.cpp:483) |
+| 36 | SET_PED_DOING_GANG_DRIVEBY | Client/mods/deathmatch/logic/rpc/CPedRPCs.cpp:32 | SetPedDoingGangDriveby | handled | MtaIds::Rpc::SetPedDoingGangDriveby (shared/PacketHandler.cpp:460) |
+| 37 | SET_PED_ANIMATION | Client/mods/deathmatch/logic/rpc/CPedRPCs.cpp:33 | SetPedAnimation | handled | MtaIds::Rpc::SetPedAnimation (shared/PacketHandler.cpp:532) |
+| 38 | SET_PED_ANIMATION_PROGRESS | Client/mods/deathmatch/logic/rpc/CPedRPCs.cpp:34 | SetPedAnimationProgress | handled | MtaIds::Rpc::SetPedAnimationProgress (shared/PacketHandler.cpp:557) |
 | 39 | SET_PED_ON_FIRE | Client/mods/deathmatch/logic/rpc/CPedRPCs.cpp:36 | SetPedOnFire | handled | MtaIds::Rpc::SetPedOnFire (shared/ServerRpc.cpp:1204) |
 | 40 | SET_PED_HEADLESS | Client/mods/deathmatch/logic/rpc/CPedRPCs.cpp:37 | SetPedHeadless | handled | MtaIds::Rpc::SetPedHeadless (shared/ServerRpc.cpp:1210) |
 | 41 | SET_PED_FROZEN | Client/mods/deathmatch/logic/rpc/CPedRPCs.cpp:38 | SetPedFrozen | handled | MtaIds::Rpc::SetPedFrozen (shared/ServerRpc.cpp:1216) |
@@ -687,8 +687,8 @@ Desktop ids come from `Shared/sdk/net/rpc_enums.h` (`eElementRPCFunctions`, 224 
 | 43 | DESTROY_ALL_VEHICLES | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:17 | DestroyAllVehicles | handled | MtaIds::Rpc::DestroyAllVehicles (shared/ServerRpc.cpp:314) |
 | 44 | FIX_VEHICLE | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:18 | FixVehicle | handled | MtaIds::Rpc::FixVehicle (shared/ServerRpc.cpp:1689) |
 | 45 | BLOW_VEHICLE | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:19 | BlowVehicle | handled | MtaIds::Rpc::BlowVehicle (shared/ServerRpc.cpp:1690) |
-| 46 | SET_VEHICLE_ROTATION | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:20 | SetVehicleRotation | handled | MtaIds::Rpc::SetVehicleRotation (shared/PacketHandler.cpp:340) |
-| 47 | SET_VEHICLE_TURNSPEED | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:21 | SetVehicleTurnSpeed | handled | MtaIds::Rpc::SetVehicleTurnSpeed (shared/PacketHandler.cpp:332) |
+| 46 | SET_VEHICLE_ROTATION | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:20 | SetVehicleRotation | handled | MtaIds::Rpc::SetVehicleRotation (shared/PacketHandler.cpp:334) |
+| 47 | SET_VEHICLE_TURNSPEED | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:21 | SetVehicleTurnSpeed | handled | MtaIds::Rpc::SetVehicleTurnSpeed (shared/PacketHandler.cpp:326) |
 | 48 | SET_VEHICLE_COLOR | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:22 | SetVehicleColor | handled | MtaIds::Rpc::SetVehicleColor (shared/PacketHandler.cpp:279) |
 | 49 | SET_VEHICLE_LOCKED | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:23 | SetVehicleLocked | handled | MtaIds::Rpc::SetVehicleLocked (shared/PacketHandler.cpp:285) |
 | 50 | SET_VEHICLE_DOORS_UNDAMAGEABLE | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:24 | SetVehicleDoorsUndamageable | handled | MtaIds::Rpc::SetVehicleDoorsUndamageable (shared/ServerRpc.cpp:1228) |
@@ -696,17 +696,17 @@ Desktop ids come from `Shared/sdk/net/rpc_enums.h` (`eElementRPCFunctions`, 224 
 | 52 | SET_VEHICLE_LANDING_GEAR_DOWN | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:26 | SetVehicleLandingGearDown | handled | MtaIds::Rpc::SetVehicleLandingGearDown (shared/ServerRpc.cpp:1240) |
 | 53 | SET_HELICOPTER_ROTOR_SPEED | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:27 | SetHelicopterRotorSpeed | handled | MtaIds::Rpc::SetHelicopterRotorSpeed (shared/ServerRpc.cpp:1246) |
 | 54 | ADD_VEHICLE_UPGRADE | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:28 | AddVehicleUpgrade | handled | MtaIds::Rpc::AddVehicleUpgrade (shared/PacketHandler.cpp:292) |
-| 55 | ADD_ALL_VEHICLE_UPGRADES | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:29 | AddAllVehicleUpgrades | handled | MtaIds::Rpc::AddAllVehicleUpgrades (shared/PacketHandler.cpp:302) |
-| 56 | REMOVE_VEHICLE_UPGRADE | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:30 | RemoveVehicleUpgrade | handled | MtaIds::Rpc::RemoveVehicleUpgrade (shared/PacketHandler.cpp:307) |
+| 55 | ADD_ALL_VEHICLE_UPGRADES | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:29 | AddAllVehicleUpgrades | handled | MtaIds::Rpc::AddAllVehicleUpgrades (shared/PacketHandler.cpp:299) |
+| 56 | REMOVE_VEHICLE_UPGRADE | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:30 | RemoveVehicleUpgrade | handled | MtaIds::Rpc::RemoveVehicleUpgrade (shared/PacketHandler.cpp:304) |
 | 57 | SET_VEHICLE_DAMAGE_STATE | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:31 | SetVehicleDamageState | handled | MtaIds::Rpc::SetVehicleDamageState (shared/ServerRpc.cpp:1253) |
 | 58 | SET_VEHICLE_OVERRIDE_LIGHTS | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:32 | SetVehicleOverrideLights | handled | MtaIds::Rpc::SetVehicleOverrideLights (shared/ServerRpc.cpp:1265) |
-| 59 | SET_VEHICLE_ENGINE_STATE | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:33 | SetVehicleEngineState | handled | MtaIds::Rpc::SetVehicleEngineState (shared/PacketHandler.cpp:350) |
+| 59 | SET_VEHICLE_ENGINE_STATE | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:33 | SetVehicleEngineState | handled | MtaIds::Rpc::SetVehicleEngineState (shared/PacketHandler.cpp:344) |
 | 60 | SET_VEHICLE_DIRT_LEVEL | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:34 | SetVehicleDirtLevel | handled | MtaIds::Rpc::SetVehicleDirtLevel (shared/ServerRpc.cpp:1271) |
 | 61 | SET_VEHICLE_DAMAGE_PROOF | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:35 | SetVehicleDamageProof | handled | MtaIds::Rpc::SetVehicleDamageProof (shared/ServerRpc.cpp:1277) |
 | 62 | SET_VEHICLE_PAINTJOB | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:36 | SetVehiclePaintjob | handled | MtaIds::Rpc::SetVehiclePaintjob (shared/ServerRpc.cpp:1283) |
 | 63 | SET_VEHICLE_FUEL_TANK_EXPLODABLE | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:37 | SetVehicleFuelTankExplodable | handled | MtaIds::Rpc::SetVehicleFuelTankExplodable (shared/ServerRpc.cpp:1289) |
 | 64 | SET_VEHICLE_WHEEL_STATES | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:38 | SetVehicleWheelStates | handled | MtaIds::Rpc::SetVehicleWheelStates (shared/ServerRpc.cpp:1295) |
-| 65 | SET_VEHICLE_FROZEN | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:39 | SetVehicleFrozen | handled | MtaIds::Rpc::SetVehicleFrozen (shared/PacketHandler.cpp:356) |
+| 65 | SET_VEHICLE_FROZEN | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:39 | SetVehicleFrozen | handled | MtaIds::Rpc::SetVehicleFrozen (shared/PacketHandler.cpp:350) |
 | 66 | SET_TRAIN_DERAILED | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:40 | SetTrainDerailed | handled | MtaIds::Rpc::SetTrainDerailed (shared/ServerRpc.cpp:1301) |
 | 67 | SET_TRAIN_DERAILABLE | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:41 | SetTrainDerailable | handled | MtaIds::Rpc::SetTrainDerailable (shared/ServerRpc.cpp:1307) |
 | 68 | SET_TRAIN_DIRECTION | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:42 | SetTrainDirection | handled | MtaIds::Rpc::SetTrainDirection (shared/ServerRpc.cpp:1313) |
@@ -714,11 +714,11 @@ Desktop ids come from `Shared/sdk/net/rpc_enums.h` (`eElementRPCFunctions`, 224 
 | 70 | SET_TAXI_LIGHT_ON | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:46 | SetVehicleTaxiLightOn | handled | MtaIds::Rpc::SetTaxiLightOn (shared/ServerRpc.cpp:1325) |
 | 71 | SET_VEHICLE_HEADLIGHT_COLOR | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:47 | SetVehicleHeadLightColor | handled | MtaIds::Rpc::SetVehicleHeadlightColor (shared/ServerRpc.cpp:1331) |
 | 72 | SET_VEHICLE_DOOR_OPEN_RATIO | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:49 | SetVehicleDoorOpenRatio | handled | MtaIds::Rpc::SetVehicleDoorOpenRatio (shared/ServerRpc.cpp:1337) |
-| 73 | GIVE_WEAPON | Client/mods/deathmatch/logic/rpc/CWeaponRPCs.cpp:19 | GiveWeapon | handled | MtaIds::Rpc::GiveWeapon (shared/PacketHandler.cpp:574) |
-| 74 | TAKE_WEAPON | Client/mods/deathmatch/logic/rpc/CWeaponRPCs.cpp:20 | TakeWeapon | handled | MtaIds::Rpc::TakeWeapon (shared/PacketHandler.cpp:594) |
-| 75 | TAKE_ALL_WEAPONS | Client/mods/deathmatch/logic/rpc/CWeaponRPCs.cpp:21 | TakeAllWeapons | handled | MtaIds::Rpc::TakeAllWeapons (shared/PacketHandler.cpp:616) |
-| 76 | SET_WEAPON_AMMO | Client/mods/deathmatch/logic/rpc/CWeaponRPCs.cpp:22 | SetWeaponAmmo | handled | MtaIds::Rpc::SetWeaponAmmo (shared/PacketHandler.cpp:625) |
-| 77 | SET_WEAPON_SLOT | Client/mods/deathmatch/logic/rpc/CWeaponRPCs.cpp:23 | SetWeaponSlot | handled | MtaIds::Rpc::SetWeaponSlot (shared/PacketHandler.cpp:644) |
+| 73 | GIVE_WEAPON | Client/mods/deathmatch/logic/rpc/CWeaponRPCs.cpp:19 | GiveWeapon | handled | MtaIds::Rpc::GiveWeapon (shared/PacketHandler.cpp:577) |
+| 74 | TAKE_WEAPON | Client/mods/deathmatch/logic/rpc/CWeaponRPCs.cpp:20 | TakeWeapon | handled | MtaIds::Rpc::TakeWeapon (shared/PacketHandler.cpp:597) |
+| 75 | TAKE_ALL_WEAPONS | Client/mods/deathmatch/logic/rpc/CWeaponRPCs.cpp:21 | TakeAllWeapons | handled | MtaIds::Rpc::TakeAllWeapons (shared/PacketHandler.cpp:619) |
+| 76 | SET_WEAPON_AMMO | Client/mods/deathmatch/logic/rpc/CWeaponRPCs.cpp:22 | SetWeaponAmmo | handled | MtaIds::Rpc::SetWeaponAmmo (shared/PacketHandler.cpp:628) |
+| 77 | SET_WEAPON_SLOT | Client/mods/deathmatch/logic/rpc/CWeaponRPCs.cpp:23 | SetWeaponSlot | handled | MtaIds::Rpc::SetWeaponSlot (shared/PacketHandler.cpp:647) |
 | 78 | DESTROY_ALL_BLIPS | Client/mods/deathmatch/logic/rpc/CBlipRPCs.cpp:18 | DestroyAllBlips | handled | MtaIds::Rpc::DestroyAllBlips (shared/ServerRpc.cpp:317) |
 | 79 | SET_BLIP_ICON | Client/mods/deathmatch/logic/rpc/CBlipRPCs.cpp:19 | SetBlipIcon | handled | MtaIds::Rpc::SetBlipIcon (shared/ServerRpc.cpp:838) |
 | 80 | SET_BLIP_SIZE | Client/mods/deathmatch/logic/rpc/CBlipRPCs.cpp:20 | SetBlipSize | handled | MtaIds::Rpc::SetBlipSize (shared/ServerRpc.cpp:845) |
@@ -746,8 +746,8 @@ Desktop ids come from `Shared/sdk/net/rpc_enums.h` (`eElementRPCFunctions`, 224 
 | 102 | UNBIND_KEY | Client/mods/deathmatch/logic/rpc/CInputRPCs.cpp:18 | UnbindKey | handled | MtaIds::Rpc::UnbindKey (shared/ServerRpc.cpp:472) |
 | 103 | BIND_COMMAND | Client/mods/deathmatch/logic/rpc/CInputRPCs.cpp:17 | BindCommand | handled | MtaIds::Rpc::BindCommand (shared/ServerRpc.cpp:493) |
 | 104 | UNBIND_COMMAND | Client/mods/deathmatch/logic/rpc/CInputRPCs.cpp:19 | UnbindCommand | handled | MtaIds::Rpc::UnbindCommand (shared/ServerRpc.cpp:504) |
-| 105 | TOGGLE_CONTROL_ABILITY | Client/mods/deathmatch/logic/rpc/CInputRPCs.cpp:20 | ToggleControl | handled | MtaIds::Rpc::ToggleControlAbility (shared/PacketHandler.cpp:754) |
-| 106 | TOGGLE_ALL_CONTROL_ABILITY | Client/mods/deathmatch/logic/rpc/CInputRPCs.cpp:21 | ToggleAllControls | handled | MtaIds::Rpc::ToggleAllControlAbility (shared/PacketHandler.cpp:766) |
+| 105 | TOGGLE_CONTROL_ABILITY | Client/mods/deathmatch/logic/rpc/CInputRPCs.cpp:20 | ToggleControl | handled | MtaIds::Rpc::ToggleControlAbility (shared/PacketHandler.cpp:759) |
+| 106 | TOGGLE_ALL_CONTROL_ABILITY | Client/mods/deathmatch/logic/rpc/CInputRPCs.cpp:21 | ToggleAllControls | handled | MtaIds::Rpc::ToggleAllControlAbility (shared/PacketHandler.cpp:771) |
 | 107 | SET_CONTROL_STATE | Client/mods/deathmatch/logic/rpc/CInputRPCs.cpp:22 | SetControlState | handled | MtaIds::Rpc::SetControlState (shared/ServerRpc.cpp:515) |
 | 108 | FORCE_RECONNECT | Client/mods/deathmatch/logic/rpc/CInputRPCs.cpp:23 | ForceReconnect | handled | MtaIds::Rpc::ForceReconnect (shared/ServerRpc.cpp:986) |
 | 109 | SET_TEAM_NAME | Client/mods/deathmatch/logic/rpc/CTeamRPCs.cpp:17 | SetTeamName | handled | MtaIds::Rpc::SetTeamName (shared/ServerRpc.cpp:820) |
@@ -789,11 +789,11 @@ Desktop ids come from `Shared/sdk/net/rpc_enums.h` (`eElementRPCFunctions`, 224 
 | 145 | SET_TRAFFIC_LIGHT_STATE | Client/mods/deathmatch/logic/rpc/CWorldRPCs.cpp:44 | SetTrafficLightState | handled | MtaIds::Rpc::SetTrafficLightState (shared/ServerRpc.cpp:259) |
 | 146 | SET_VEHICLE_TURRET_POSITION | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:48 | SetVehicleTurretPosition | handled | MtaIds::Rpc::SetVehicleTurretPosition (shared/ServerRpc.cpp:1358) |
 | 147 | SET_OBJECT_SCALE | Client/mods/deathmatch/logic/rpc/CObjectRPCs.cpp:22 | SetObjectScale | handled | MtaIds::Rpc::SetObjectScale (shared/ServerRpc.cpp:749) |
-| 148 | SET_ELEMENT_COLLISIONS_ENABLED | Client/mods/deathmatch/logic/rpc/CElementRPCs.cpp:36 | SetElementCollisionsEnabled | handled | MtaIds::Rpc::SetElementCollisionsEnabled (shared/PacketHandler.cpp:669) |
+| 148 | SET_ELEMENT_COLLISIONS_ENABLED | Client/mods/deathmatch/logic/rpc/CElementRPCs.cpp:36 | SetElementCollisionsEnabled | handled | MtaIds::Rpc::SetElementCollisionsEnabled (shared/PacketHandler.cpp:672) |
 | 149 | SET_JETPACK_MAXHEIGHT | Client/mods/deathmatch/logic/rpc/CWorldRPCs.cpp:45 | SetJetpackMaxHeight | handled | MtaIds::Rpc::SetJetpackMaxHeight (shared/ServerRpc.cpp:151) |
 | 150 | SET_WATER_COLOR | Client/mods/deathmatch/logic/rpc/CWaterRPCs.cpp:22 | SetWaterColor | handled | MtaIds::Rpc::SetWaterColor (shared/ServerRpc.cpp:268) |
 | 151 | RESET_WATER_COLOR | Client/mods/deathmatch/logic/rpc/CWaterRPCs.cpp:23 | ResetWaterColor | handled | MtaIds::Rpc::ResetWaterColor (shared/ServerRpc.cpp:274) |
-| 152 | SET_ELEMENT_FROZEN | Client/mods/deathmatch/logic/rpc/CElementRPCs.cpp:37 | SetElementFrozen | handled | MtaIds::Rpc::SetElementFrozen (shared/PacketHandler.cpp:357) |
+| 152 | SET_ELEMENT_FROZEN | Client/mods/deathmatch/logic/rpc/CElementRPCs.cpp:37 | SetElementFrozen | handled | MtaIds::Rpc::SetElementFrozen (shared/PacketHandler.cpp:351) |
 | 153 | SET_LOW_LOD_ELEMENT | Client/mods/deathmatch/logic/rpc/CElementRPCs.cpp:38 | SetLowLodElement | handled | MtaIds::Rpc::SetLowLodElement (shared/ServerRpc.cpp:1521) |
 | 154 | SET_BLIP_VISIBLE_DISTANCE | Client/mods/deathmatch/logic/rpc/CBlipRPCs.cpp:23 | SetBlipVisibleDistance | handled | MtaIds::Rpc::SetBlipVisibleDistance (shared/ServerRpc.cpp:865) |
 | 155 | SET_INTERIOR_SOUNDS_ENABLED | Client/mods/deathmatch/logic/rpc/CWorldRPCs.cpp:50 | SetInteriorSoundsEnabled | handled | MtaIds::Rpc::SetInteriorSoundsEnabled (shared/ServerRpc.cpp:153) |
@@ -841,7 +841,7 @@ Desktop ids come from `Shared/sdk/net/rpc_enums.h` (`eElementRPCFunctions`, 224 
 | 197 | SET_TRAIN_POSITION | Client/mods/deathmatch/logic/rpc/CVehicleRPCs.cpp:45 | SetTrainPosition | handled | MtaIds::Rpc::SetTrainPosition (shared/ServerRpc.cpp:1419) |
 | 198 | SET_OBJECT_VISIBLE_IN_ALL_DIMENSIONS | Client/mods/deathmatch/logic/rpc/CObjectRPCs.cpp:23 | SetObjectVisibleInAllDimensions | handled | MtaIds::Rpc::SetObjectVisibleInAllDimensions (shared/ServerRpc.cpp:1546) |
 | 199 | SET_ELEMENT_ANGULAR_VELOCITY | Client/mods/deathmatch/logic/rpc/CElementRPCs.cpp:25 | SetElementAngularVelocity | handled | MtaIds::Rpc::SetElementAngularVelocity (shared/ServerRpc.cpp:1533) |
-| 200 | SET_PED_ANIMATION_SPEED | Client/mods/deathmatch/logic/rpc/CPedRPCs.cpp:35 | SetPedAnimationSpeed | handled | MtaIds::Rpc::SetPedAnimationSpeed (shared/PacketHandler.cpp:555) |
+| 200 | SET_PED_ANIMATION_SPEED | Client/mods/deathmatch/logic/rpc/CPedRPCs.cpp:35 | SetPedAnimationSpeed | handled | MtaIds::Rpc::SetPedAnimationSpeed (shared/PacketHandler.cpp:558) |
 | 201 | SET_COLSHAPE_RADIUS | Client/mods/deathmatch/logic/rpc/CColShapeRPCs.cpp:17 | SetColShapeRadius | handled | MtaIds::Rpc::SetColshapeRadius (shared/PacketHandler.cpp:223) |
 | 202 | SET_COLSHAPE_SIZE | Client/mods/deathmatch/logic/rpc/CColShapeRPCs.cpp:18 | SetColShapeSize | handled | MtaIds::Rpc::SetColshapeSize (shared/PacketHandler.cpp:231) |
 | 203 | ADD_COLPOLYGON_POINT | Client/mods/deathmatch/logic/rpc/CColShapeRPCs.cpp:20 | AddColPolygonPoint | handled | MtaIds::Rpc::AddColPolygonPoint (shared/PacketHandler.cpp:248) |

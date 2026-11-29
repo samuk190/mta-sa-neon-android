@@ -96,8 +96,34 @@ void VehicleRpcSetPlateText(uint32_t id, const std::string& text);
 void VehicleRpcSetNitroActivated(uint32_t id, bool activated);
 // CPacketHandler::Packet_EntityAdd case VEHICLE (CPacketHandler.cpp:3428-3773): hydrate vehicle flags from spawn.
 void VehicleApplyEntityAdd(uint32_t id, const Entity::VehicleSpawn& spawn, bool frozen);
-// CNetAPI::ReadVehiclePuresync (CNetAPI.cpp:1477-1512): apply synced flags, turret, adjustable property & door ratios.
+// CNetAPI::ReadVehiclePuresync (CNetAPI.cpp:1477-1610): apply synced flags, turret, adjustable property,
+// door ratios, parts damage, and onFire state.
 void VehicleApplyOccupiedSync(uint32_t id, const VehicleSync::OccupiedSync& sync);
+// CUnoccupiedVehicleSync::Packet_UnoccupiedVehicleSync (CUnoccupiedVehicleSync.cpp:178-208).
+void VehicleApplyUnoccupiedSync(uint32_t id, bool engineOn, bool derailed);
+// Thread-safe vehicle upgrade query (CNetAPI::ReadKeysync / WriteKeysync hydraulics check).
+bool VehicleHasUpgrade(uint32_t id, uint16_t upgrade);
+void VehicleRpcSetUpgrade(uint32_t id, uint16_t upgrade, bool add);
+// Thread-safe vehicle fire state (CNetAPI::ReadVehiclePuresync / WriteVehiclePuresync).
+void NoteElementOnFire(uint32_t id, bool onFire);
+bool IsElementOnFireFlag(uint32_t id);
+
+struct VehicleOutboundSyncState {
+    bool sirensOn = false;
+    bool smokeTrail = false;
+    bool landingGearDown = true;
+    bool derailed = false;
+    bool hasHydraulics = false;
+    bool onFire = false;
+    float turretH = 0.f;
+    float turretV = 0.f;
+    uint16_t adjustable = 0;
+    float doorRatio[4] = {0.f, 0.f, 0.f, 0.f}; // doors 2..5
+};
+void VehicleCopyOutboundSyncState(uint32_t id, VehicleOutboundSyncState& out);
+
+// Thread-safe ped/player synced armor update for Lua getPedArmor / getPlayerArmor.
+void NotePedArmor(uint32_t id, float armor);
 
 // Ped & player RPC state setters (CPedRPCs.cpp, CPlayerRPCs.cpp). VM thread.
 void RpcForcePlayerMap(bool forced);

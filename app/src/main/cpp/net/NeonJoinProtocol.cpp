@@ -4,6 +4,8 @@
 #include "../gtasa/GameEngine.h"
 #include "../shared/CombatSync.h"
 #include "../shared/ConnectionLoading.h"
+#include "../shared/LuaApiExtra.h"
+#include "../shared/PedQueries.h"
 #include "../shared/PlayerWeaponSync.h"
 #include "../shared/ServerWorld.h"
 #include "../shared/VehicleSync.h"
@@ -241,9 +243,20 @@ struct NeonJoinClient::Impl {
         in.playerHealth = health;
         in.playerArmor = WorldRPG::Game::CopyLocalArmor();
         in.seat = car.seat;
+        WorldRPG::Script::VehicleOutboundSyncState vehState;
+        WorldRPG::Script::VehicleCopyOutboundSyncState(car.vehicleId, vehState);
+        in.flags.sirenOrAlarm = vehState.sirensOn;
+        in.flags.smokeTrail = vehState.smokeTrail;
+        in.flags.landingGearDown = vehState.landingGearDown;
+        in.flags.derailed = vehState.derailed;
         in.flags.gangDriveby = localWeapon.gangDriveby && localWeapon.aim.full;
         in.flags.hasWeapon = localWeapon.valid;
         in.weapon = localWeapon;
+        in.turretX = vehState.turretH;
+        in.turretY = vehState.turretV;
+        in.adjustable = vehState.adjustable;
+        for (int i = 0; i < 4; ++i) in.doorRatio[i] = vehState.doorRatio[i];
+        in.onFire = vehState.onFire;
         in.cameraRotZ = camera;
         in.cameraRotX = 0.f;
         // Driving keys from the local CControllerState (desktop CNetAPI::WriteFullKeysync, CNetAPI.cpp 1915-1934).
@@ -305,6 +318,10 @@ struct NeonJoinClient::Impl {
     int lastOnFootStickY = 0;
     // Keysync saw the release between pure-sync samples. The next packet 32 writes a zero SVelocitySync.
     bool pendingZeroVelocity = false;
+    // Previous on-foot puresync position for fallback velocity estimation (reset per connection).
+    float lastPureX = 0.f;
+    float lastPureY = 0.f;
+    bool hasLastPure = false;
     void SendDriverKeySync(const WorldRPG::Game::LocalCarState& car, const PlayerWeaponSync::LocalWeapon& localWeapon) {
         // Desktop DoPulse: keysync is the else branch of the puresync send.
         if (pureSyncSentThisPulse) return;
@@ -343,6 +360,11 @@ struct NeonJoinClient::Impl {
         WorldRPG::Game::CopyBody(x, y, z, heading, vx, vy, vz, health);
         in.playerRotation = heading;                       // pPlayerModel->GetCurrentRotation()
         in.cameraRotation = car.camera;
+        WorldRPG::Script::VehicleOutboundSyncState vehState;
+        WorldRPG::Script::VehicleCopyOutboundSyncState(car.vehicleId, vehState);
+        in.turretX = vehState.turretH;
+        in.turretY = vehState.turretV;
+        in.hasHydraulics = vehState.hasHydraulics;
 
         BitStreamWriter w;
         w.Write(static_cast<uint8_t>(31));  // PLAYER_KEYSYNC
@@ -512,13 +534,11 @@ struct NeonJoinClient::Impl {
             if (fixed < -8388608) fixed = -8388608;
             low(w, static_cast<uint32_t>(fixed) & 0xFFFFFFu, 24);
         };
-        static float lastX = 0, lastY = 0;
-        static bool hasLast = false;
-        const float moveX = hasLast ? x - lastX : 0.f;
-        const float moveY = hasLast ? y - lastY : 0.f;
-        hasLast = true;
-        lastX = x;
-        lastY = y;
+        const float moveX = hasLastPure ? x - lastPureX : 0.f;
+        const float moveY = hasLastPure ? y - lastPureY : 0.f;
+        hasLastPure = true;
+        lastPureX = x;
+        lastPureY = y;
         const float move = std::sqrt(moveX * moveX + moveY * moveY);
         float speed = std::sqrt(vx * vx + vy * vy);
         // A released pad must not be rebuilt from leftover CPhysical+0x68 or from the position step.
@@ -548,9 +568,14 @@ struct NeonJoinClient::Impl {
         // is a small stick), so the bit stays clear. It used to be set for any speed up to 0.16, which made desktop
         // observers play the walk cycle while the phone player ran (device 2026-11-14).
         uint32_t syncFlags = (moving || releaseVelocity) ? 0x0402u : 0x0002u;
+        const auto localPres = WorldRPG::PedQueries::ReadPresentation(ServerWorld::LocalPlayer());
+        if (localPres.inWater) syncFlags |= 0x0001u;
+        if (localPres.hasJetpack) syncFlags |= 0x0004u;
         if (foot.duck) syncFlags |= 0x0008u;
-        if (localWeapon.valid) syncFlags |= PlayerWeaponSync::kHasWeapon;
+        if (localPres.choking) syncFlags |= 0x0040u;
         if (localWeapon.aim.akimboUp) syncFlags |= 0x0080u;
+        if (localPres.onFire) syncFlags |= 0x0100u;
+        if (localWeapon.valid) syncFlags |= PlayerWeaponSync::kHasWeapon;
         if (localWeapon.reloading) syncFlags |= PlayerWeaponSync::kReloading;
         BitStreamWriter w;
         w.Write(static_cast<uint8_t>(32));          // PLAYER_PURESYNC
@@ -1346,6 +1371,8 @@ bool NeonJoinClient::Begin(RakNetWrapper& net, const std::string& nickname, cons
     pImpl_->lastSentLookLeft = pImpl_->lastSentLookRight = false;
     pImpl_->lastOnFootStickX = pImpl_->lastOnFootStickY = 0;
     pImpl_->pendingZeroVelocity = pImpl_->pureSyncSentThisPulse = false;
+    pImpl_->lastPureX = pImpl_->lastPureY = 0.f;
+    pImpl_->hasLastPure = false;
     pImpl_->lastSyncMs = pImpl_->lastKeyMs = 0;
     pImpl_->lastKeyHeading = 0.f;
     pImpl_->bulletOrder = 0;

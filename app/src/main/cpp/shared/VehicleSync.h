@@ -176,6 +176,11 @@ struct DriverPuresyncIn {
     PlayerWeaponSync::LocalWeapon weapon;
     bool lookLeft = false;       // aircraft only, used when flags.aircraft
     bool lookRight = false;
+    float turretX = 0.f;         // turret horizontal radians (SVehicleTurretSync)
+    float turretY = 0.f;         // turret vertical radians
+    uint16_t adjustable = 0;     // adjustable property (forklift, packer, hydra, etc.)
+    float doorRatio[4] = {0.f, 0.f, 0.f, 0.f}; // doors 2..5 (SDoorOpenRatioSync)
+    bool onFire = false;         // vehicle fire flag (CNetAPI.cpp:1826)
     bool hasDamage = false;      // one-shot damage block (desktop DamageSent)
     uint32_t damagerId = 0xFFFFFFFFu;
     uint8_t damageBodyPart = 3;  // ePedPieceTypes (torso..head)
@@ -196,6 +201,11 @@ struct DriverKeysyncIn {
     int32_t model = 0;           // GTA model id of the driven vehicle (400-611)
     float playerRotation = 0;    // ped heading, radians
     float cameraRotation = 0;    // camera heading, radians
+    float turretX = 0.f;         // turret horizontal radians (WriteSmallVehicleSpecific)
+    float turretY = 0.f;         // turret vertical radians
+    bool hasHydraulics = false;  // upgrade 1087 installed: writes RightStickX / RightStickY shorts
+    int16_t rightStickX = 0;
+    int16_t rightStickY = 0;
     bool lookLeft = false;       // planes and helicopters only
     bool lookRight = false;
 };

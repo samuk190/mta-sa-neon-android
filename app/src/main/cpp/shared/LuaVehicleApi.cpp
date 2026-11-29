@@ -3778,6 +3778,7 @@ void VehicleApplyEntityAdd(uint32_t id, const Entity::VehicleSpawn& spawn, bool 
 
 void VehicleApplyOccupiedSync(uint32_t id, const VehicleSync::OccupiedSync& sync) {
     if (!id) return;
+    const int model = ServerWorld::ModelOf(id);
     bool sirenChanged = false;
     {
         std::lock_guard<std::mutex> lock(g_vehicleFlagsLock);
@@ -3800,8 +3801,91 @@ void VehicleApplyOccupiedSync(uint32_t id, const VehicleSync::OccupiedSync& sync
                 f.doorRatio[i + 2] = std::max(0.f, std::min(1.f, sync.doorRatio[i]));
             }
         }
+        if (sync.syncDoors || sync.syncWheels || sync.syncPanels || sync.syncLights) {
+            PrepareDamage(f, model);
+            if (sync.syncDoors) {
+                for (int i = 0; i < 6; ++i) f.doors[i] = sync.doors[i];
+            }
+            if (sync.syncWheels) {
+                for (int i = 0; i < 4; ++i) f.wheels[i] = sync.wheels[i];
+            }
+            if (sync.syncPanels) {
+                for (int i = 0; i < 7; ++i) f.panels[i] = sync.panels[i];
+            }
+            if (sync.syncLights) {
+                for (int i = 0; i < 4; ++i) f.lights[i] = sync.lights[i];
+            }
+        }
     }
+    NoteElementOnFire(id, sync.onFire);
     if (sirenChanged) WorldNative::SetVehicleSirensOn(id, sync.flags.sirenOrAlarm);
+}
+
+void VehicleApplyUnoccupiedSync(uint32_t id, bool engineOn, bool derailed) {
+    if (!id) return;
+    bool engineChanged = false;
+    {
+        std::lock_guard<std::mutex> lock(g_vehicleFlagsLock);
+        VehicleFlags& f = g_vehicleFlags[id];
+        if (f.engine != engineOn) {
+            f.engine = engineOn;
+            engineChanged = true;
+        }
+        f.derailed = derailed;
+    }
+    if (engineChanged) WorldNative::SetVehicleEngineState(id, engineOn);
+}
+
+bool VehicleHasUpgrade(uint32_t id, uint16_t upgrade) {
+    if (!id || !upgrade) return false;
+    unsigned char slot = 0;
+    if (!SlotFromUpgrade(upgrade, slot) || slot >= 17) return false;
+    if (slot == 8) return ServerWorld::VehicleNitroUpgrade(id) == upgrade;
+    std::lock_guard<std::mutex> lock(g_vehicleFlagsLock);
+    const auto it = g_vehicleFlags.find(id);
+    return it != g_vehicleFlags.end() && it->second.upgrades[slot] == upgrade;
+}
+
+void VehicleRpcSetUpgrade(uint32_t id, uint16_t upgrade, bool add) {
+    if (!id || !upgrade) return;
+    unsigned char slot = 0;
+    if (!SlotFromUpgrade(upgrade, slot) || slot >= 17) return;
+    if (slot == 8) {
+        ServerWorld::SetVehicleNitroUpgrade(id, upgrade, add);
+    } else {
+        std::lock_guard<std::mutex> lock(g_vehicleFlagsLock);
+        auto& f = g_vehicleFlags[id];
+        if (add) {
+            f.upgrades[slot] = upgrade;
+        } else if (f.upgrades[slot] == upgrade) {
+            f.upgrades[slot] = 0;
+        }
+    }
+    WorldNative::SetVehicleUpgrade(id, upgrade, add);
+}
+
+void VehicleCopyOutboundSyncState(uint32_t id, VehicleOutboundSyncState& out) {
+    out = {};
+    if (!id) return;
+    {
+        std::lock_guard<std::mutex> lock(g_vehicleFlagsLock);
+        const auto it = g_vehicleFlags.find(id);
+        if (it != g_vehicleFlags.end()) {
+            const VehicleFlags& f = it->second;
+            out.sirensOn = f.sirensOn;
+            out.smokeTrail = f.smokeTrail;
+            out.landingGearDown = f.landingGearDown;
+            out.derailed = f.derailed;
+            out.hasHydraulics = f.upgrades[9] == 1087;
+            out.turretH = f.turretH;
+            out.turretV = f.turretV;
+            out.adjustable = f.adjustable;
+            for (int i = 0; i < 4; ++i) {
+                out.doorRatio[i] = std::max(0.f, std::min(1.f, f.doorRatio[i + 2]));
+            }
+        }
+    }
+    out.onFire = IsElementOnFireFlag(id);
 }
 
 }  // namespace WorldRPG::Script

@@ -317,6 +317,9 @@ bool HandleLightSync(const uint8_t* body, size_t length, size_t bits) {
         if (!ServerWorld::CanUpdateSync(playerId, syncContext)) continue;
 
         if (readHealth) {
+            ServerWorld::NotePlayerSeen(playerId);
+            ServerWorld::NoteElementHealth(playerId, health);
+            Script::NotePedArmor(playerId, armor);
             Game::RpcSetHealth(playerId, health);
             Game::LockPedHealth(playerId, health);
             Game::RpcSetArmor(playerId, armor);

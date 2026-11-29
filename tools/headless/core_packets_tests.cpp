@@ -14,6 +14,7 @@
 #include "net/NeonJoinProtocol.h"
 #include "net/raknet/RakNetWrapper.h"
 #include "shared/CorePackets.h"
+#include "shared/EngineRenderer.h"
 #include "shared/LuaApiExtra.h"
 #include "shared/LuaAudioApi.h"
 #include "shared/LuaBrowserApi.h"
@@ -28,6 +29,7 @@
 #include "shared/ResourceLoader.h"
 #include "shared/ServerRpc.h"
 #include "shared/ServerWorld.h"
+#include "shared/VehicleSync.h"
 #include "shared/entity/EntityAddTypes.h"
 #include "shared/entity/EntityVehicleModels.h"
 
@@ -1910,6 +1912,363 @@ void TestMultiplayerSyncParityFixes() {
     }
 }
 
+void TestRound2SyncAndExtendedRadarFixes() {
+    // 1. Synced player/ped health, armor & position visible to Lua (PLAYER_PURESYNC, PED_SYNC, LIGHTSYNC,
+    //    PLAYER_WASTED, PLAYER_SPAWN, LUA_ELEMENT_RPC SetElementHealth / SetPedArmor).
+    {
+        Fixture f;
+        const uint32_t localId = 2001u;
+        const uint32_t remoteId = 2002u;
+        const uint32_t pedId = 2010u;
+        ServerWorld::SetLocalPlayer(localId);
+        ServerWorld::NotePlayerSeen(remoteId);
+        {
+            Pkt ped(PktId::EntityAdd);
+            ped.Compressed(1, 4);
+            WriteEntityCommon(ped, pedId, Entity::kTypePed);
+            ped.Pos(0.f, 0.f, 5.f).Compressed(28, 2).Bits(32768, 16)
+                .U8(100).U8(0).Bit(false)
+                .Bit(false).Bit(true).Bit(false).Bit(false)
+                .Compressed(0, 1).U8(0).U8(0).U8(0xFF).U8(0).Bit(false);
+            Check(f.Send(ped), "ENTITY_ADD ped for sync vitals test");
+        }
+
+        // Set a client-side override first so we prove network sync replaces stale client health.
+        f.Lua("setElementHealth({id = 2002, element = true}, 12)");
+
+        // PLAYER_PURESYNC for remote player: health 67, armor 42.5 (raw 85).
+        {
+            Pkt p(PktId::PlayerPureSync);
+            p.Id(remoteId).U8(0).Compressed(33, 2);
+            p.U8(0).Bit(false).Bit(false).U8(0).U8(0);
+            p.Bits(0x0002u, 15);
+            p.Pos(11.f, 22.f, 33.f);
+            p.Bits(32768u, 16);
+            p.U8(67).U8(85).Bits(2048u, 12);
+            Check(f.Send(p), "PLAYER_PURESYNC remote vitals");
+        }
+        f.Lua("local p = {id = 2002, element = true}\n"
+              "assert(math.abs(getElementHealth(p) - 67) < 0.1, 'remote player health mismatch: ' .. tostring(getElementHealth(p)))\n"
+              "assert(math.abs(getPedArmor(p) - 42.5) < 0.1, 'remote player armor mismatch: ' .. tostring(getPedArmor(p)))\n"
+              "assert(math.abs(getPlayerArmor(p) - 42.5) < 0.1, 'remote getPlayerArmor mismatch')\n");
+
+        // PED_SYNC for server ped: position (120, -45, 14), health 54, armor 30.
+        {
+            Pkt p(PktId::PedSync);
+            p.Id(pedId).U8(0);
+            const uint8_t ucFlags = 0x01u | 0x08u | 0x10u; // pos + health + armor
+            p.U8(ucFlags).U8(0);
+            p.Pos(120.f, -45.f, 14.f).F32(54.f).F32(30.f);
+            Check(f.Send(p), "PED_SYNC pos/health/armor");
+        }
+        f.Lua("local ped = {id = 2010, element = true}\n"
+              "local px, py, pz = getElementPosition(ped)\n"
+              "assert(math.abs(px - 120) < 0.05 and math.abs(py + 45) < 0.05 and math.abs(pz - 14) < 0.05, 'ped sync pos mismatch')\n"
+              "assert(math.abs(getElementHealth(ped) - 54) < 0.1, 'ped sync health mismatch')\n"
+              "assert(math.abs(getPedArmor(ped) - 30) < 0.1, 'ped sync armor mismatch')\n");
+
+        // PLAYER_WASTED zeroes health & armor; PLAYER_SPAWN resets to 100 / 0.
+        {
+            Pkt w(PktId::PlayerWasted);
+            w.Id(remoteId).Id(localId).Bits(24, 6).Bits(0, 3).Bit(false).U8(1).Compressed(0, 4).Compressed(0, 4);
+            Check(f.Send(w), "PLAYER_WASTED zeroes vitals");
+        }
+        f.Lua("local p = {id = 2002, element = true}\n"
+              "assert(getElementHealth(p) == 0, 'wasted health not zero')\n"
+              "assert(getPedArmor(p) == 0, 'wasted armor not zero')\n");
+        {
+            Pkt sp(PktId::PlayerSpawn);
+            sp.Id(remoteId).U8(0).F32(5.f).F32(6.f).F32(7.f).F32(1.f).U16(29).U8(0).U16(0).Id(0).U8(2);
+            Check(f.Send(sp), "PLAYER_SPAWN restores vitals");
+        }
+        f.Lua("local p = {id = 2002, element = true}\n"
+              "assert(math.abs(getElementHealth(p) - 100) < 0.1, 'spawn health not 100')\n"
+              "assert(getPedArmor(p) == 0, 'spawn armor not 0')\n");
+
+        // LUA_ELEMENT_RPC SetElementHealth & SetPedArmor visible in Lua.
+        {
+            Pkt h(PktId::LuaElementRpc);
+            h.U8(MtaIds::Rpc::SetElementHealth).Id(pedId).F32(81.f).U8(0);
+            Check(f.Send(h), "LUA_ELEMENT_RPC SetElementHealth");
+            Pkt a(PktId::LuaElementRpc);
+            a.U8(MtaIds::Rpc::SetPedArmor).Id(pedId).U8(100).U8(0); // 100 / 1.25 = 80.0
+            Check(f.Send(a), "LUA_ELEMENT_RPC SetPedArmor");
+        }
+        f.Lua("local ped = {id = 2010, element = true}\n"
+              "assert(math.abs(getElementHealth(ped) - 81) < 0.1, 'RPC health mismatch')\n"
+              "assert(math.abs(getPedArmor(ped) - 80) < 0.1, 'RPC armor mismatch')\n");
+    }
+
+    // 2. Unoccupied vehicle sync + start sync + occupied parts damage & onFire.
+    {
+        Fixture f;
+        constexpr uint8_t kPktUnoccVehStartSync = 54;
+        constexpr uint8_t kPktUnoccVehSync = 56;
+        constexpr uint8_t kPktVehiclePureSync = 33;
+        const uint32_t localId = 2101u;
+        const uint32_t driverId = 2102u;
+        const uint32_t vehId = 5100u;
+        ServerWorld::SetLocalPlayer(localId);
+        ServerWorld::NotePlayerSeen(driverId);
+        ServerWorld::NoteVehicle(vehId, 537); // train model (also supports derailed)
+
+        // UNOCCUPIED_VEHICLE_STARTSYNC updates ServerWorld pose/health.
+        {
+            Pkt st(kPktUnoccVehStartSync);
+            st.Id(vehId)
+              .F32(10.f).F32(20.f).F32(30.f)
+              .F32(1.f).F32(2.f).F32(90.f)
+              .F32(0.f).F32(0.f).F32(0.f)
+              .F32(0.f).F32(0.f).F32(0.f)
+              .F32(720.f);
+            Check(f.Send(st), "UNOCCUPIED_VEHICLE_STARTSYNC");
+        }
+        f.Lua("local v = {id = 5100, element = true}\n"
+              "local x, y, z = getElementPosition(v)\n"
+              "assert(math.abs(x - 10) < 0.05 and math.abs(y - 20) < 0.05 and math.abs(z - 30) < 0.05, 'start sync pos')\n"
+              "assert(math.abs(getElementHealth(v) - 720) < 0.5, 'start sync health')\n");
+
+        // UNOCCUPIED_VEHICLE_SYNC updates pos, rot, health, engineOn, derailed.
+        {
+            VehicleSync::UnoccupiedUpdate u;
+            u.vehicleId = vehId;
+            u.timeContext = 0;
+            u.syncPosition = true;
+            u.position = {333.f, -444.f, 15.f};
+            u.syncRotation = true;
+            u.rotation = {0.f, 0.f, 180.f};
+            u.syncHealth = true;
+            u.health = 615.f;
+            u.engineOn = true;
+            u.derailed = true;
+            Net::BitStreamWriter w;
+            w.Write(kPktUnoccVehSync);
+            VehicleSync::WriteUnoccupiedEntry(w, u);
+            Check(f.handler.handlePacket(99, w.GetData(), w.GetByteLength(), w.GetBitLength()),
+                  "UNOCCUPIED_VEHICLE_SYNC");
+        }
+        f.Lua("local v = {id = 5100, element = true}\n"
+              "local x, y, z = getElementPosition(v)\n"
+              "assert(math.abs(x - 333) < 0.2 and math.abs(y + 444) < 0.2 and math.abs(z - 15) < 0.2, 'unocc pos')\n"
+              "assert(math.abs(getElementHealth(v) - 615) < 2.0, 'unocc health')\n"
+              "assert(getVehicleEngineState(v) == true, 'unocc engineOn')\n"
+              "assert(isTrainDerailed(v) == true, 'unocc derailed')\n");
+
+        // Occupied vehicle puresync: parts damage + onFire + driver vitals.
+        const uint32_t carId = 5101u;
+        ServerWorld::NoteVehicle(carId, 411);
+        RemoteVehicle::SetOccupant(driverId, carId, 0);
+        {
+            Pkt p(kPktVehiclePureSync);
+            p.Id(driverId).U8(0).Compressed(22, 2);
+            p.U8(0).Bit(false).Bit(false).U8(0).U8(0);
+            p.U32(411);
+            p.Pos(50.f, 60.f, 70.f).RotDeg(0.f, 0.f, 45.f);
+            p.Bit(false).Bit(false); // zero velocity & turn velocity
+            p.FloatBits(550.f, 12, 0.f, 2047.5f);
+            p.Bit(false); // no trailers
+            p.U8(88).U8(60); // driver health 88, armor 30
+            p.Bits(0x001u, 11); // landingGearDown
+            for (int d = 0; d < 4; ++d) p.Bit(false).Bit(false); // doors closed
+            // ReadPartsState: syncDoors=1, syncWheels=1, syncPanels=0, syncLights=1 (bits = 0x0B)
+            p.Bits(0x0Bu, 4);
+            // doors nonzero: [4, 2, 0, 0, 1, 3]
+            p.Bit(true).Bits(4, 3).Bits(2, 3).Bits(0, 3).Bits(0, 3).Bits(1, 3).Bits(3, 3);
+            // wheels nonzero: [1, 2, 0, 1]
+            p.Bit(true).Bits(1, 2).Bits(2, 2).Bits(0, 2).Bits(1, 2);
+            // lights nonzero: [1, 0, 1, 0]
+            p.Bit(true).Bits(1, 2).Bits(0, 2).Bits(1, 2).Bits(0, 2);
+            // onFire = true
+            p.Bit(true);
+            Check(f.Send(p), "PLAYER_VEHICLE_PURESYNC parts damage + onFire");
+        }
+        f.Lua("local c = {id = 5101, element = true}\n"
+              "local d = {id = 2102, element = true}\n"
+              "assert(getVehicleDoorState(c, 0) == 4 and getVehicleDoorState(c, 5) == 3, 'occ door damage')\n"
+              "local fl, rl, fr, rr = getVehicleWheelStates(c)\n"
+              "assert(fl == 1 and rl == 2 and fr == 0 and rr == 1, 'occ wheel damage')\n"
+              "assert(getVehicleLightState(c, 0) == 1 and getVehicleLightState(c, 2) == 1, 'occ light damage')\n"
+              "assert(isElementOnFire(c) == true, 'occ vehicle onFire')\n"
+              "assert(math.abs(getElementHealth(d) - 88) < 0.1, 'occ driver health')\n"
+              "assert(math.abs(getPedArmor(d) - 30) < 0.1, 'occ driver armor')\n");
+    }
+
+    // 3. KeySync vehicle branch (turret + hydraulics + choking/duck cleared) & outbound vehicle codec.
+    {
+        Fixture f;
+        constexpr uint8_t kPktKeySync = 31;
+        const uint32_t localId = 2201u;
+        const uint32_t driverId = 2202u;
+        const uint32_t tankId = 5200u;
+        ServerWorld::SetLocalPlayer(localId);
+        ServerWorld::NotePlayerSeen(driverId);
+        ServerWorld::NoteVehicle(tankId, 432); // Rhino (HasTurret == true)
+        RemoteVehicle::SetOccupant(driverId, tankId, 0);
+        // Install hydraulics (1087) via server RPC ADD_VEHICLE_UPGRADE so ReadKeysync exercises turret + hydraulics.
+        {
+            Pkt upg(PktId::LuaElementRpc);
+            upg.U8(MtaIds::Rpc::AddVehicleUpgrade).Id(tankId).U16(1087);
+            Check(f.Send(upg), "LUA_ELEMENT_RPC AddVehicleUpgrade hydraulics 1087");
+        }
+        Check(Script::VehicleHasUpgrade(tankId, 1087), "VehicleHasUpgrade detects hydraulics 1087");
+        f.Lua("assert(getVehicleUpgradeOnSlot({id = 5200, element = true}, 9) == 1087, 'hydraulics slot 9 mismatch')");
+
+        // Pre-set ducked & choking so we verify bSyncingVehicle clears them instead of applying bit 0/1.
+        PedQueries::Keys(driverId, true, true);
+        {
+            Pkt k(kPktKeySync);
+            k.Id(driverId).U8(0).Bit(false).Bit(false).U8(0).U8(0);
+            k.Bits(2048u, 12).Bits(2048u, 12);
+            // SKeysyncFlags = 0x0B (duck=1, choke=1, syncingVehicle=1): vehicle branch must ignore duck/choke!
+            k.Bits(0x0Bu, 4);
+            // SVehicleTurretSync: h = +0.5 rad, v = -0.25 rad
+            constexpr float kPi = 3.14159265f;
+            const uint16_t rawH = static_cast<uint16_t>(static_cast<int16_t>(std::lround(0.5f * (32767.f / kPi))));
+            const uint16_t rawV = static_cast<uint16_t>(static_cast<int16_t>(std::lround(-0.25f * (32767.f / kPi))));
+            k.U16(rawH).U16(rawV);
+            // Hydraulics right-stick shorts
+            k.U16(0x0010u).U16(0xFFF0u);
+            Check(f.Send(k), "PLAYER_KEYSYNC bSyncingVehicle turret + hydraulics");
+        }
+        f.Lua("local t = {id = 5200, element = true}\n"
+              "local th, tv = getVehicleTurretPosition(t)\n"
+              "assert(math.abs(th - 0.5) < 0.01 and math.abs(tv + 0.25) < 0.01, 'keysync turret mismatch')\n");
+        const auto pres = PedQueries::ReadPresentation(driverId);
+        Check(!pres.ducked && !pres.choking, "keysync vehicle branch clears ducked & choking");
+
+        // Verify outbound WriteDriverKeysync includes hydraulics 32-bit tail when hasHydraulics is true.
+        VehicleSync::DriverKeysyncIn kNoHyd;
+        kNoHyd.model = 432;
+        kNoHyd.turretX = 0.5f;
+        kNoHyd.turretY = -0.25f;
+        kNoHyd.hasHydraulics = false;
+        Net::BitStreamWriter wNoHyd, wHyd;
+        VehicleSync::WriteDriverKeysync(wNoHyd, kNoHyd);
+        VehicleSync::DriverKeysyncIn kHyd = kNoHyd;
+        kHyd.hasHydraulics = true;
+        kHyd.rightStickX = 64;
+        kHyd.rightStickY = -64;
+        VehicleSync::WriteDriverKeysync(wHyd, kHyd);
+        Check(wHyd.GetBitLength() == wNoHyd.GetBitLength() + 32,
+              "WriteDriverKeysync writes 32-bit hydraulics right-stick when hasHydraulics is true");
+
+        // Verify outbound WriteDriverPuresync writes non-zero doorRatio + onFire bit.
+        VehicleSync::DriverPuresyncIn dp;
+        dp.model = 411;
+        dp.seat = 0;
+        dp.doorRatio[0] = 0.5f;
+        dp.doorRatio[1] = 1.0f;
+        dp.onFire = true;
+        Net::BitStreamWriter wDp;
+        Check(VehicleSync::WriteDriverPuresync(wDp, dp), "WriteDriverPuresync succeeds with doorRatios & onFire");
+        // Last bit of WriteDriverPuresync must be onFire == 1.
+        const size_t totalBits = wDp.GetBitLength();
+        Net::BitStreamReader rDp(wDp.GetData(), wDp.GetByteLength(), totalBits);
+        while (rDp.GetRemainingBits() > 1) {
+            uint8_t skip = 0;
+            Check(rDp.ReadBits(&skip, 1), "skip WriteDriverPuresync bits");
+        }
+        uint8_t onFireBit = 0;
+        Check(rDp.ReadBits(&onFireBit, 1) && (onFireBit & 1u) == 1u,
+              "WriteDriverPuresync writes trailing onFire bit");
+    }
+
+    // 4. Extended Radar F11 dynamic square world bounds & custom tiles (EXTENDED_RADAR.md:90-99).
+    {
+        Fixture f;
+        Script::ResetRadarMapTiles();
+        const std::string baseSnap = ServerWorld::MapSnapshot(100.f, 200.f, 0.5f);
+        Check(baseSnap.find("W -3000.0 3000.0 -3000.0 3000.0\n") != std::string::npos,
+              "MapSnapshot emits default stock [-3000, 3000] bounds when no custom tiles are registered");
+        Check(baseSnap.find("\nT ") == std::string::npos,
+              "MapSnapshot emits no T lines when no custom tiles are registered");
+
+        // Build minimal valid RenderWare TXD and load via resource script.
+        Net::BitStreamWriter txdW;
+        const auto rwChunk = [&](uint32_t type, uint32_t size) {
+            txdW.Write(type);
+            txdW.Write(size);
+            txdW.Write(uint32_t{0x1803ffff});
+        };
+        rwChunk(0x16, 152);
+        rwChunk(1, 4);
+        txdW.Write(uint16_t{1});
+        txdW.Write(uint16_t{2});
+        rwChunk(0x15, 112);
+        rwChunk(1, 100);
+        uint8_t raster[100] = {};
+        raster[0] = 9;
+        raster[8] = 'a';
+        raster[76] = 'D'; raster[77] = 'X'; raster[78] = 'T'; raster[79] = '1';
+        raster[80] = 4; raster[82] = 4; raster[84] = 4; raster[85] = 1;
+        raster[86] = 4; raster[87] = 8; raster[88] = 8;
+        txdW.WriteBytes(raster, sizeof(raster));
+        rwChunk(3, 0);
+        // Serialize the raw TXD bytes as a decimal-escaped Lua string literal (works in both Lua 5.1 and 5.3).
+        std::string txdLuaLit = "\"";
+        const uint8_t* txdBytes = txdW.GetData();
+        for (size_t i = 0; i < txdW.GetByteLength(); ++i) {
+            char esc[8];
+            std::snprintf(esc, sizeof(esc), "\\%03u", static_cast<unsigned>(txdBytes[i]));
+            txdLuaLit += esc;
+        }
+        txdLuaLit += "\"";
+
+        auto feedResourceLua = [](uint16_t resId, const std::string& src) {
+            uLongf packedLen = compressBound(src.size());
+            std::vector<uint8_t> packed(packedLen);
+            compress2(packed.data(), &packedLen, reinterpret_cast<const Bytef*>(src.data()), src.size(),
+                      Z_DEFAULT_COMPRESSION);
+            packed.resize(packedLen);
+            const uint32_t orig = static_cast<uint32_t>(src.size());
+            std::vector<uint8_t> item = {static_cast<uint8_t>(orig >> 24), static_cast<uint8_t>(orig >> 16),
+                                         static_cast<uint8_t>(orig >> 8), static_cast<uint8_t>(orig)};
+            item.insert(item.end(), packed.begin(), packed.end());
+            std::vector<uint8_t> body = {static_cast<uint8_t>(resId & 0xFF), static_cast<uint8_t>(resId >> 8), 1, 0};
+            const uint32_t len = static_cast<uint32_t>(item.size());
+            for (int i = 0; i < 4; ++i) body.push_back(static_cast<uint8_t>((len >> (8 * i)) & 0xFF));
+            body.insert(body.end(), item.begin(), item.end());
+            Check(Script::ActiveVmFeedScripts(body.data(), body.size(), body.size() * 8), "feed ext_radar_test");
+            Script::ActiveVmPulseResources();
+        };
+
+        Net::ResourceStartInfo info;
+        info.name = "ext_radar_test";
+        info.resourceId = 78;
+        info.entityId = 0x6100;
+        info.dynamicEntityId = 0x6200;
+        info.noClientCacheScripts = 1;
+        info.startCounter = 1;
+        Script::ActiveVmOnResourceStart(info);
+        feedResourceLua(78,
+                        "local txd = engineLoadTXD(" + txdLuaLit + ")\n"
+                        "assert(txd, 'engineLoadTXD failed')\n"
+                        "assert(engineSetRadarMapTile(38, 20, txd) == true, 'engineSetRadarMapTile failed')\n"
+                        "setElementData(root, 'r2_radar_ok', true)\n");
+        f.Lua("assert(getElementData(root, 'r2_radar_ok') == true, 'ext_radar_test script did not run')\n");
+
+        const std::string extSnap = ServerWorld::MapSnapshot(9200.f, -200.f, 0.f);
+        Check(extSnap.find("T 38 20\n") != std::string::npos,
+              "MapSnapshot emits registered extended radar tile T 38 20");
+        float minX = 0.f, maxX = 0.f, minY = 0.f, maxY = 0.f;
+        std::vector<std::pair<int, int>> tiles;
+        Script::CopyRadarMapSnapshotInfo(minX, maxX, minY, maxY, tiles);
+        Check(Near(minX, -3000.f, 0.1f) && Near(maxX, 9500.f, 0.1f),
+              "Extended radar X bounds union stock [-3000,3000] and tile 38 [9000,9500]");
+        Check(Near(maxX - minX, maxY - minY, 0.1f),
+              "Extended radar bounds expand shorter Y axis to keep square world scale");
+        Check(tiles.size() == 1 && tiles[0].first == 38 && tiles[0].second == 20,
+              "CopyRadarMapSnapshotInfo returns exact registered tile coordinate");
+
+        // Stopping the resource resets its radar tiles and shrinks F11 bounds back to stock [-3000, 3000].
+        const uint8_t stopBody[2] = {78, 0};
+        Script::ActiveVmOnResourceStop(stopBody, sizeof(stopBody), sizeof(stopBody) * 8);
+        const std::string resetSnap = ServerWorld::MapSnapshot(0.f, 0.f, 0.f);
+        Check(resetSnap.find("W -3000.0 3000.0 -3000.0 3000.0\n") != std::string::npos,
+              "MapSnapshot shrinks back to [-3000, 3000] after tile reset");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1929,6 +2288,7 @@ int main() {
     TestAllRemainingParityClientEvents();
     TestPcCompatTextAndEncodingFixes();
     TestMultiplayerSyncParityFixes();
+    TestRound2SyncAndExtendedRadarFixes();
     std::printf("core_packets_tests: %u checks passed\n", checks);
     return 0;
 }

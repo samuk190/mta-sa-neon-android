@@ -293,10 +293,7 @@ bool HandleLuaElementRPC(const uint8_t* body, size_t length, size_t bits) {
             // CVehicleRPCs.cpp:255-270 sends the full upgrade id as uint16.
             uint16_t upgrade = 0;
             if (!reader.Read(upgrade)) return false;
-            if (WorldRPG::Entity::VehicleModels::IsNitroUpgrade(upgrade))
-                WorldRPG::ServerWorld::SetVehicleNitroUpgrade(id, upgrade, true);
-            else
-                logUnported("non-nitro vehicle upgrades are not applied");
+            WorldRPG::Script::VehicleRpcSetUpgrade(id, upgrade, true);
             return true;
         }
         case Rpc::AddAllVehicleUpgrades:
@@ -309,10 +306,7 @@ bool HandleLuaElementRPC(const uint8_t* body, size_t length, size_t bits) {
             uint8_t upgrade = 0;
             if (!reader.Read(upgrade)) return false;
             const auto modelId = static_cast<uint16_t>(1000 + upgrade);
-            if (WorldRPG::Entity::VehicleModels::IsNitroUpgrade(modelId))
-                WorldRPG::ServerWorld::SetVehicleNitroUpgrade(id, modelId, false);
-            else
-                logUnported("non-nitro vehicle upgrades are not applied");
+            WorldRPG::Script::VehicleRpcSetUpgrade(id, modelId, false);
             return true;
         }
         case Rpc::SetElementPosition: {
@@ -393,7 +387,13 @@ bool HandleLuaElementRPC(const uint8_t* body, size_t length, size_t bits) {
                         });
                     }
                 } else if (kind && std::strcmp(kind, "object") == 0) {
-                    const float loss = health < 1000.0f ? (1000.0f - health) : 0.0f;
+                    float prevHealth = 1000.0f;
+                    WorldRPG::ServerWorld::ActorSpawn prevElem;
+                    if (WorldRPG::ServerWorld::CopyVisual(id, prevElem) && prevElem.health >= 0.0f) {
+                        prevHealth = prevElem.health;
+                    }
+                    WorldRPG::ServerWorld::NoteElementHealth(id, health);
+                    const float loss = health < prevHealth ? (prevHealth - health) : 0.0f;
                     if (loss > 0.0f) {
                         WorldRPG::ServerRpc::Enqueue([id, loss] {
                             lua_State* L = WorldRPG::Script::ActiveVmState();
@@ -415,6 +415,7 @@ bool HandleLuaElementRPC(const uint8_t* body, size_t length, size_t bits) {
             WorldRPG::Game::CopyPedVitalsLock(id, healthLocked, lockedHealth, armorLocked, lockedArmor);
             // LockHealth stores the value; only SetHealth clears m_bDead (CClientPed.cpp:3655-3675,3745-3749).
             WorldRPG::PedQueries::Health(id, health, !healthLocked);
+            WorldRPG::ServerWorld::NoteElementHealth(id, health);
             WorldRPG::Game::RpcSetHealth(id, health);
             if (health < prevHealth) {
                 const float loss = prevHealth - health;
@@ -439,8 +440,10 @@ bool HandleLuaElementRPC(const uint8_t* body, size_t length, size_t bits) {
             // CPedRPCs::SetPedArmor (42-60): u8 armor (value / 1.25), u8 time context.
             uint8_t armor = 0, context = 0;
             if (!reader.Read(armor) || !reader.Read(context)) return false;
+            const float armorVal = static_cast<float>(armor) / 1.25f;
             WorldRPG::ServerWorld::SetSyncTimeContext(id, context);
-            WorldRPG::Game::RpcSetArmor(id, static_cast<float>(armor) / 1.25f);
+            WorldRPG::Script::NotePedArmor(id, armorVal);
+            WorldRPG::Game::RpcSetArmor(id, armorVal);
             return true;
         }
         case Rpc::SetPedRotation: {
@@ -715,6 +718,8 @@ bool HandleWasted(const uint8_t* body, size_t length, size_t bits, uint8_t packe
     }
     WorldRPG::PedQueries::Wasted(id);
     WorldRPG::ServerWorld::SetSyncTimeContext(id, context);
+    WorldRPG::ServerWorld::NoteElementHealth(id, 0.f);
+    WorldRPG::Script::NotePedArmor(id, 0.f);
     PKT_LOGI("Wasted: packet %u id=%u killer=%u weapon=%u part=%u stealth=%d anim=%u/%u", static_cast<unsigned>(packet), id,
              killer, static_cast<unsigned>(weapon & 0x3Fu), static_cast<unsigned>(part & 0x7u), stealth ? 1 : 0, group, anim);
     // onClientPlayerWasted / onClientPedWasted (CPacketHandler.cpp 1333-1357). Desktop fires it for the local player
@@ -852,6 +857,8 @@ bool HandlePlayerSpawn(const uint8_t* body, size_t length, size_t bits) {
     WorldRPG::ServerWorld::NoteElementPosition(playerId, x, y, z);
     WorldRPG::RemoteVehicle::ClearOccupant(playerId);
     WorldRPG::PedQueries::Ensure(playerId, true);
+    WorldRPG::ServerWorld::NoteElementHealth(playerId, 100.f);
+    WorldRPG::Script::NotePedArmor(playerId, 0.f);
     WorldRPG::PedQueries::Spawn(playerId);
     WorldRPG::Script::RpcSetPedJetpack(playerId, false);
     WorldRPG::Game::PedRpcOp clearWeapons;
@@ -1040,6 +1047,8 @@ bool HandlePlayerPureSync(const uint8_t* body, size_t length, size_t bits) {
         WorldRPG::ServerWorld::NotePlayerSeen(id);
         WorldRPG::ServerWorld::NotePlayerPing(id, latency);
         WorldRPG::ServerWorld::NoteElementPosition(id, x, y, z);
+        WorldRPG::ServerWorld::NoteElementHealth(id, health);
+        WorldRPG::Script::NotePedArmor(id, armor);
         WorldRPG::PedQueries::SyncFlags(id, inWater, onGround, hasJetPack, ducked, choking, onFire,
                                         hasContact ? contact : 0u);
         if (weapon.aim.full)
@@ -1202,6 +1211,9 @@ bool HandlePedSync(const uint8_t* body, size_t length, size_t bits) {
         // CPedSync applies each field independently. A presentation-only packet also
         // needs to reach the ped, and an explicit zero velocity means it stopped.
         if (!PedSyncState::IsHosted(id)) {
+            if (hasPosition) {
+                WorldRPG::ServerWorld::NoteElementPosition(id, x, y, z);
+            }
             if (ucFlags & 0x07) {
                 const float position[3] = {x, y, z};
                 const float velocity[3] = {vx, vy, vz};
@@ -1209,8 +1221,14 @@ bool HandlePedSync(const uint8_t* body, size_t length, size_t bits) {
                     (ucFlags & 0x02) ? &heading : nullptr, (ucFlags & 0x04) ? velocity : nullptr,
                     PedSyncState::SpatialSyncRateMs(id));
             }
-            if (ucFlags & 0x08) WorldRPG::Game::LockPedHealth(id, fHealth);
-            if (ucFlags & 0x10) WorldRPG::Game::LockPedArmor(id, fArmor);
+            if (ucFlags & 0x08) {
+                WorldRPG::ServerWorld::NoteElementHealth(id, fHealth);
+                WorldRPG::Game::LockPedHealth(id, fHealth);
+            }
+            if (ucFlags & 0x10) {
+                WorldRPG::Script::NotePedArmor(id, fArmor);
+                WorldRPG::Game::LockPedArmor(id, fArmor);
+            }
             if (flags2 & 0x01) WorldRPG::Game::SetPedCameraRotation(id, cameraRotation);
             if (hasLocomotion) WorldRPG::Game::SetPedNativeTaskLocomotion(id, nativeTaskLocomotion.data.uiMode);
             if (hasWeapon) WorldRPG::Game::SetPedNativeTaskWeapon(id, nativeTaskWeaponPresentation.data.ucWeaponType);
@@ -1277,14 +1295,40 @@ bool HandleKeySync(const uint8_t* body, size_t length, size_t bits) {
         if (weapon.aim.full)
             WorldRPG::PedQueries::Aim(id, weapon.aim.origin.x, weapon.aim.origin.y, weapon.aim.origin.z);
     }
-    WorldRPG::PedQueries::Keys(id, ducked, choking);
     uint32_t vehicleId = 0;
     uint8_t seat = 0;
     weapon.aim.inVehicle = WorldRPG::RemoteVehicle::FindOccupant(id, vehicleId, seat);
     weapon.aim.akimboUp = (flag & 4u) != 0;
     weapon.aim.yaw = heading;
-    WorldRPG::Game::NoteRemoteAim(id, heading, camera, sx, sy, buttons, ducked,
-                                  attack && (weapon.aim.inVehicle || !(flag & 0x08u)) ? &weapon : nullptr);
+    // Desktop CNetAPI::ReadKeysync (CNetAPI.cpp:683-719): when the player is in a vehicle and bSyncingVehicle (bit 3)
+    // is set, read ReadSmallVehicleSpecific (turret), hydraulics right-stick (upgrade 1087), and aircraft look bits,
+    // and clear choking instead of applying on-foot duck/choke flags.
+    const bool syncingVehicle = (flag & 0x08u) != 0;
+    if (weapon.aim.inVehicle && syncingVehicle) {
+        const uint32_t model = static_cast<uint32_t>(WorldRPG::ServerWorld::ModelOf(vehicleId));
+        if (WorldRPG::Entity::VehicleModels::HasTurret(model)) {
+            uint16_t rawH = 0, rawV = 0;
+            if (!reader.Read(rawH) || !reader.Read(rawV)) return false;
+            constexpr float kPi = 3.14159265f;
+            const float tx = static_cast<float>(static_cast<int16_t>(rawH)) / (32767.0f / kPi);
+            const float ty = static_cast<float>(static_cast<int16_t>(rawV)) / (32767.0f / kPi);
+            WorldRPG::Script::VehicleRpcSetTurretPosition(vehicleId, tx, ty);
+        }
+        if (WorldRPG::Script::VehicleHasUpgrade(vehicleId, 1087)) {
+            uint16_t rightStickX = 0, rightStickY = 0;
+            if (!reader.Read(rightStickX) || !reader.Read(rightStickY)) return false;
+        }
+        if (WorldRPG::Entity::VehicleModels::IsPlaneOrHeliModel(model)) {
+            bool lookLeft = false, lookRight = false;
+            if (!ReadFlag(reader, lookLeft) || !ReadFlag(reader, lookRight)) return false;
+        }
+        WorldRPG::PedQueries::Keys(id, false, false);
+    } else {
+        WorldRPG::PedQueries::Keys(id, ducked, choking);
+    }
+    WorldRPG::Game::NoteRemoteAim(id, heading, camera, sx, sy, buttons,
+                                  (weapon.aim.inVehicle && syncingVehicle) ? false : ducked,
+                                  attack && (weapon.aim.inVehicle || !syncingVehicle) ? &weapon : nullptr);
     WorldRPG::Game::SetPedCameraRotation(id, camera);
     return true;
 }
@@ -1391,6 +1435,9 @@ bool HandlePedStartSync(const uint8_t* body, size_t length, size_t bits) {
     }
 
     // SetPosition, SetCurrentRotation, SetMoveSpeed (CPedSync.cpp 251-253).
+    WorldRPG::ServerWorld::NoteElementPosition(id, x, y, z);
+    WorldRPG::ServerWorld::NoteElementHealth(id, fHealth);
+    WorldRPG::Script::NotePedArmor(id, fArmor);
     WorldRPG::Game::NoteRemotePed(id, x, y, z, fRotation, vx, vy, vz);
     WorldRPG::Game::RpcSetPosition(id, x, y, z);
     WorldRPG::Game::RpcSetRotation(id, fRotation);
@@ -1453,6 +1500,7 @@ bool HandleVehicleStartSync(const uint8_t* body, size_t length, size_t bits) {
     const float rot[3] = {rx, ry, rz};
     const float move[3] = {vx, vy, vz};
     const float turn[3] = {tx, ty, tz};
+    WorldRPG::ServerWorld::NoteVehiclePose(id, true, pos, true, rot, true, health);
     WorldRPG::Game::NoteVehicleStartSync(id, pos, rot, move, turn, health);
     WorldRPG::ServerWorld::SetActorHost(id, true);
     return true;
@@ -1738,6 +1786,9 @@ bool HandlePlayerVehiclePureSync(const uint8_t* body, size_t length, size_t bits
     const uint8_t buttons = (sync.keys.buttonCircle ? WorldRPG::PlayerWeaponSync::kFire : 0)
                           | (sync.keys.rightShoulder1 ? WorldRPG::PlayerWeaponSync::kAim : 0);
     if (playerId != WorldRPG::ServerWorld::LocalPlayer()) {
+        WorldRPG::ServerWorld::NotePlayerSeen(playerId);
+        WorldRPG::ServerWorld::NoteElementHealth(playerId, sync.playerHealth);
+        WorldRPG::Script::NotePedArmor(playerId, sync.playerArmor);
         WorldRPG::Game::NoteVehicleCombat(playerId, weapon, buttons, sync.flags.gangDriveby);
         WorldRPG::Game::SetPedVitals(playerId, sync.playerHealth, sync.playerArmor);
         WorldRPG::Game::LockPedHealth(playerId, sync.playerHealth);

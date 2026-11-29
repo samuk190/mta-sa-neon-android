@@ -209,6 +209,7 @@ uint16_t PlayerPing(uint32_t id);
 void SetSyncTimeContext(uint32_t id, uint8_t context);
 // Element record updates from RPCs, so the per-frame actor copy does not undo them.
 void NoteElementPosition(uint32_t id, float x, float y, float z);
+void NoteElementHealth(uint32_t id, float health);
 void NoteElementInterior(uint32_t id, uint8_t interior);
 void NoteElementModel(uint32_t id, int model);
 // Pickup visibility/model updates from PICKUP_HIDESHOW (52) and PICKUP_HIT_CONFIRM (53).

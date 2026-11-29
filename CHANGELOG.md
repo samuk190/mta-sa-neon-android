@@ -8,6 +8,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added / Fixed — Round 2 multiplayer sync parity & Extended Radar F11 bounds (2026-11-29)
+
+- **Synced health, armor & position visibility to client Lua (`CPedSync.cpp:251-261, 427-442`, `CNetAPI.cpp:898-908, 1460-1474, 2155-2175`, `CPacketHandler.cpp:1221-1255, 1330-1340`, `CElementRPCs.cpp:471-525`, `CPedRPCs.cpp:42-60`)** (`shared/ServerWorld.{h,cpp}`, `shared/LuaFieldApi.cpp`, `shared/LuaPedApi.cpp`, `shared/LuaApiExtra.h`, `shared/PacketHandler.cpp`, `shared/CorePackets.cpp`):
+  - Added `ServerWorld::NoteElementHealth` and thread-safe `Script::NotePedArmor`, wiring both across `HandlePlayerPureSync`, `HandlePlayerVehiclePureSync`, `HandlePedSync` (plus `ServerWorld::NoteElementPosition` on position updates), `HandlePedStartSync`, `HandleLightSync`, `HandleWasted` (zeros health/armor), `HandlePlayerSpawn` (resets 100/0), and `HandleLuaElementRPC` (`SetElementHealth` for peds/players/objects & `SetPedArmor`).
+  - Updated `l_getElementHealth` / `l_setElementHealth` so live server/sync health updates are never masked by an older client-side `setElementHealth` override.
+- **`CUnoccupiedVehicleSync::Packet_UnoccupiedVehicleSync` (`CUnoccupiedVehicleSync.cpp:178-208`) & `Packet_UnoccupiedVehicleStartSync` (`CUnoccupiedVehicleSync.cpp:104-158`)** (`gtasa/RemoteVehicle.cpp`, `shared/PacketHandler.cpp`, `shared/LuaVehicleApi.cpp`):
+  - Propagated `ServerWorld::NoteVehiclePose` in both `RemoteVehicle::ApplyUnoccupied` and `HandleVehicleStartSync` and added `Script::VehicleApplyUnoccupiedSync` (`engineOn` + `WorldNative::SetVehicleEngineState`, `derailed`) so Lua queries match live unoccupied sync state.
+- **`CNetAPI::ReadVehiclePuresync` vehicle parts damage & fire (`CNetAPI.cpp:1600-1605`)** (`shared/LuaVehicleApi.cpp`, `shared/LuaElementTree.cpp`):
+  - Applied already-decoded `doors`/`wheels`/`panels`/`lights` damage groups and `onFire` in `VehicleApplyOccupiedSync`, and made `g_entityOnFire` mutex-protected (`Script::NoteElementOnFire` / `IsElementOnFireFlag`).
+- **`CNetAPI::ReadKeysync` vehicle branch (`CNetAPI.cpp:683-719, 1936-1950`) & `CVehicleRPCs::AddVehicleUpgrade` / `RemoveVehicleUpgrade` (`CVehicleRPCs.cpp:255-303`)** (`shared/PacketHandler.cpp`, `shared/LuaVehicleApi.cpp`, `shared/LuaApiExtra.h`):
+  - Implemented the `bSyncingVehicle` tail in `HandleKeySync`: reads `SVehicleTurretSync` (`HasTurret` -> `VehicleRpcSetTurretPosition`), hydraulics right-stick shorts when vehicle has upgrade `1087` (`VehicleHasUpgrade`), and aircraft look bits, and clears choking/duck instead of applying on-foot flags.
+  - Added `Script::VehicleRpcSetUpgrade` and wired `Rpc::AddVehicleUpgrade` / `Rpc::RemoveVehicleUpgrade` to track all valid vehicle upgrade slots (including hydraulics `1087` on slot 9) so key-sync bit layout stays synchronized when upgrades are added/removed via RPC.
+- **Outbound `CNetAPI::WritePlayerPuresync`, `WriteVehiclePuresync`, & `WriteKeysync` (`CNetAPI.cpp:729-828, 1158-1176, 1805-1826`)** (`net/NeonJoinProtocol.cpp`, `shared/VehicleSync.{h,cpp}`, `shared/LuaVehicleApi.cpp`):
+  - Replaced function-local static `lastX`/`lastY`/`hasLast` in `SendPureSync` with session-reset `Impl` members (`lastPureX`, `lastPureY`, `hasLastPure`) and populated real local `inWater`, `hasJetPack`, `choking`, and `onFire` bits in `SPlayerPuresyncFlags`.
+  - Populated outbound `WriteDriverPuresync` flags (`sirenOrAlarm`, `smokeTrail`, `landingGearDown`, `derailed`), turret angles (`SVehicleTurretSync`), `adjustable`, door open ratios (`SDoorOpenRatioSync`), and `onFire`, plus `WriteDriverKeysync` turret angles and upgrade-1087 hydraulics right-stick shorts via `Script::VehicleCopyOutboundSyncState`.
+- **Extended Radar F11 dynamic square world bounds & custom tiles (`EXTENDED_RADAR.md:90-99`)** (`shared/EngineRenderer.{h,cpp}`, `shared/ServerWorld.cpp`, `game/PlayerMapView.java`):
+  - Added `Script::CopyRadarMapSnapshotInfo` computing the square union of stock San Andreas `[-3000, 3000]` and registered extended tiles (`0..39`), emitted `W <minX> <maxX> <minY> <maxY>` and `T <col> <row>` lines in `ServerWorld::MapSnapshot`, and updated `PlayerMapView` to keep stock `map_1024.png` pinned strictly to `[-3000, 3000]` while rendering registered custom-tile cells and scaling pan/zoom cleanly across the active square bounds.
+
 ### Added / Fixed — Multiplayer sync parity against desktop `mta_neon_source` & F11 `PlayerMapView` polish (2026-11-29)
 
 - **`CPacketHandler::Packet_PlayerSpawn` (`CPacketHandler.cpp:1196-1275`)** (`shared/PacketHandler.cpp`):
