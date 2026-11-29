@@ -1,6 +1,7 @@
 #include "RemoteVehicle.h"
 
 #include "GameEngine.h"
+#include "../shared/LuaApiExtra.h"
 #include "../shared/ServerWorld.h"
 
 #include <cstring>
@@ -10,8 +11,6 @@
 namespace WorldRPG::RemoteVehicle {
 namespace {
 
-constexpr float kPi = 3.14159265f;
-
 struct Occupant {
     uint32_t vehicleId = 0xFFFFFFFFu;
     uint8_t seat = 0;
@@ -19,8 +18,6 @@ struct Occupant {
 
 std::mutex g_mutex;
 std::unordered_map<uint32_t, Occupant> g_occupants;
-
-float RadiansFromDegrees(float degrees) { return degrees * kPi / 180.f; }
 
 } // namespace
 
@@ -97,26 +94,55 @@ void ApplyUnoccupied(const VehicleSync::UnoccupiedUpdate& update) {
 }
 
 void ApplyOccupied(uint32_t playerId, uint32_t vehicleId, uint8_t seat, const VehicleSync::OccupiedSync& s) {
+    if (playerId != 0 && playerId != 0xFFFFFFFFu && playerId != ServerWorld::LocalPlayer()) {
+        ServerWorld::NotePlayerPing(playerId, s.latency);
+    }
     if (vehicleId == 0 || vehicleId == 0xFFFFFFFFu) {
         DIAG("PLAYER_VEHICLE_PURESYNC player=%u invalid vehicle", playerId);
         return;
     }
     if (seat != 0 || !s.hasDriverBlock) {
+        float vx = 0.f, vy = 0.f, vz = 0.f;
+        if (ServerWorld::ElementPose(vehicleId, vx, vy, vz)) {
+            ServerWorld::NoteElementPosition(playerId, vx, vy, vz);
+        }
         DIAG("PLAYER_VEHICLE_PURESYNC player=%u veh=%u seat=%u hp=%.1f (passenger, no pose)", playerId, vehicleId,
              static_cast<unsigned>(seat), s.playerHealth);
         return;
     }
-    if (WorldRPG::ServerWorld::ActorHosted(vehicleId)) return;
+    // Desktop CNetAPI::ReadVehiclePuresync (CNetAPI.cpp:1306-1580) applies remote driver updates
+    // whenever another player is the driver; only skip if the local player is the driver.
+    if (playerId == ServerWorld::LocalPlayer()) return;
 
-    if (s.trainBlock && !s.flags.derailed) {
+    const bool applyPose = !(s.trainBlock && !s.flags.derailed);
+    const float pos[3] = {s.position.x, s.position.y, s.position.z};
+    const float rot[3] = {s.rotation.x, s.rotation.y, s.rotation.z};
+    if (applyPose) {
+        ServerWorld::NoteElementPosition(playerId, pos[0], pos[1], pos[2]);
+    }
+    ServerWorld::NoteVehiclePose(vehicleId, applyPose, pos, applyPose, rot, true, s.vehicleHealth);
+    Script::VehicleApplyOccupiedSync(vehicleId, s);
+
+    if (!applyPose) {
         DIAG("PLAYER_VEHICLE_PURESYNC veh=%u train on track, pose not applied", vehicleId);
     } else {
-        WorldRPG::Game::NoteRemoteVehicle(vehicleId, s.remoteModel, s.position.x, s.position.y, s.position.z,
-                                          RadiansFromDegrees(s.rotation.z));
+        WorldRPG::Game::NoteRemoteVehicleSync(vehicleId, s.remoteModel, s.position, s.rotation, s.velocity,
+                                              s.turnVelocity, s.vehicleHealth, true);
     }
 
-    DIAG("occupied veh id=%u by player=%u pos=%.1f %.1f %.1f rotZ=%.1f model=%d trailers=%u", vehicleId, playerId, s.position.x,
-         s.position.y, s.position.z, s.rotation.z, s.remoteModel, static_cast<unsigned>(s.trailers.size()));
+    // Desktop CNetAPI::ReadVehiclePuresync (CNetAPI.cpp:1515-1545): towed trailer chain poses.
+    for (const auto& trailer : s.trailers) {
+        if (trailer.id == 0 || trailer.id == 0xFFFFFFFFu) continue;
+        const float tPos[3] = {trailer.position.x, trailer.position.y, trailer.position.z};
+        const float tRot[3] = {trailer.rotation.x, trailer.rotation.y, trailer.rotation.z};
+        ServerWorld::NoteVehiclePose(trailer.id, true, tPos, true, tRot, false, 0.f);
+        WorldRPG::Game::NoteRemoteVehicleSync(trailer.id, 0, trailer.position, trailer.rotation, s.velocity,
+                                              s.turnVelocity, 0.f, false);
+    }
+
+    DIAG("occupied veh id=%u by player=%u pos=%.1f %.1f %.1f rot=%.1f,%.1f,%.1f hp=%.1f model=%d trailers=%u",
+         vehicleId, playerId, s.position.x, s.position.y, s.position.z, s.rotation.x, s.rotation.y, s.rotation.z,
+         s.vehicleHealth, s.remoteModel, static_cast<unsigned>(s.trailers.size()));
 }
 
 } // namespace WorldRPG::RemoteVehicle

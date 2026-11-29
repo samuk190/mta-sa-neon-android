@@ -476,6 +476,15 @@ struct CarInterpolation {
     VehicleSync::Vec3 error{};
     int64_t startMs = 0;
     float lastAlpha = 0.f;
+    float intervalMs = 400.f;
+};
+struct OccupiedCarUpdate {
+    VehicleSync::Vec3 position{};
+    VehicleSync::Vec3 rotation{};
+    VehicleSync::Vec3 velocity{};
+    VehicleSync::Vec3 turnVelocity{};
+    float health = 1000.f;
+    bool hasHealth = false;
 };
 struct RemoteCar {
     uint64_t spatialGeneration = 0;
@@ -495,7 +504,9 @@ struct RemoteCar {
     // and from VEHICLE_STARTSYNC (everything). Guarded by g_remoteMutex.
     CarSeed seed;
     std::optional<VehicleSync::UnoccupiedUpdate> observedVehicle;
+    std::optional<OccupiedCarUpdate> occupiedVehicle;
     bool useUnoccupiedSync = false; // guarded by g_remoteMutex
+    bool useOccupiedSync = false;   // guarded by g_remoteMutex
     // Only the game thread reads or writes the active interpolation.
     CarInterpolation unoccupiedPosition;
     CarInterpolation unoccupiedRotation;
@@ -2123,10 +2134,13 @@ static void ApplyCarSeed(uint32_t vehicleId, void* body, bool localVehicle) {
 
 // CClientVehicle.cpp:3925-4157. At iUnoccupiedVehicle=400, the full
 // error is applied over 400 ms, on top of the body's native movement.
+// Occupied vehicles use TICK_RATE (100 ms) from CNetAPI::ReadVehiclePuresync.
 constexpr float kUnoccupiedVehicleInterval = 400.f;
+constexpr float kOccupiedVehicleInterval = 100.f;
 
 static float NextCarCompensation(CarInterpolation& state, int64_t now, float maxAlpha) {
-    const float alpha = std::clamp((now - state.startMs) / kUnoccupiedVehicleInterval, 0.f, maxAlpha);
+    const float interval = state.intervalMs > 0.f ? state.intervalMs : kUnoccupiedVehicleInterval;
+    const float alpha = std::clamp((now - state.startMs) / interval, 0.f, maxAlpha);
     const float step = alpha - state.lastAlpha;
     state.lastAlpha = alpha;
     if (alpha == maxAlpha) state.startMs = 0;
@@ -2186,12 +2200,12 @@ static void ApplyUnoccupiedVehicleSync(uint32_t id, int model, RemoteCar& car, v
     if (update) {
         const auto& u = *update;
         if (u.syncPosition) {
-            car.unoccupiedPosition = {u.position, {u.position.x - pose.x, u.position.y - pose.y, u.position.z - pose.z}, now};
+            car.unoccupiedPosition = {u.position, {u.position.x - pose.x, u.position.y - pose.y, u.position.z - pose.z}, now, 0.f, kUnoccupiedVehicleInterval};
         }
         if (u.syncRotation) {
             car.unoccupiedRotation = {u.rotation, {
                 std::remainder(u.rotation.x - pose.rotX, 360.f), std::remainder(u.rotation.y - pose.rotY, 360.f),
-                std::remainder(u.rotation.z - pose.rotZ, 360.f)}, now};
+                std::remainder(u.rotation.z - pose.rotZ, 360.f)}, now, 0.f, kUnoccupiedVehicleInterval};
         }
         if (u.syncVelocity) {
             const float velocity[] = {u.velocity.x, u.velocity.y, u.velocity.z};
@@ -2211,6 +2225,46 @@ static void ApplyUnoccupiedVehicleSync(uint32_t id, int model, RemoteCar& car, v
                 ENGINE_LOGI("DIAG CClientVehicle::SetDerailed: train engine hook is unavailable");
             }
         }
+    }
+    std::lock_guard lock(g_remoteMutex);
+    car.shownX = pose.x;
+    car.shownY = pose.y;
+    car.shownZ = pose.z;
+    car.shownH = pose.rotZ * (3.14159265f / 180.f);
+}
+
+// CNetAPI::ReadVehiclePuresync (CNetAPI.cpp:1395-1450) + CClientVehicle::SetTargetPosition/Rotation:
+// full 3D rotation, health, velocity, turn speed and TICK_RATE target interpolation for driven remote cars.
+static void ApplyOccupiedVehicleSync(RemoteCar& car, void* body) {
+    auto* raw = static_cast<unsigned char*>(body);
+    const auto now = GameNowMs();
+    HostedCar pose;
+    if (!SampleHostedCar(body, pose)) return;
+    std::optional<OccupiedCarUpdate> update;
+    {
+        std::lock_guard lock(g_remoteMutex);
+        update = std::exchange(car.occupiedVehicle, std::nullopt);
+    }
+    ApplyCarObserverTargets(car, body, pose, now);
+    if (update) {
+        const auto& u = *update;
+        car.unoccupiedPosition = {
+            u.position,
+            {u.position.x - pose.x, u.position.y - pose.y, u.position.z - pose.z},
+            now, 0.f, kOccupiedVehicleInterval
+        };
+        car.unoccupiedRotation = {
+            u.rotation,
+            {std::remainder(u.rotation.x - pose.rotX, 360.f),
+             std::remainder(u.rotation.y - pose.rotY, 360.f),
+             std::remainder(u.rotation.z - pose.rotZ, 360.f)},
+            now, 0.f, kOccupiedVehicleInterval
+        };
+        const float velocity[] = {u.velocity.x, u.velocity.y, u.velocity.z};
+        std::memcpy(raw + 0x68, velocity, sizeof velocity);
+        const float turnSpeed[] = {u.turnVelocity.x, u.turnVelocity.y, u.turnVelocity.z};
+        std::memcpy(raw + 0x74, turnSpeed, sizeof turnSpeed);
+        if (u.hasHealth) WriteBodyHealth(body, u.health);
     }
     std::lock_guard lock(g_remoteMutex);
     car.shownX = pose.x;
@@ -4911,6 +4965,7 @@ static void ApplyRemotePeds() {
         float x, y, z, heading;
         bool hosted;
         bool useUnoccupiedSync;
+        bool useOccupiedSync;
     };
     std::vector<CarPose> cars;
     {
@@ -4919,7 +4974,7 @@ static void ApplyRemotePeds() {
         // Only the game thread erases vehicle records. References survive insertions and rehashes
         // by the packet thread, so use these pointers without looking up the map again unlocked.
         for (auto& [id, car] : g_remoteCars)
-            cars.push_back({id, &car, car.model, car.x, car.y, car.z, car.heading, car.hosted, car.useUnoccupiedSync});
+            cars.push_back({id, &car, car.model, car.x, car.y, car.z, car.heading, car.hosted, car.useUnoccupiedSync, car.useOccupiedSync});
     }
     // The car the local ped is in. Its body is moved by the local driver, not by server poses.
     void* localVehicle = api.findPlayerVehicle ? api.findPlayerVehicle(-1, false) : nullptr;
@@ -5006,6 +5061,8 @@ static void ApplyRemotePeds() {
                 if (sampled) record.heading = record.shownH = pose.rotZ * 3.14159265f / 180.f;
                 record.motionPending = false;
                 record.observedVehicle.reset();
+                record.occupiedVehicle.reset();
+                record.useOccupiedSync = false;
             }
             record.unoccupiedPosition = {};
             record.unoccupiedRotation = {};
@@ -5018,6 +5075,10 @@ static void ApplyRemotePeds() {
         }
         if (car.useUnoccupiedSync) {
             ApplyUnoccupiedVehicleSync(id, car.model, record, body);
+            continue;
+        }
+        if (car.useOccupiedSync) {
+            ApplyOccupiedVehicleSync(record, body);
             continue;
         }
         record.unoccupiedPosition = {};
@@ -7228,13 +7289,33 @@ void NoteRemoteVehicle(uint32_t id, int model, float x, float y, float z, float 
     car.heading = heading;
     car.dirty = true;
     car.useUnoccupiedSync = false;
+    car.useOccupiedSync = false;
     car.observedVehicle.reset();
+    car.occupiedVehicle.reset();
+}
+void NoteRemoteVehicleSync(uint32_t id, int model, const VehicleSync::Vec3& pos, const VehicleSync::Vec3& rotDeg,
+                           const VehicleSync::Vec3& move, const VehicleSync::Vec3& turn, float health, bool hasHealth) {
+    if (id == 0 || id == 0xFFFFFFFFu || !PlausiblePosition(pos.x, pos.y, pos.z)) return;
+    std::lock_guard<std::mutex> lock(g_remoteMutex);
+    auto& car = g_remoteCars[id];
+    if (model >= 400) car.model = model;
+    car.x = pos.x;
+    car.y = pos.y;
+    car.z = pos.z;
+    car.heading = rotDeg.z * (3.14159265f / 180.f);
+    car.dirty = true;
+    car.useUnoccupiedSync = false;
+    car.observedVehicle.reset();
+    car.useOccupiedSync = true;
+    car.occupiedVehicle = OccupiedCarUpdate{pos, rotDeg, move, turn, health, hasHealth};
 }
 void NoteUnoccupiedVehicleSync(const VehicleSync::UnoccupiedUpdate& u) {
     std::lock_guard lock(g_remoteMutex);
     auto& car = g_remoteCars[u.vehicleId];
     if (car.hosted) return;
     car.useUnoccupiedSync = true;
+    car.useOccupiedSync = false;
+    car.occupiedVehicle.reset();
     if (!car.observedVehicle || car.observedVehicle->timeContext != u.timeContext)
         car.observedVehicle.emplace();
     auto& pending = *car.observedVehicle;

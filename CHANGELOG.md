@@ -8,6 +8,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added / Fixed — Multiplayer sync parity against desktop `mta_neon_source` & F11 `PlayerMapView` polish (2026-11-29)
+
+- **`CPacketHandler::Packet_PlayerSpawn` (`CPacketHandler.cpp:1196-1275`)** (`shared/PacketHandler.cpp`):
+  - Now stores `skin` for the local player as well as remote players, updates player team membership via `ServerWorld::NotePlayerTeam`, updates element position, clears stale jetpack state (`RpcSetPedJetpack(..., false)`), and applies spawn `rotation` on the local player via `Game::RpcSetRotation`.
+- **`CNetAPI::ReadPlayerPuresync` (`CNetAPI.cpp:830-1021`, `SyncStructures.h:607-637`) & `CNetAPI::ReadPlayerLightsync` (`CNetAPI.cpp:2107-2246`)** (`shared/PacketHandler.cpp`, `shared/CorePackets.cpp`, `shared/PedQueries.{h,cpp}`, `shared/ServerWorld.{h,cpp}`, `shared/LuaPedApi.cpp`):
+  - Added contact-relative position resolution (`bHasContact`: adds contact element origin to wire position and records contact element for `getPedContactElement`).
+  - Stored remote player ping (`usLatency`) across `PLAYER_PURESYNC`, `PLAYER_VEHICLE_PURESYNC`, and `LIGHTSYNC`, wiring `getPlayerPing` for remote players.
+  - Decoded and propagated `SPlayerPuresyncFlags` (`inWater`, `onGround`, `hasJetPack`, `ducked`, `choking`, `onFire`), updating `PedQueries`, `Game::SetPedOnFire`/`SetPedInWater`, `ServerWorld::NoteElementPosition`, `doesPedHaveJetPack`/`isPedWearingJetpack`, and `isPedOnGround`.
+- **`CNetAPI::ReadVehiclePuresync` (`CNetAPI.cpp:1306-1580`, `CClientVehicle.cpp:3925-4157`)** (`gtasa/RemoteVehicle.cpp`, `gtasa/GameEngine.{h,cpp}`, `shared/LuaVehicleApi.cpp`, `shared/PacketHandler.cpp`):
+  - Replaced flat Z-only 0.35 lerp for driven remote vehicles with full 3D pitch/roll/yaw (`WriteBodyRotation`), live vehicle health (`WriteBodyHealth`), velocity/turn-velocity updates, and `TICK_RATE` (100 ms) target interpolation on the game thread (`ApplyOccupiedVehicleSync`).
+  - Propagated `ServerWorld::NoteVehiclePose`, driver/passenger `NoteElementPosition`, towed trailer poses, and occupied vehicle flags (`sirensOn` + `WorldNative::SetVehicleSirensOn`, `smokeTrail`, `landingGearDown`, `onGround`, `derailed`, turret, adjustable property, and door open ratios).
+  - Fixed stale `ActorHosted` guard in `RemoteVehicle::ApplyOccupied` so remote drivers are not ignored when `UNOCCUPIED_VEHICLE_STOPSYNC` arrives late (skips only when local player is the driver).
+- **`CPacketHandler::Packet_Vehicle_InOut` (`CPacketHandler.cpp:1804-2310`)** (`shared/PacketHandler.cpp`, `shared/LuaVMStub.{h,cpp}`):
+  - Implemented action 8 (`VEHICLE_NOTIFY_JACK_RETURN`: reads `PedInside` and `PedOutside`, unseats victim, seats jacker, clears local pending state, and fires enter/exit Lua events with the real `jacker` element).
+  - Wired action 7 (`VEHICLE_REQUEST_JACK_CONFIRMED`) remote start-enter/start-exit events, action 2 (`VEHICLE_NOTIFY_IN_ABORT_RETURN`) `SDoorOpenRatioSync` door ratio update, and action 9 (`VEHICLE_ATTEMPT_FAILED`, `reason == 5` `FAIL_DISTANCE`) vehicle position resync.
+- **`CPacketHandler::Packet_EntityAdd` case `VEHICLE` (`CPacketHandler.cpp:3428-3773`)** (`shared/entity/EntityAddTypes.h`, `shared/entity/EntityAddVehicle.cpp`, `shared/ServerWorld.cpp`, `shared/LuaVehicleApi.cpp`):
+  - Preserved all parsed vehicle spawn fields (`blowState`, `paintjob`, door/wheel/panel/light damage states, `variant`/`variant2`, turret, adjustable property, door open ratios, upgrades, license plate, `overrideLights`, 12 flags, headlight color, and custom sirens) into `VehicleSpawn` and hydrated `LuaVehicleApi` flags in `ServerWorld::OnEntityAdd`.
+- **F11 `PlayerMapView` mobile polish & compass fix** (`game/PlayerMapView.java`, `game/EngineHostActivity.java`):
+  - Fixed inverted player heading arrow rotation (`-Math.toDegrees(heading)` to match GTA CCW-from-North heading on Android Canvas).
+  - Replaced invisible 1px hairline arrow and raw-pixel dots with density-scaled (`dp`) outlined player chevron, outlined blip/marker dots, live coordinate badge, auto-center on open, cutout-safe `Center` touch button, and `onDetachedFromWindow` bitmap cleanup.
+
 ### Added / Fixed — 37 ped/vehicle/entity/camera/weapon/mission `libGTASA.so` 2.10 ARM64 native hooks, PC compat garbled-text fix & 9 real runtime bug fixes (2026-11-28, v1.0.0-alpha.8)
 
 - **PC Network Compatibility garbled-text fix** (`netemu/NetEmuSession.cpp`, `shared/PacketHandler.cpp`):

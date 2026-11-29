@@ -94,6 +94,8 @@ void FireDataChanges(const std::vector<ElementDataChange>& changes) {
 // Player nicks. PLAYER_LIST reads the nick and this keeps it. The local nick is
 // noted at join. Not part of Visual, so noting the local nick does not invent a pose.
 std::unordered_map<uint32_t, std::string> g_nicks;
+// Remote player ping (ms) from PLAYER_PURESYNC / VEHICLE_PURESYNC / LIGHTSYNC.
+std::unordered_map<uint32_t, uint16_t> g_playerPings;
 // Radar blip handles of a session that ended (ResetSession). CRadar is only touched on the game thread, so Tick
 // clears them. Guarded by g_lock.
 std::vector<int> g_staleBlips;
@@ -335,6 +337,7 @@ void ResetSession() {
         g_attachmentOrder.clear();
         g_data.clear();
         g_nicks.clear();
+        g_playerPings.clear();
         g_resourceRoot = 0;
         g_preferExtendedEntityHeader = false;
     }
@@ -1159,6 +1162,12 @@ void OnEntityAdd(const uint8_t* body, size_t length, size_t bits) {
     std::vector<ElementDataChange> dataChanges;  // SetCustomData in Packet_EntityAdd fires onClientElementDataChange
     struct Seat { uint32_t ped, vehicle; uint8_t index; };
     std::vector<Seat> seats;
+    struct VehicleHydrate {
+        uint32_t id = 0;
+        std::shared_ptr<const VehicleSpawn> spawn;
+        bool frozen = false;
+    };
+    std::vector<VehicleHydrate> vehicleHydrates;
     for (auto& [common, visual] : batch.entities) {
         if (common.id == 0 || common.id == 0xFFFFFFFFu) continue;
         for (auto& [key, value] : common.customData) dataChanges.push_back(ChangeData(common.id, key, &value));
@@ -1166,6 +1175,7 @@ void OnEntityAdd(const uint8_t* body, size_t length, size_t bits) {
         visual.syncTimeContext = common.syncTimeContext;
         visual.dimension = static_cast<uint16_t>(common.dimension);
         if (common.type != kTypePlayer) Remember(common.id, visual);
+        if (visual.vehicle) vehicleHydrates.push_back({common.id, visual.vehicle, visual.vehicleFrozen});
         if (visual.ped && visual.ped->vehicleId != 0xFFFFFFFFu)
             seats.push_back({common.id, visual.ped->vehicleId, visual.ped->seat});
         Attachment attachment;
@@ -1187,6 +1197,9 @@ void OnEntityAdd(const uint8_t* body, size_t length, size_t bits) {
         g_attachmentOrder.push_back(child);
     }
     lock.unlock();
+    for (const auto& v : vehicleHydrates) {
+        if (v.spawn) Script::VehicleApplyEntityAdd(v.id, *v.spawn, v.frozen);
+    }
     for (const auto& seat : seats) {
         RemoteVehicle::SetOccupant(seat.ped, seat.vehicle, seat.index);
         Game::NoteRemoteSeat(seat.ped, seat.vehicle, seat.index);
@@ -1223,6 +1236,7 @@ void OnEntityRemove(const uint8_t* body, size_t length, size_t bits) {
             PedQueries::Forget(id);
             g_data.erase(id);
             g_nicks.erase(id);
+            g_playerPings.erase(id);
             ForgetElementReferences(id);
         }
         // Deleting a CClientPed takes it out of CPedSync (CClientPed::~CClientPed, CClientPed.cpp 926). Without this a reused
@@ -1441,6 +1455,19 @@ void NotePlayerSeen(uint32_t id) {
     PedQueries::Ensure(id, true);
 }
 
+void NotePlayerPing(uint32_t id, uint16_t pingMs) {
+    if (id == 0 || id == 0xFFFFFFFFu) return;
+    std::lock_guard<std::mutex> lock(g_lock);
+    g_playerPings[id] = pingMs;
+}
+
+uint16_t PlayerPing(uint32_t id) {
+    if (id == 0 || id == 0xFFFFFFFFu) return 0;
+    std::lock_guard<std::mutex> lock(g_lock);
+    auto found = g_playerPings.find(id);
+    return found != g_playerPings.end() ? found->second : 0;
+}
+
 bool IsKnownPlayer(uint32_t id) {
     if (id == 0 || id == 0xFFFFFFFFu || id == g_local) return false;
     std::lock_guard<std::mutex> lock(g_lock);
@@ -1463,6 +1490,7 @@ void OnPlayerQuit(uint32_t id, const char* reason) {
         PedQueries::Forget(id);
         g_data.erase(id);
         g_nicks.erase(id);
+        g_playerPings.erase(id);
         ForgetElementReferences(id);
     }
     WorldRPG::Sync::PedSyncState::Forget(id);

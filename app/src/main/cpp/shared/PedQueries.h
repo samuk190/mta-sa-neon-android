@@ -44,10 +44,16 @@ void OnFire(uint32_t id, bool onFire);
 void InWater(uint32_t id, bool inWater);
 void Keys(uint32_t id, bool ducked, bool choking);
 void Aim(uint32_t id, float x, float y, float z);
-// Fire, water, duck, choke and aim origin. Empty when that ped has not reported them.
+// CNetAPI::ReadPlayerPuresync (CNetAPI.cpp:830-1021): synced SPlayerPuresyncFlags + contact element.
+void SyncFlags(uint32_t id, bool inWater, bool onGround, bool jetpack, bool ducked, bool choking, bool onFire,
+               uint32_t contactElement);
+// Fire, water, duck, choke, ground, jetpack, contact element and aim origin. Empty when not reported.
 // Kept off the weapon snapshot so a keysync cannot invent an inventory.
 struct Presentation {
     bool onFire = false, inWater = false, ducked = false, choking = false, aim = false;
+    bool onGround = true, hasOnGround = false;
+    bool jetpack = false, hasJetpack = false;
+    uint32_t contactElement = 0;
     float aimX = 0.f, aimY = 0.f, aimZ = 0.f;
 };
 Presentation ReadPresentation(uint32_t id);

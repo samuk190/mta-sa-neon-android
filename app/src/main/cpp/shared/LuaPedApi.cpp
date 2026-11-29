@@ -158,6 +158,8 @@ int JetPackQuery(lua_State* L, const char* name) {
         has = overrideHas;
     } else if (WorldNative::DoesPedHaveJetPack(id, has)) {
         // Live native CPedIntelligence::GetTaskJetPack read.
+    } else if (const auto pres = PedQueries::ReadPresentation(id); pres.hasJetpack) {
+        has = pres.jetpack;
     } else {
         Entity::PedSpawn spawn;
         has = ServerWorld::CopyPedSpawn(id, spawn) && spawn.hasJetpack;
@@ -237,7 +239,7 @@ int IsPedDucked(lua_State* L) {
     return 1;
 }
 
-// CLuaPedDefs.cpp:1286-1306. GetContactEntity is not stored, so a valid ped has no contact.
+// CLuaPedDefs.cpp:1286-1306 and CNetAPI::ReadPlayerPuresync (CNetAPI.cpp:866-885).
 int GetPedContactElement(lua_State* L) {
     uint32_t id = 0;
     if (!ReadPed(L, id)) {
@@ -245,8 +247,11 @@ int GetPedContactElement(lua_State* L) {
         lua_pushboolean(L, 0);
         return 1;
     }
-    static bool once = false;
-    DiagOnce(once, "DIAG getPedContactElement: CClientPed::GetContactEntity is not stored");
+    const uint32_t contact = PedQueries::ReadPresentation(id).contactElement;
+    if (contact != 0 && contact != 0xFFFFFFFFu && ServerWorld::ElementKindName(contact)[0] != '\0') {
+        PushElement(L, contact);
+        return 1;
+    }
     lua_pushboolean(L, 0);
     return 1;
 }
@@ -549,15 +554,16 @@ int GetPlayerNametagText(lua_State* L) {
 }
 
 // Desktop CLuaPlayerDefs::GetPlayerPing (CLuaPlayerDefs.cpp 452-473).
-// CClientPlayer::GetPing (CClientPlayer.h 48): the local player uses g_pNet->GetPing,
-// which is RakNetWrapper::GetPing. A remote player's m_uiPing starts at 0 and the
-// latency write in CNetAPI is not stored, so a remote player stays at 0.
+// CClientPlayer::GetPing (CClientPlayer.h 48): local player uses RakNetWrapper::GetPing;
+// remote players store usLatency from PLAYER_PURESYNC, VEHICLE_PURESYNC, and LIGHTSYNC.
 int GetPlayerPing(lua_State* L) {
     uint32_t id = 0;
     if (!IsPlayer(L, 1, id)) return Fail(L, "getPlayerPing", "expected a player");
     int ping = 0;
     if (id == ServerWorld::LocalPlayer()) {
         if (WorldRPG::Net::RakNetWrapper* net = WorldRPG::Net::RakNetWrapper::Live()) ping = net->GetPing();
+    } else {
+        ping = static_cast<int>(ServerWorld::PlayerPing(id));
     }
     lua_pushnumber(L, ping);
     return 1;
@@ -903,6 +909,13 @@ int IsPedOnGround(lua_State* L) {
     if (WorldNative::IsPedStanding(id, nativeStanding)) {
         lua_pushboolean(L, nativeStanding ? 1 : 0);
         return 1;
+    }
+    if (id != ServerWorld::LocalPlayer()) {
+        const auto pres = PedQueries::ReadPresentation(id);
+        if (pres.hasOnGround) {
+            lua_pushboolean(L, pres.onGround ? 1 : 0);
+            return 1;
+        }
     }
     float x = 0, y = 0, z = 0, heading = 0;
     const bool posed = id == ServerWorld::LocalPlayer() ? (Game::CopyPose(x, y, z, heading), true)

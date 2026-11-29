@@ -18,6 +18,7 @@
 #include "VoiceRuntime.h"
 #include "ServerWorld.h"
 #include "ServerRpc.h"
+#include "LuaApiExtra.h"
 #include "LuaFieldApi.h"
 #include "PedQueries.h"
 #include "PlayerWeaponSync.h"
@@ -831,8 +832,11 @@ bool HandlePlayerSpawn(const uint8_t* body, size_t length, size_t bits) {
     const bool haveDimension = haveSkin && reader.Read(spawnInterior) && reader.Read(spawnDimension);
     uint32_t team = 0;
     uint8_t spawnContext = 0;
-    if (haveDimension && reader.GetRemainingBits() > 7 &&
-        (!ReadElementId(reader, team) || !reader.Read(spawnContext))) return false;
+    bool haveTeam = false;
+    if (haveDimension && reader.GetRemainingBits() > 7) {
+        if (!ReadElementId(reader, team) || !reader.Read(spawnContext)) return false;
+        haveTeam = true;
+    }
     char line[96];
     std::snprintf(line, sizeof(line), "Spawn %.0f %.0f %.0f", x, y, z);
     PKT_LOGI("PlayerSpawn: id=%u %s", playerId, line);
@@ -841,23 +845,30 @@ bool HandlePlayerSpawn(const uint8_t* body, size_t length, size_t bits) {
     const uint32_t local = WorldRPG::ServerWorld::LocalPlayer();
     const bool mine = local == 0 || playerId == local;
     if (!local) WorldRPG::ServerWorld::SetLocalPlayer(playerId);
-    if (!mine) WorldRPG::ServerWorld::NotePlayerSkin(playerId, static_cast<int>(skin));
+    // CPacketHandler::Packet_PlayerSpawn (CPacketHandler.cpp:1221-1255): skin, team, jetpack clear, position, rotation.
+    if (haveSkin) WorldRPG::ServerWorld::NotePlayerSkin(playerId, static_cast<int>(skin));
+    if (haveTeam) WorldRPG::ServerWorld::NotePlayerTeam(playerId, team);
     WorldRPG::ServerWorld::SetSyncTimeContext(playerId, spawnContext);
+    WorldRPG::ServerWorld::NoteElementPosition(playerId, x, y, z);
     WorldRPG::RemoteVehicle::ClearOccupant(playerId);
     WorldRPG::PedQueries::Ensure(playerId, true);
     WorldRPG::PedQueries::Spawn(playerId);
+    WorldRPG::Script::RpcSetPedJetpack(playerId, false);
     WorldRPG::Game::PedRpcOp clearWeapons;
     clearWeapons.kind = WorldRPG::Game::PedRpcOp::Kind::TakeAllWeapons;
     clearWeapons.queryGeneration = WorldRPG::PedQueries::Generation(playerId);
     WorldRPG::Game::QueuePedRpc(playerId, clearWeapons);
+    float heading = rotation;
+    if (std::fabs(heading) > 6.5f) heading = heading * 3.14159265f / 180.f;
     if (mine) {
         WorldRPG::Net::ClearVehicleInOutPending();
         if (haveDimension) {
             WorldRPG::ServerWorld::SetLocalDimension(spawnDimension);
-            WorldRPG::ServerWorld::NoteElementInterior(playerId,spawnInterior);
+            WorldRPG::ServerWorld::NoteElementInterior(playerId, spawnInterior);
             WorldRPG::Game::RpcSetInterior(playerId, spawnInterior);
         }
         WorldRPG::Game::ApplyServerSpawn(x, y, z);
+        WorldRPG::Game::RpcSetRotation(playerId, heading);
         WorldRPG::JniBridge::PostGameLine(2, "100|");
         WorldRPG::JniBridge::PostGameLine(1, line);
         WorldRPG::Script::ActiveVmFirePlayerSpawn(playerId, team);  // CPacketHandler.cpp 1267-1273
@@ -865,11 +876,9 @@ bool HandlePlayerSpawn(const uint8_t* body, size_t length, size_t bits) {
     }
     if (haveDimension) {
         WorldRPG::ServerWorld::NoteElementDimension(playerId, spawnDimension);
-        WorldRPG::ServerWorld::NoteElementInterior(playerId,spawnInterior);
+        WorldRPG::ServerWorld::NoteElementInterior(playerId, spawnInterior);
     }
     WorldRPG::Game::NoteRemoteSpawn(playerId);
-    float heading = rotation;
-    if (std::fabs(heading) > 6.5f) heading = heading * 3.14159265f / 180.f;
     WorldRPG::Game::NoteRemotePed(playerId, x, y, z, heading);
     WorldRPG::Script::ActiveVmFirePlayerSpawn(playerId, team);  // CPacketHandler.cpp 1267-1273
     return true;
@@ -969,14 +978,31 @@ bool HandlePlayerPureSync(const uint8_t* body, size_t length, size_t bits) {
     if (!reader.Read(stickX) || !reader.Read(stickY)) return false;
     uint8_t flagBytes[2] = {};
     if (!reader.ReadBits(flagBytes, 15)) return false;
+    // SPlayerPuresyncFlags (SyncStructures.h:607-637):
+    const bool inWater = (flagBytes[0] & 0x01) != 0;
+    const bool onGround = (flagBytes[0] & 0x02) != 0;
+    const bool hasJetPack = (flagBytes[0] & 0x04) != 0;
+    const bool ducked = (flagBytes[0] & 0x08) != 0;
     const bool hasContact = (flagBytes[0] & 0x20) != 0;
+    const bool choking = (flagBytes[0] & 0x40) != 0;
+    const bool onFire = (flagBytes[1] & 0x01) != 0;
     const bool hasVelocity = (flagBytes[1] & 0x04) != 0;
+    uint32_t contact = 0;
     if (hasContact) {
-        uint32_t contact = 0;
         if (!ReadElementId(reader, contact)) return false;
     }
     float x = 0, y = 0, z = 0;
     if (!ReadFixed24(reader, x) || !ReadFixed24(reader, y) || !reader.Read(z)) return false;
+    // CNetAPI::ReadPlayerPuresync (CNetAPI.cpp:866-885): when bHasContact is set, the wire
+    // position is relative to the contact element's world origin.
+    if (hasContact && contact != 0 && contact != 0xFFFFFFFFu) {
+        float cx = 0.f, cy = 0.f, cz = 0.f;
+        if (WorldRPG::ServerWorld::ElementPose(contact, cx, cy, cz)) {
+            x += cx;
+            y += cy;
+            z += cz;
+        }
+    }
     float heading = 0;
     uint8_t raw[2] = {};
     if (!reader.ReadBits(raw, 16)) return false;
@@ -985,7 +1011,6 @@ bool HandlePlayerPureSync(const uint8_t* body, size_t length, size_t bits) {
     heading = -pi + (static_cast<float>(value) / 65535.f) * (2.f * pi);
     float vx = 0, vy = 0, vz = 0;
     if (hasVelocity && !ReadMtaVelocity(reader, vx, vy, vz)) return false;
-    (void)latency;
     // CNetAPI::ReadPlayerPuresync (CNetAPI.cpp 898-1004): health, armor, camera, then
     // SetMoveSpeed (already read), SetTargetPosition / SetTargetRotation, SetControllerState.
     // SPlayerHealthSync / SPlayerArmorSync are SFloatAsBitsSync<8> (SyncStructures.h 189-198).
@@ -1011,10 +1036,12 @@ bool HandlePlayerPureSync(const uint8_t* body, size_t length, size_t bits) {
     // SFullKeysyncSync stores the stick as short(char * 128/127) (SyncStructures.h 972-973).
     const int sx = static_cast<int>(static_cast<int8_t>(stickX)) * 128 / 127;
     const int sy = static_cast<int>(static_cast<int8_t>(stickY)) * 128 / 127;
-    // ReadPlayerPuresync clears ShockButtonL and ducks from the flag (CNetAPI.cpp 986-1004).
-    const bool ducked = (flagBytes[0] & 0x08) != 0;
     if (id != WorldRPG::ServerWorld::LocalPlayer()) {
         WorldRPG::ServerWorld::NotePlayerSeen(id);
+        WorldRPG::ServerWorld::NotePlayerPing(id, latency);
+        WorldRPG::ServerWorld::NoteElementPosition(id, x, y, z);
+        WorldRPG::PedQueries::SyncFlags(id, inWater, onGround, hasJetPack, ducked, choking, onFire,
+                                        hasContact ? contact : 0u);
         if (weapon.aim.full)
             WorldRPG::PedQueries::Aim(id, weapon.aim.origin.x, weapon.aim.origin.y, weapon.aim.origin.z);
         WorldRPG::Game::NoteRemotePlayerSync(id, x, y, z, heading, vx, vy, vz, hasVelocity,
@@ -1022,16 +1049,16 @@ bool HandlePlayerPureSync(const uint8_t* body, size_t length, size_t bits) {
         WorldRPG::Game::LockPedHealth(id, health);
         WorldRPG::Game::LockPedArmor(id, armor);
         WorldRPG::Game::SetPedCameraRotation(id, camera);
+        WorldRPG::Game::SetPedOnFire(id, onFire);
+        WorldRPG::Game::SetPedInWater(id, inWater);
     }
     static bool loggedGaps = false;
     if (!loggedGaps) {
         loggedGaps = true;
         PKT_LOGI("DIAG ReadPlayerPuresync (CNetAPI.cpp 830-1021): applied controller, SetMoveSpeed, "
-                 "health/armor at CPed +0x6AC/+0x6B4, target position and SetTargetRotation. "
-                 "Not run: SetLatency, SetHasJetPack, "
-                 "SetWearingGoggles, contact origin, SetChoking, SetOnFire, SetStealthAiming, "
-                 "RunClimbingTask, RunSwimTask. "
-                 "Duck is the flag PresentOnFoot passes to SetTaskDuckSecondary. "
+                 "health/armor at CPed +0x6AC/+0x6B4, ping, contact origin, flags (water/ground/jetpack/duck/choke/fire), "
+                 "target position and SetTargetRotation. "
+                 "Not run: SetWearingGoggles, SetStealthAiming, RunClimbingTask, RunSwimTask. "
                  "SetCameraRotation is stored; SwitchContext does not write TheCamera+0x154. "
                  "LockHealth is written each game tick from StreamedInPulse (CClientPed.cpp 4738-4748). "
                  "The dead-to-alive recreate in InternalSetHealth is logged, not run. "
@@ -1500,20 +1527,84 @@ bool HandleVehicleInOut(const uint8_t* body, size_t length, size_t bits) {
     }
     uint8_t door = 0;
     uint8_t reason = 0;
+    bool hasDoorRatio = false;
+    float doorRatio = 0.f;
+    uint32_t jackInside = 0xFFFFFFFFu;
+    uint32_t jackOutside = 0xFFFFFFFFu;
+    bool hasFailPos = false;
+    float failPos[3] = {};
     switch (action) {
         case 0:  // REQUEST_IN_CONFIRMED
-        case 2:  // NOTIFY_IN_ABORT_RETURN
         case 7:  // REQUEST_JACK_CONFIRMED
             if (!reader.ReadBits(&door, 3)) return false;
             break;
+        case 2: {  // NOTIFY_IN_ABORT_RETURN (CPacketHandler.cpp:1931-1938): door (3) + SDoorOpenRatioSync
+            if (!reader.ReadBits(&door, 3)) return false;
+            bool uncompressed = false;
+            if (reader.GetRemainingBits() >= 2 && ReadFlag(reader, uncompressed)) {
+                if (!uncompressed) {
+                    bool nonZero = false;
+                    if (ReadFlag(reader, nonZero)) {
+                        doorRatio = nonZero ? 1.f : 0.f;
+                        hasDoorRatio = true;
+                    }
+                } else {
+                    uint8_t raw[2] = {};
+                    if (reader.ReadBits(raw, 10)) {
+                        const unsigned v = raw[0] | ((raw[1] & 0x03u) << 8);
+                        doorRatio = static_cast<float>(v) / 1023.f;
+                        hasDoorRatio = true;
+                    }
+                }
+            }
+            break;
+        }
         case 3:  // REQUEST_OUT_CONFIRMED: the door is optional (CVehicleInOutPacket::Write writes it for doors < 4)
             if (!reader.ReadBits(&door, 2)) door = 0xFF;
             break;
-        case 9:  // ATTEMPT_FAILED
+        case 8:  // NOTIFY_JACK_RETURN (CPacketHandler.cpp:2162-2249): PedInside (17), PedOutside (17)
+            if (!ReadElementId(reader, jackInside) || !ReadElementId(reader, jackOutside)) return false;
+            break;
+        case 9:  // ATTEMPT_FAILED (CPacketHandler.cpp:2280-2291): reason (8), optional SPositionSync when reason == 5
             if (!reader.ReadBits(&reason, 8)) return false;
+            if (reason == 5 && reader.GetRemainingBits() >= 80 &&
+                ReadFixed24(reader, failPos[0]) && ReadFixed24(reader, failPos[1]) && reader.Read(failPos[2])) {
+                hasFailPos = true;
+            }
             break;
         default:
             break;
+    }
+    if (hasDoorRatio && door < 6) {
+        WorldRPG::Script::VehicleRpcSetDoorOpenRatio(vehicleId, door, doorRatio);
+    }
+    if (hasFailPos) {
+        WorldRPG::ServerWorld::NoteVehiclePose(vehicleId, true, failPos, false, nullptr, false, 0.f);
+        WorldRPG::Game::RpcSetVehiclePosition(vehicleId, failPos[0], failPos[1], failPos[2]);
+    }
+    // Action 8 (VEHICLE_NOTIFY_JACK_RETURN) involves two peds (PedInside & PedOutside), either of which may be local.
+    if (action == 8) {
+        const uint32_t local = WorldRPG::ServerWorld::LocalPlayer();
+        PKT_LOGI("VehInOut: notify_jack_return veh=%u seat=%u in=%u out=%u", vehicleId,
+                 static_cast<unsigned>(seat), jackInside, jackOutside);
+        if (local != 0 && (jackInside == local || jackOutside == local)) {
+            WorldRPG::Net::ClearVehicleInOutPending();
+        }
+        if (jackOutside != 0 && jackOutside != 0xFFFFFFFFu) {
+            WorldRPG::RemoteVehicle::ClearOccupant(jackOutside);
+            WorldRPG::Game::NoteRemoteUnseat(jackOutside);
+        }
+        if (jackInside != 0 && jackInside != 0xFFFFFFFFu) {
+            WorldRPG::RemoteVehicle::SetOccupant(jackInside, vehicleId, seat);
+            WorldRPG::Game::NoteRemoteSeat(jackInside, vehicleId, seat);
+        }
+        if (jackOutside != 0 && jackOutside != 0xFFFFFFFFu) {
+            WorldRPG::Script::ActiveVmFireVehicleSeat(false, jackOutside, vehicleId, seat, jackInside);
+        }
+        if (jackInside != 0 && jackInside != 0xFFFFFFFFu) {
+            WorldRPG::Script::ActiveVmFireVehicleSeat(true, jackInside, vehicleId, seat);
+        }
+        return true;
     }
     static const char* const kNames[] = {
         "request_in_confirmed", "notify_in_return", "notify_in_abort_return", "request_out_confirmed",
@@ -1525,10 +1616,19 @@ bool HandleVehicleInOut(const uint8_t* body, size_t length, size_t bits) {
         PKT_LOGI("VehInOut: %s ped=%u veh=%u seat=%u door=%u reason=%u", name, pedId, vehicleId,
                  static_cast<unsigned>(seat), static_cast<unsigned>(door), static_cast<unsigned>(reason));
         ApplyRemoteVehicleInOut(action, pedId, vehicleId, seat);
-        if (action == 0)
+        if (action == 0) {
             WorldRPG::Script::ActiveVmFireVehicleStartInOut(true, pedId, vehicleId, seat, door);
-        else if (action == 3)
+        } else if (action == 3) {
             WorldRPG::Script::ActiveVmFireVehicleStartInOut(false, pedId, vehicleId, seat, door);
+        } else if (action == 7) {
+            // CPacketHandler.cpp:2110-2158: fire start-enter for jacker and start-exit for seat occupant.
+            uint32_t jackedId = 0;
+            WorldRPG::Script::ActiveVmFireVehicleStartInOut(true, pedId, vehicleId, seat, door);
+            if (WorldRPG::RemoteVehicle::FindSeatOccupant(vehicleId, seat, jackedId) && jackedId != 0 &&
+                jackedId != pedId) {
+                WorldRPG::Script::ActiveVmFireVehicleStartInOut(false, jackedId, vehicleId, seat, door);
+            }
+        }
         if (action == 1 || action == 4 || action == 6)
             WorldRPG::Script::ActiveVmFireVehicleSeat(action == 1, pedId, vehicleId, seat);
         return true;
@@ -1642,15 +1742,17 @@ bool HandlePlayerVehiclePureSync(const uint8_t* body, size_t length, size_t bits
         WorldRPG::Game::SetPedVitals(playerId, sync.playerHealth, sync.playerArmor);
         WorldRPG::Game::LockPedHealth(playerId, sync.playerHealth);
         WorldRPG::Game::LockPedArmor(playerId, sync.playerArmor);
+        WorldRPG::PedQueries::InWater(playerId, sync.flags.inWater);
+        WorldRPG::Game::SetPedInWater(playerId, sync.flags.inWater);
         WorldRPG::Combat::RegisterVictimHealth(playerId, static_cast<uint8_t>(sync.playerHealth), WorldRPG::ServerWorld::LocalPlayer());
         if (weapon.aim.full)
             WorldRPG::PedQueries::Aim(playerId, weapon.aim.origin.x, weapon.aim.origin.y, weapon.aim.origin.z);
     }
     WorldRPG::RemoteVehicle::ApplyOccupied(playerId, vehicleId, seat, sync);
     // Driver move and turn speed: desktop CNetAPI::ReadVehiclePuresync sets them at CNetAPI.cpp 1420-1421 for the driver
-    // block. Hosted cars are skipped as in ApplyOccupied. Trains are also skipped here: the desktop sets speed for them
-    // too, but the phone has no train path yet (deviation).
-    if (seat == 0 && sync.hasDriverBlock && !sync.trainBlock && !WorldRPG::ServerWorld::ActorHosted(vehicleId)) {
+    // block. Trains are skipped here: the phone has no train track path yet (deviation).
+    if (seat == 0 && sync.hasDriverBlock && (!sync.trainBlock || sync.flags.derailed) &&
+        playerId != WorldRPG::ServerWorld::LocalPlayer()) {
         WorldRPG::Game::NoteRemoteVehicleMotion(vehicleId, sync.velocity.x, sync.velocity.y, sync.velocity.z,
                                                 sync.turnVelocity.x, sync.turnVelocity.y, sync.turnVelocity.z);
     }

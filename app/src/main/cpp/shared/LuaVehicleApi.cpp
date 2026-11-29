@@ -4,7 +4,9 @@
 #include "LuaVMStub.h"
 #include "ServerWorld.h"
 #include "VehicleColorPalette.h"
+#include "VehicleSync.h"
 #include "WorldNativeBridge.h"
+#include "entity/EntityAddTypes.h"
 #include "entity/EntityVehicleModels.h"
 #include "../gtasa/GameEngine.h"
 #include "../gtasa/RemoteVehicle.h"
@@ -3710,6 +3712,96 @@ void VehicleRpcSetNitroActivated(uint32_t id, bool activated) {
         lua_pushboolean(L, activated ? 1 : 0);
         ActiveVmFireElementEvent(L, "onClientVehicleNitroStateChange", id, 1);
     }
+}
+
+void VehicleApplyEntityAdd(uint32_t id, const Entity::VehicleSpawn& spawn, bool frozen) {
+    if (!id) return;
+    {
+        std::lock_guard<std::mutex> lock(g_vehicleFlagsLock);
+        VehicleFlags& f = g_vehicleFlags[id];
+        f.blown = (spawn.blowState != 0);
+        f.paintjob = spawn.paintjob;
+        f.damageReady = true;
+        for (int i = 0; i < 6; ++i) f.doors[i] = spawn.doors[i];
+        for (int i = 0; i < 4; ++i) f.wheels[i] = spawn.wheels[i];
+        for (int i = 0; i < 7; ++i) f.panels[i] = spawn.panels[i];
+        for (int i = 0; i < 4; ++i) f.lights[i] = spawn.lights[i];
+        f.variant = spawn.variant;
+        f.variant2 = spawn.variant2;
+        if (spawn.hasTurret) {
+            f.turretH = spawn.turretX;
+            f.turretV = spawn.turretY;
+        }
+        if (spawn.hasAdjustable) f.adjustable = spawn.adjustable;
+        if (spawn.hasDoorRatios) {
+            for (int i = 0; i < 6; ++i) f.doorRatio[i] = std::max(0.f, std::min(1.f, spawn.doorRatios[i]));
+        }
+        for (uint16_t upg : spawn.upgrades) {
+            unsigned char slot = 0;
+            if (SlotFromUpgrade(upg, slot) && slot < 17) f.upgrades[slot] = upg;
+        }
+        f.plate = spawn.plate.size() > 8 ? spawn.plate.substr(0, 8) : spawn.plate;
+        f.overrideLights = spawn.overrideLights;
+        f.landingGearDown = spawn.landingGearDown;
+        f.sirensOn = spawn.sirensOn;
+        f.fuelExplodable = spawn.fuelTankExplodable;
+        f.doorsUndamageable = spawn.doorsUndamageable;
+        f.damageProof = spawn.damageProof;
+        f.frozen = frozen;
+        f.derailed = spawn.derailed;
+        f.derailable = spawn.derailable;
+        f.trainDirection = spawn.trainDirection;
+        f.taxiLight = spawn.taxiLightOn;
+        if (spawn.hasHeadlightColor) {
+            f.headR = spawn.headR;
+            f.headG = spawn.headG;
+            f.headB = spawn.headB;
+        }
+        if (spawn.hasSirens) {
+            f.sirenCount = spawn.sirenCount <= 8 ? spawn.sirenCount : 8;
+            f.sirenType = spawn.sirenType;
+            for (const auto& pt : spawn.sirenPoints) {
+                if (pt.id >= 8) continue;
+                f.siren360 = pt.f360;
+                f.sirenLos = pt.losCheck;
+                f.sirenRandom = pt.randomiser;
+                f.sirenSilent = pt.silent;
+                VehicleFlags::SirenPoint& dst = f.sirenPoints[pt.id];
+                dst.x = pt.x; dst.y = pt.y; dst.z = pt.z;
+                dst.r = pt.r; dst.g = pt.g; dst.b = pt.b; dst.a = pt.a;
+                dst.minAlpha = pt.minAlpha;
+            }
+        }
+    }
+    if (spawn.sirensOn) WorldNative::SetVehicleSirensOn(id, true);
+}
+
+void VehicleApplyOccupiedSync(uint32_t id, const VehicleSync::OccupiedSync& sync) {
+    if (!id) return;
+    bool sirenChanged = false;
+    {
+        std::lock_guard<std::mutex> lock(g_vehicleFlagsLock);
+        VehicleFlags& f = g_vehicleFlags[id];
+        if (f.sirensOn != sync.flags.sirenOrAlarm) {
+            f.sirensOn = sync.flags.sirenOrAlarm;
+            sirenChanged = true;
+        }
+        f.smokeTrail = sync.flags.smokeTrail;
+        f.landingGearDown = sync.flags.landingGearDown;
+        f.onGround = sync.flags.onGround;
+        f.derailed = sync.flags.derailed;
+        if (sync.hasTurret) {
+            f.turretH = sync.turretX;
+            f.turretV = sync.turretY;
+        }
+        if (sync.hasAdjustable) f.adjustable = sync.adjustable;
+        if (sync.hasDoorRatios) {
+            for (int i = 0; i < 4; ++i) {
+                f.doorRatio[i + 2] = std::max(0.f, std::min(1.f, sync.doorRatio[i]));
+            }
+        }
+    }
+    if (sirenChanged) WorldNative::SetVehicleSirensOn(id, sync.flags.sirenOrAlarm);
 }
 
 }  // namespace WorldRPG::Script

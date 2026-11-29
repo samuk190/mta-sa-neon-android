@@ -202,6 +202,9 @@ void SetLifecycleHooks(const LifecycleHooks& hooks);
 bool IsKnownPlayer(uint32_t id);
 // A PLAYER_PURESYNC came from this id: it is a player (kind 1) even without a PLAYER_LIST or PLAYER_SPAWN record.
 void NotePlayerSeen(uint32_t id);
+// CClientPlayer::SetPing / GetPing (CNetAPI.cpp:855, 1347, 2147): remote player latency in ms.
+void NotePlayerPing(uint32_t id, uint16_t pingMs);
+uint16_t PlayerPing(uint32_t id);
 // CClientEntity::SetSyncTimeContext from an RPC (SET_ELEMENT_POSITION, SET_ELEMENT_HEALTH, SET_PED_ARMOR, ...).
 void SetSyncTimeContext(uint32_t id, uint8_t context);
 // Element record updates from RPCs, so the per-frame actor copy does not undo them.

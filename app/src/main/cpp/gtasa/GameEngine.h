@@ -22,7 +22,7 @@
 #define ENGINE_LOGE(...) do { fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } while(0)
 #endif
 
-namespace WorldRPG::VehicleSync { struct UnoccupiedUpdate; }
+namespace WorldRPG::VehicleSync { struct Vec3; struct UnoccupiedUpdate; }
 
 namespace WorldRPG::Game {
 
@@ -287,6 +287,10 @@ void ForgetRemote(uint32_t id);
 // P3.1: drop every remote body and car on the next game tick (reconnect).
 void RequestRemoteReset();
 void NoteRemoteVehicle(uint32_t id, int model, float x, float y, float z, float heading);
+// CNetAPI::ReadVehiclePuresync (CNetAPI.cpp:1395-1450): full occupied vehicle pose, 3D rotation (degrees),
+// move/turn speed and health, applied with TICK_RATE target interpolation on the game thread.
+void NoteRemoteVehicleSync(uint32_t id, int model, const VehicleSync::Vec3& pos, const VehicleSync::Vec3& rotDeg,
+    const VehicleSync::Vec3& move, const VehicleSync::Vec3& turn, float health, bool hasHealth);
 // VEHICLE_STARTSYNC (desktop CUnoccupiedVehicleSync::Packet_UnoccupiedVehicleStartSync): position, rotation in
 // degrees, move speed, turn speed and health, written to the car body once on the game thread. Each array has 3 floats.
 void NoteVehicleStartSync(uint32_t id, const float pos[3], const float rot[3], const float move[3], const float turn[3],

@@ -648,6 +648,12 @@ void NoteRemoteVehicle(uint32_t id, int model, float x, float y, float z, float 
     s.heading = heading;
 }
 
+void NoteRemoteVehicle(uint32_t id, int model, float x, float y, float z, float heading);
+void NoteRemoteVehicleSync(uint32_t id, int model, const VehicleSync::Vec3& pos, const VehicleSync::Vec3& rotDeg,
+                           const VehicleSync::Vec3&, const VehicleSync::Vec3&, float, bool) {
+    NoteRemoteVehicle(id, model, pos.x, pos.y, pos.z, rotDeg.z * 3.14159265f / 180.f);
+}
+
 // VEHICLE_STARTSYNC: the pose is recorded like any other vehicle pose; speeds and health have no body here.
 void NoteVehicleStartSync(uint32_t id, const float pos[3], const float rot[3], const float*, const float*, float) {
     if (!pos || !rot) return;

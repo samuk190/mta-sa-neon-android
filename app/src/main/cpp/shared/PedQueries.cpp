@@ -206,6 +206,21 @@ void Aim(uint32_t id, float x, float y, float z) {
     flags.aimY = y;
     flags.aimZ = z;
 }
+void SyncFlags(uint32_t id, bool inWater, bool onGround, bool jetpack, bool ducked, bool choking, bool onFire,
+               uint32_t contactElement) {
+    if (!Valid(id)) return;
+    std::lock_guard lock(mutex);
+    Presentation& flags = Flags(id);
+    flags.inWater = inWater;
+    flags.onGround = onGround;
+    flags.hasOnGround = true;
+    flags.jetpack = jetpack;
+    flags.hasJetpack = true;
+    flags.ducked = ducked;
+    flags.choking = choking;
+    flags.onFire = onFire;
+    flags.contactElement = (contactElement != 0xFFFFFFFFu) ? contactElement : 0u;
+}
 void Health(uint32_t id, float health, bool clearDead) {
     if (!std::isfinite(health)) return;
     std::lock_guard lock(mutex);

@@ -3856,7 +3856,7 @@ static void OnDataChangeHook(const ServerWorld::ElementDataChange& change) {
     if (Vms::Primary()) ApplyServerElementData(Vms::Primary(), change);
 }
 
-void ActiveVmFireVehicleSeat(bool entered, uint32_t ped, uint32_t vehicle, uint8_t seat) {
+void ActiveVmFireVehicleSeat(bool entered, uint32_t ped, uint32_t vehicle, uint8_t seat, uint32_t jacker) {
     lua_State* L = g_dx.L;
     if (!L) return;
     const uint32_t local = ServerWorld::LocalPlayer();
@@ -3866,22 +3866,25 @@ void ActiveVmFireVehicleSeat(bool entered, uint32_t ped, uint32_t vehicle, uint8
         else PushElement(L, id);
     };
     const bool player = std::strcmp(ServerWorld::ElementKindName(ped), "player") == 0;
-    auto dispatch = [&](const char* name, uint32_t source, uint32_t other) {
+    auto dispatch = [&](const char* name, uint32_t source, uint32_t other, bool withJacker) {
         lua_getglobal(L, "source");
         pushActor(source);
         lua_setglobal(L, "source");
         pushActor(other);
         lua_pushnumber(L, seat);
-        if (!entered) lua_pushboolean(L, 0);  // jacker
-        fireHandlers(name, entered ? 2 : 3, source, nullptr, true);
+        if (withJacker) {
+            if (jacker != 0 && jacker != 0xFFFFFFFFu) pushActor(jacker);
+            else lua_pushboolean(L, 0);
+        }
+        fireHandlers(name, withJacker ? 3 : 2, source, nullptr, true);
         lua_setglobal(L, "source");
     };
     if (entered) {
-        dispatch(player ? "onClientPlayerVehicleEnter" : "onClientPedVehicleEnter", ped, vehicle);
-        dispatch("onClientVehicleEnter", vehicle, ped);
+        dispatch(player ? "onClientPlayerVehicleEnter" : "onClientPedVehicleEnter", ped, vehicle, false);
+        dispatch("onClientVehicleEnter", vehicle, ped, false);
     } else {
-        dispatch(player ? "onClientPlayerVehicleExit" : "onClientPedVehicleExit", ped, vehicle);
-        dispatch("onClientVehicleExit", vehicle, ped);
+        dispatch(player ? "onClientPlayerVehicleExit" : "onClientPedVehicleExit", ped, vehicle, true);
+        dispatch("onClientVehicleExit", vehicle, ped, false);
     }
 }
 

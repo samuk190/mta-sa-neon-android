@@ -18,9 +18,11 @@ namespace WorldRPG::MtaIds {
 namespace Packet {
 constexpr uint8_t PacketProgress = 8;
 constexpr uint8_t ServerDisconnected = 23;
+constexpr uint8_t PlayerSpawn = 26;
 constexpr uint8_t PlayerWasted = 27;
 constexpr uint8_t PlayerChangeNick = 28;
 constexpr uint8_t PlayerStats = 29;
+constexpr uint8_t PlayerPureSync = 32;
 constexpr uint8_t Lightsync = 34;
 constexpr uint8_t VehicleResync = 35;
 constexpr uint8_t ReturnSync = 36;
@@ -37,6 +39,7 @@ constexpr uint8_t EntityRemove = 51;
 constexpr uint8_t PickupHideShow = 52;
 constexpr uint8_t PickupHitConfirm = 53;
 constexpr uint8_t VehicleSpawn = 57;
+constexpr uint8_t VehicleInOut = 58;
 constexpr uint8_t VehicleDamageSync = 59;
 constexpr uint8_t VehicleTrailer = 60;
 constexpr uint8_t PedStartSync = 61;

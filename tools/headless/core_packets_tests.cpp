@@ -24,10 +24,12 @@
 #include "shared/LuaWorldObjectApi.h"
 #include "shared/MtaIds.h"
 #include "shared/PacketHandler.h"
+#include "shared/PedQueries.h"
 #include "shared/ResourceLoader.h"
 #include "shared/ServerRpc.h"
 #include "shared/ServerWorld.h"
 #include "shared/entity/EntityAddTypes.h"
+#include "shared/entity/EntityVehicleModels.h"
 
 #include "lua.hpp"
 #include <zlib.h>
@@ -1631,6 +1633,283 @@ void TestPcCompatTextAndEncodingFixes() {
     }
 }
 
+void TestMultiplayerSyncParityFixes() {
+    // 1. HandlePlayerSpawn: local player skin, team membership, position, and jetpack clear
+    {
+        Fixture f;
+        const uint32_t localId = 1001u;
+        const uint32_t teamId = 3101u;
+        ServerWorld::SetLocalPlayer(localId);
+        // Add a team element via ENTITY_ADD (type 13)
+        {
+            Pkt p(PktId::EntityAdd);
+            p.Compressed(1, 4);
+            WriteEntityCommon(p, teamId, Entity::kTypeTeam);
+            const std::string tname = "Police";
+            p.Compressed(static_cast<uint32_t>(tname.size()), 2);
+            p.Bytes(reinterpret_cast<const uint8_t*>(tname.data()), tname.size());
+            p.U8(40).U8(120).U8(255).Bit(true).U32(0);
+            Check(f.Send(p), "ENTITY_ADD team");
+        }
+        // Give local player jetpack before respawn
+        Script::RpcSetPedJetpack(localId, true);
+        // Send PLAYER_SPAWN for local player with skin=280, interior=2, dim=5, team=teamId, rot=90 deg
+        {
+            Pkt sp(PktId::PlayerSpawn);
+            sp.Id(localId).U8(0).F(150.f).F(-220.f).F(14.5f).F(90.f).U16(280).U8(2).U16(5).Id(teamId).U8(1);
+            Check(f.Send(sp), "PLAYER_SPAWN local");
+        }
+        Check(ServerWorld::ModelOf(localId) == 280, "PLAYER_SPAWN stores local player skin");
+        ServerWorld::TeamFields tf;
+        Check(ServerWorld::CopyTeam(teamId, tf) && tf.players.size() == 1 && tf.players[0] == localId,
+              "PLAYER_SPAWN updates team membership");
+        f.Lua("local me = getLocalPlayer()\n"
+              "assert(getElementModel(me) == 280, 'local skin mismatch: '..tostring(getElementModel(me)))\n"
+              "assert(doesPedHaveJetPack(me) == false, 'jetpack should clear on spawn')\n"
+              "local t = getPlayerTeam(me)\n"
+              "assert(t and getTeamName(t) == 'Police', 'local team mismatch')\n");
+    }
+
+    // 2. HandlePlayerPureSync: contact-relative position, ping, and SPlayerPuresyncFlags
+    {
+        Fixture f;
+        const uint32_t localId = 1001u;
+        const uint32_t remoteId = 1002u;
+        const uint32_t contactObj = 2201u;
+        ServerWorld::SetLocalPlayer(localId);
+        ServerWorld::NotePlayerSeen(remoteId);
+        AddServerObject(f.handler, contactObj, 1337, 1000.f, 2000.f, 50.f);
+
+        // SPlayerPuresyncFlags: inWater(0x01)=1, onGround(0x02)=0, hasJetPack(0x04)=1, ducked(0x08)=1,
+        // hasContact(0x20)=1, choking(0x40)=1, onFire(0x01<<8)=1, syncingVelocity(0x04<<8)=0
+        const uint16_t flags = 0x0001u | 0x0004u | 0x0008u | 0x0020u | 0x0040u | 0x0100u;
+        Pkt ps(PktId::PlayerPureSync);
+        ps.Id(remoteId).U8(0).Compressed16(137);
+        ps.U8(0).Bit(false).Bit(false).U8(0).U8(0);  // keysync: buttons, no analog shoulder/trigger, stick 0,0
+        ps.Bits(flags, 15);
+        ps.Id(contactObj);            // contact element
+        ps.Pos(2.5f, -3.0f, 1.25f);   // contact-relative offset
+        ps.Bits(32768u, 16);          // heading ~0
+        ps.U8(85).U8(100);            // health=85, armor=50
+        ps.Bits(2048u, 12);           // camera rotation ~0
+        Check(f.Send(ps), "PLAYER_PURESYNC with contact + flags + ping");
+
+        float rx = 0.f, ry = 0.f, rz = 0.f;
+        Check(ServerWorld::ElementPose(remoteId, rx, ry, rz) &&
+                  Near(rx, 1002.5f, 0.05f) && Near(ry, 1997.0f, 0.05f) && Near(rz, 51.25f, 0.05f),
+              "PLAYER_PURESYNC adds contact origin to relative position");
+        Check(ServerWorld::PlayerPing(remoteId) == 137, "PLAYER_PURESYNC stores remote player ping");
+        const auto pres = PedQueries::ReadPresentation(remoteId);
+        Check(pres.inWater && !pres.onGround && pres.jetpack && pres.ducked && pres.choking && pres.onFire &&
+                  pres.contactElement == contactObj,
+              "PLAYER_PURESYNC stores SPlayerPuresyncFlags and contactElement");
+        f.Lua("local p = {id = 1002, element = true}\n"
+              "assert(getPlayerPing(p) == 137, 'ping mismatch')\n"
+              "assert(isElementInWater(p) == true, 'inWater mismatch')\n"
+              "assert(isPedOnGround(p) == false, 'onGround mismatch')\n"
+              "assert(doesPedHaveJetPack(p) == true, 'jetpack mismatch')\n"
+              "assert(isPedDucked(p) == true, 'ducked mismatch')\n"
+              "assert(isPedChoking(p) == true, 'choking mismatch')\n"
+              "assert(isPedOnFire(p) == true, 'onFire mismatch')\n"
+              "local c = getPedContactElement(p)\n"
+              "assert(c and c.id == 2201, 'contact element mismatch')\n");
+    }
+
+    // 3. ENTITY_ADD vehicle full hydration (paintjob, variants, plate, overrideLights, flags, headlightColor, doors)
+    {
+        Fixture f;
+        const uint32_t vehId = 4100u;
+        Pkt p(PktId::EntityAdd);
+        p.Compressed(1, 4);
+        WriteEntityCommon(p, vehId, Entity::kTypeVehicle);
+        p.Pos(10.f, 20.f, 30.f).RotDeg(5.f, -10.f, 45.f);
+        p.U16(420);                             // Taxi (hasDoors=true, taxiLight=true, custom sirens test below)
+        p.FloatBits(850.f, 12, 0.f, 2047.5f);   // health
+        p.Bits(0, 2);                           // blowState=0
+        p.Bits(0, 2).U8(10).U8(20).U8(30);      // 1 color (RGB)
+        p.Bits(2, 2);                           // paintjob=2
+        for (int i = 0; i < 6; ++i) p.Bits(i == 0 ? 3u : 0u, 3);  // doors
+        for (int i = 0; i < 4; ++i) p.Bits(i == 1 ? 2u : 0u, 2);  // wheels
+        for (int i = 0; i < 7; ++i) p.Bits(0, 2);                 // panels
+        for (int i = 0; i < 4; ++i) p.Bits(i == 0 ? 1u : 0u, 2);  // lights
+        p.U8(3).U8(4);                          // variant=3, variant2=4
+        // 6 door open ratios: door 2 = 1.0 (uncompressed=0, nonZero=1), others 0.0
+        for (int i = 0; i < 6; ++i) p.Bit(false).Bit(i == 2);
+        p.U8(1).U8(86);                         // 1 upgrade: 1086 (stereo)
+        const uint8_t plate[8] = {'N', 'E', 'O', 'N', '7', '7', 0, 0};
+        p.Bytes(plate, 8);
+        p.Bits(2, 2);                           // overrideLights=2
+        // 12 flags: landingGear(0), sirens(1), petrol(0), engine(1), locked(1), undamageable(1),
+        // damageProof(1), frozen(1), derailed(0), derailable(1), trainDir(0), taxiLight(1)
+        const bool flags[12] = {false, true, false, true, true, true, true, true, false, true, false, true};
+        for (bool fl : flags) p.Bit(fl);
+        p.Compressed(0, 1);                     // alpha=255
+        p.Bit(true).U8(12).U8(34).U8(56);       // headlightColor
+        p.Bit(false);                           // no handling
+        // Custom sirens: hasSirens=1, count=1, type=2, 1 siren point (override=1, id=0, 3 floats, ARGB, minAlpha, 4 flags)
+        p.Bit(true).U8(1).U8(2);
+        p.Bit(true).U8(0).F(0.1f).F(0.2f).F(0.9f).U8(200).U8(255).U8(0).U8(0).U32(0).Bit(false).Bit(true).Bit(false).Bit(false);
+        Check(f.Send(p), "ENTITY_ADD full vehicle");
+
+        f.Lua("local v = {id = 4100, element = true}\n"
+              "assert(getVehiclePaintjob(v) == 2, 'paintjob mismatch')\n"
+              "local v1, v2 = getVehicleVariant(v)\n"
+              "assert(v1 == 3 and v2 == 4, 'variant mismatch')\n"
+              "assert(getVehiclePlateText(v) == 'NEON77', 'plate mismatch: '..tostring(getVehiclePlateText(v)))\n"
+              "assert(getVehicleOverrideLights(v) == 2, 'overrideLights mismatch')\n"
+              "assert(getVehicleSirensOn(v) == true, 'sirensOn mismatch')\n"
+              "assert(isVehicleDamageProof(v) == true, 'damageProof mismatch')\n"
+              "assert(isVehicleTaxiLightOn(v) == true, 'taxiLight mismatch')\n"
+              "assert(getVehicleDoorState(v, 0) == 3, 'doorState mismatch')\n"
+              "assert(getVehicleLightState(v, 0) == 1, 'lightState mismatch')\n"
+              "assert(isElementFrozen(v) == true, 'vehicle frozen mismatch')\n"
+              "local hr, hg, hb = getVehicleHeadLightColor(v)\n"
+              "assert(hr == 12 and hg == 34 and hb == 56, 'headlight color mismatch')\n"
+              "assert(getVehicleDoorOpenRatio(v, 2) > 0.9, 'door open ratio mismatch')\n"
+              "assert(getVehicleUpgradeOnSlot(v, 10) == 1086, 'upgrade mismatch')\n");
+    }
+
+    // 4. RemoteVehicle::ApplyOccupied: 3D rot, health, ping, flags, and towed trailer pose
+    {
+        Fixture f;
+        const uint32_t localId = 1001u;
+        const uint32_t driverId = 1005u;
+        const uint32_t vehId = 4200u;
+        const uint32_t trailerId = 4201u;
+        ServerWorld::SetLocalPlayer(localId);
+        ServerWorld::NotePlayerSeen(driverId);
+        auto addSimpleVeh = [&](uint32_t id, uint16_t model) {
+            Pkt p(PktId::EntityAdd);
+            p.Compressed(1, 4);
+            WriteEntityCommon(p, id, Entity::kTypeVehicle);
+            p.Pos(0.f, 0.f, 5.f).RotDeg(0.f, 0.f, 0.f).U16(model);
+            p.FloatBits(1000.f, 12, 0.f, 2047.5f).Bits(0, 2);
+            p.Bits(0, 2).U8(0).U8(0).U8(0).Bits(3, 2);
+            for (int i = 0; i < 6; ++i) p.Bits(0, 3);
+            for (int i = 0; i < 4; ++i) p.Bits(0, 2);
+            for (int i = 0; i < 7; ++i) p.Bits(0, 2);
+            for (int i = 0; i < 4; ++i) p.Bits(0, 2);
+            p.U8(255).U8(255);
+            if (Entity::VehicleModels::HasDoors(model)) {
+                for (int i = 0; i < 6; ++i) p.Bit(false).Bit(false);
+            }
+            p.U8(0);
+            const uint8_t pl[8] = {};
+            p.Bytes(pl, 8).Bits(0, 2);
+            for (int i = 0; i < 12; ++i) p.Bit(false);
+            p.Compressed(0, 1).Bit(false).Bit(false).Bit(false);
+            Check(f.Send(p), "ENTITY_ADD simple vehicle");
+        };
+        addSimpleVeh(vehId, 596);      // Police LS
+        addSimpleVeh(trailerId, 435);  // Article Trailer
+
+        VehicleSync::OccupiedSync occ;
+        occ.latency = 88;
+        occ.hasDriverBlock = true;
+        occ.remoteModel = 596;
+        occ.position = {310.f, -420.f, 18.f};
+        occ.rotation = {12.f, -8.f, 135.f};
+        occ.velocity = {1.5f, 0.5f, 0.f};
+        occ.turnVelocity = {0.f, 0.f, 0.2f};
+        occ.vehicleHealth = 640.f;
+        occ.flags.sirenOrAlarm = true;
+        occ.flags.smokeTrail = true;
+        occ.flags.landingGearDown = false;
+        occ.hasDoorRatios = true;
+        occ.doorRatio[0] = 0.75f;
+        occ.trailers.push_back({trailerId, {302.f, -428.f, 18.f}, {3.f, -2.f, 130.f}});
+
+        RemoteVehicle::ApplyOccupied(driverId, vehId, 0, occ);
+
+        Check(ServerWorld::PlayerPing(driverId) == 88, "ApplyOccupied records driver ping");
+        ServerWorld::ActorSpawn vSnap, tSnap;
+        Check(ServerWorld::CopyVisual(vehId, vSnap) && Near(vSnap.x, 310.f) && Near(vSnap.rotX, 12.f) &&
+                  Near(vSnap.rotY, -8.f) && Near(vSnap.health, 640.f),
+              "ApplyOccupied updates 3D rot, pos, and health in ServerWorld");
+        Check(ServerWorld::CopyVisual(trailerId, tSnap) && Near(tSnap.x, 302.f) && Near(tSnap.rotX, 3.f),
+              "ApplyOccupied updates towed trailer pose");
+        float dx = 0.f, dy = 0.f, dz = 0.f;
+        Check(ServerWorld::ElementPose(driverId, dx, dy, dz) && Near(dx, 310.f) && Near(dy, -420.f),
+              "ApplyOccupied updates driver element pose");
+        f.Lua("local v = {id = 4200, element = true}\n"
+              "assert(getVehicleSirensOn(v) == true, 'occupied sirensOn mismatch')\n"
+              "assert(isVehicleSmokeTrailEnabled(v) == true, 'occupied smokeTrail mismatch')\n"
+              "assert(math.abs(getVehicleDoorOpenRatio(v, 2) - 0.75) < 0.05, 'occupied doorRatio mismatch')\n");
+    }
+
+    // 5. HandleVehicleInOut: action 8 (jack return), action 2 (abort door ratio), action 9 reason 5 (FAIL_DISTANCE)
+    {
+        Fixture f;
+        const uint32_t localId = 1001u;
+        const uint32_t victimId = 1006u;
+        const uint32_t jackerId = 1007u;
+        const uint32_t vehId = 4300u;
+        ServerWorld::SetLocalPlayer(localId);
+        ServerWorld::NotePlayerSeen(victimId);
+        ServerWorld::NotePlayerSeen(jackerId);
+        {
+            Pkt p(PktId::EntityAdd);
+            p.Compressed(1, 4);
+            WriteEntityCommon(p, vehId, Entity::kTypeVehicle);
+            p.Pos(1.f, 2.f, 3.f).RotDeg(0.f, 0.f, 0.f).U16(411);
+            p.FloatBits(1000.f, 12, 0.f, 2047.5f).Bits(0, 2);
+            p.Bits(0, 2).U8(0).U8(0).U8(0).Bits(3, 2);
+            for (int i = 0; i < 6; ++i) p.Bits(0, 3);
+            for (int i = 0; i < 4; ++i) p.Bits(0, 2);
+            for (int i = 0; i < 7; ++i) p.Bits(0, 2);
+            for (int i = 0; i < 4; ++i) p.Bits(0, 2);
+            p.U8(255).U8(255);
+            for (int i = 0; i < 6; ++i) p.Bit(false).Bit(false);
+            p.U8(0);
+            const uint8_t pl[8] = {};
+            p.Bytes(pl, 8).Bits(0, 2);
+            for (int i = 0; i < 12; ++i) p.Bit(false);
+            p.Compressed(0, 1).Bit(false).Bit(false).Bit(false);
+            Check(f.Send(p), "ENTITY_ADD jack vehicle");
+        }
+        RemoteVehicle::SetOccupant(victimId, vehId, 0);
+        f.Lua("jackExit = nil; jackEnter = nil\n"
+              "addEventHandler('onClientPlayerVehicleExit', root, function(veh, seat, jacker)\n"
+              "  jackExit = {source.id, veh.id, seat, jacker and jacker.id or false}\n"
+              "end)\n"
+              "addEventHandler('onClientPlayerVehicleEnter', root, function(veh, seat)\n"
+              "  jackEnter = {source.id, veh.id, seat}\n"
+              "end)\n");
+
+        // Action 8: VEHICLE_NOTIFY_JACK_RETURN
+        {
+            Pkt jk(PktId::VehicleInOut);
+            jk.Id(jackerId).Id(vehId).Bits(0, 4).Bits(8, 4).Id(jackerId).Id(victimId);
+            Check(f.Send(jk), "VEHICLE_INOUT action 8 notify_jack_return");
+        }
+        uint32_t occVeh = 0;
+        uint8_t occSeat = 0;
+        Check(!RemoteVehicle::FindOccupant(victimId, occVeh, occSeat), "jack return unseats victim");
+        Check(RemoteVehicle::FindOccupant(jackerId, occVeh, occSeat) && occVeh == vehId && occSeat == 0,
+              "jack return seats jacker");
+        f.Lua("assert(jackExit and jackExit[1] == 1006 and jackExit[2] == 4300 and jackExit[4] == 1007, 'jackExit mismatch')\n"
+              "assert(jackEnter and jackEnter[1] == 1007 and jackEnter[2] == 4300 and jackEnter[3] == 0, 'jackEnter mismatch')\n");
+
+        // Action 2: VEHICLE_NOTIFY_IN_ABORT_RETURN with door 3 ratio 1.0
+        {
+            Pkt ab(PktId::VehicleInOut);
+            ab.Id(victimId).Id(vehId).Bits(1, 4).Bits(2, 4).Bits(3, 3).Bit(false).Bit(true);
+            Check(f.Send(ab), "VEHICLE_INOUT action 2 notify_in_abort_return");
+        }
+        f.Lua("assert(getVehicleDoorOpenRatio({id = 4300, element = true}, 3) > 0.9, 'abort door ratio mismatch')\n");
+
+        // Action 9: VEHICLE_ATTEMPT_FAILED reason 5 (FAIL_DISTANCE) with updated vehicle position
+        {
+            Pkt fl(PktId::VehicleInOut);
+            fl.Id(localId).Id(vehId).Bits(0, 4).Bits(9, 4).Bits(5, 8).Pos(777.f, -888.f, 22.f);
+            Check(f.Send(fl), "VEHICLE_INOUT action 9 fail_distance");
+        }
+        float vx = 0.f, vy = 0.f, vz = 0.f;
+        Check(ServerWorld::ElementPose(vehId, vx, vy, vz) && Near(vx, 777.f, 0.05f) && Near(vy, -888.f, 0.05f),
+              "VEHICLE_ATTEMPT_FAILED reason 5 resyncs vehicle position");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1649,6 +1928,7 @@ int main() {
     TestParityClientEvents();
     TestAllRemainingParityClientEvents();
     TestPcCompatTextAndEncodingFixes();
+    TestMultiplayerSyncParityFixes();
     std::printf("core_packets_tests: %u checks passed\n", checks);
     return 0;
 }

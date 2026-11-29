@@ -180,7 +180,7 @@ std::string ClientElementTypeName(uint32_t id);
 void CopyClientChildren(uint32_t id, std::vector<uint32_t>& out);
 bool ClientCallPropagationEnabled(uint32_t id);
 void ActiveVmFirePlayerNetworkStatus(uint32_t player, uint8_t type, uint32_t ticks);
-void ActiveVmFireVehicleSeat(bool entered, uint32_t ped, uint32_t vehicle, uint8_t seat);
+void ActiveVmFireVehicleSeat(bool entered, uint32_t ped, uint32_t vehicle, uint8_t seat, uint32_t jacker = 0);
 bool ActiveVmFireVehicleStartInOut(bool entering, uint32_t ped, uint32_t vehicle, uint8_t seat, uint8_t door);
 void ActiveVmFireElementStream(uint32_t id, bool streamedIn);
 // Fires name on source with the nargs values on top of L (popped), the source's

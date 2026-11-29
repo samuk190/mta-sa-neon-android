@@ -312,9 +312,8 @@ bool HandleLightSync(const uint8_t* body, size_t length, size_t bits) {
                 if (!ReadFloatAsBits(reader, 8, 0.f, 2040.f, vehicleHealth)) return false;
             }
         }
-        (void)latency;
-
         if (!ServerWorld::IsKnownPlayer(playerId) || playerId == ServerWorld::LocalPlayer()) continue;
+        ServerWorld::NotePlayerPing(playerId, static_cast<uint16_t>(latency));
         if (!ServerWorld::CanUpdateSync(playerId, syncContext)) continue;
 
         if (readHealth) {

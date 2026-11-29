@@ -707,7 +707,7 @@ public final class EngineHostActivity extends GTASA {
         layoutMtaPauseCard();
         if (settingsView != null) settingsView.setCutoutInsets(cutoutLeft, cutoutTop, cutoutRight, cutoutBottom);
         if (loadingView != null) loadingView.setBottomCutoutInset(cutoutBottom);
-        if (playerMap != null) playerMap.setCutoutInsets(cutoutLeft, cutoutTop);
+        if (playerMap != null) playerMap.setCutoutInsets(cutoutLeft, cutoutTop, cutoutRight, cutoutBottom);
         if (playerMapClose != null) {
             FrameLayout.LayoutParams closeParams = (FrameLayout.LayoutParams) playerMapClose.getLayoutParams();
             closeParams.topMargin = dp(16) + cutoutTop;
@@ -2064,7 +2064,7 @@ public final class EngineHostActivity extends GTASA {
         closeParams.rightMargin = dp(16) + cutoutRight;
         container.addView(close, closeParams);
         playerMapClose = close;
-        playerMap.setCutoutInsets(cutoutLeft, cutoutTop);
+        playerMap.setCutoutInsets(cutoutLeft, cutoutTop, cutoutRight, cutoutBottom);
         addContentView(container, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         playerMap.setTag(container);
@@ -2079,7 +2079,10 @@ public final class EngineHostActivity extends GTASA {
         }
         refreshHardwareInput();
         mapHandler.removeCallbacks(mapRefresh);
-        if (show) mapHandler.post(mapRefresh);
+        if (show) {
+            playerMap.resetViewToPlayer();
+            mapHandler.post(mapRefresh);
+        }
     }
 
     private final GameSettingsView.Host settingsHost = new GameSettingsView.Host() {

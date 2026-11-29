@@ -11,6 +11,8 @@
 struct lua_State;
 
 namespace WorldRPG::ServerWorld { struct ElementDataChange; }
+namespace WorldRPG::Entity { struct VehicleSpawn; }
+namespace WorldRPG::VehicleSync { struct OccupiedSync; }
 
 namespace WorldRPG::Script {
 
@@ -92,6 +94,10 @@ void VehicleRpcSetSirenPoint(uint32_t id, uint8_t point, float x, float y, float
                              uint8_t a, uint32_t minAlpha, bool f360, bool los, bool rnd, bool silent);
 void VehicleRpcSetPlateText(uint32_t id, const std::string& text);
 void VehicleRpcSetNitroActivated(uint32_t id, bool activated);
+// CPacketHandler::Packet_EntityAdd case VEHICLE (CPacketHandler.cpp:3428-3773): hydrate vehicle flags from spawn.
+void VehicleApplyEntityAdd(uint32_t id, const Entity::VehicleSpawn& spawn, bool frozen);
+// CNetAPI::ReadVehiclePuresync (CNetAPI.cpp:1477-1512): apply synced flags, turret, adjustable property & door ratios.
+void VehicleApplyOccupiedSync(uint32_t id, const VehicleSync::OccupiedSync& sync);
 
 // Ped & player RPC state setters (CPedRPCs.cpp, CPlayerRPCs.cpp). VM thread.
 void RpcForcePlayerMap(bool forced);

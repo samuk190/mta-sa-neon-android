@@ -42,15 +42,25 @@ constexpr unsigned kMaxLights = 4;   // MAX_LIGHTS
 constexpr unsigned kDoorOpenRatioBits = 10;  // SDoorOpenRatioSync uncompressed SFloatAsBitsSync<10>
 
 // SDoorOpenRatioSync: flag uncompressed; if clear, flag nonzero (value 0 or 1); else 10-bit float.
-bool SkipDoorOpenRatio(Net::BitStreamReader& reader) {
+bool ReadDoorOpenRatio(Net::BitStreamReader& reader, float& out) {
     bool uncompressed = false;
     if (!ReadFlag(reader, uncompressed)) return false;
     if (!uncompressed) {
         bool nonZero = false;
-        return ReadFlag(reader, nonZero);
+        if (!ReadFlag(reader, nonZero)) return false;
+        out = nonZero ? 1.f : 0.f;
+        return true;
     }
-    float ratio = 0.f;
-    return ReadFloatAsBits(reader, kDoorOpenRatioBits, 0.f, 1.f, ratio);
+    return ReadFloatAsBits(reader, kDoorOpenRatioBits, 0.f, 1.f, out);
+}
+
+bool ReadPartStates(Net::BitStreamReader& reader, uint8_t* out, unsigned count, unsigned bits) {
+    for (unsigned i = 0; i < count; ++i) {
+        uint8_t value = 0;
+        if (!reader.ReadBits(&value, bits)) return false;
+        out[i] = value;
+    }
+    return true;
 }
 
 // SVehicleHandlingSync::Read, every field in order.
@@ -81,6 +91,9 @@ bool SkipHandling(Net::BitStreamReader& reader) {
 } // namespace
 
 bool ReadEntityBodyVehicle(Net::BitStreamReader& reader, const EntityCommon& common, Visual& visual) {
+    constexpr float kPi = 3.14159265358979f;
+    auto spawn = std::make_shared<VehicleSpawn>();
+
     float x = 0, y = 0, z = 0;
     if (!ReadPosition(reader, x, y, z)) ENTITY_BODY_FAIL();
 
@@ -98,6 +111,7 @@ bool ReadEntityBodyVehicle(Net::BitStreamReader& reader, const EntityCommon& com
 
     uint8_t blowState = 0;  // 0 intact, 1 awaiting explosion sync, 2 blown
     if (!reader.ReadBits(&blowState, 2)) ENTITY_BODY_FAIL();
+    spawn->blowState = blowState;
 
     VehicleColors colors;
     if (!ReadVehicleColors(reader, colors)) ENTITY_BODY_FAIL();
@@ -105,48 +119,63 @@ bool ReadEntityBodyVehicle(Net::BitStreamReader& reader, const EntityCommon& com
 
     uint8_t paintjob = 0;  // SPaintjobSync
     if (!reader.ReadBits(&paintjob, 2)) ENTITY_BODY_FAIL();
+    spawn->paintjob = paintjob;
 
     // SVehicleDamageSync(true, true, true, true, deltaSync=false)
-    if (!SkipPartStates(reader, kMaxDoors, 3)) ENTITY_BODY_FAIL();
-    if (!SkipPartStates(reader, kMaxWheels, 2)) ENTITY_BODY_FAIL();
-    if (!SkipPartStates(reader, kMaxPanels, 2)) ENTITY_BODY_FAIL();
-    if (!SkipPartStates(reader, kMaxLights, 2)) ENTITY_BODY_FAIL();
+    if (!ReadPartStates(reader, spawn->doors, kMaxDoors, 3)) ENTITY_BODY_FAIL();
+    if (!ReadPartStates(reader, spawn->wheels, kMaxWheels, 2)) ENTITY_BODY_FAIL();
+    if (!ReadPartStates(reader, spawn->panels, kMaxPanels, 2)) ENTITY_BODY_FAIL();
+    if (!ReadPartStates(reader, spawn->lights, kMaxLights, 2)) ENTITY_BODY_FAIL();
 
     uint8_t variant = 0, variant2 = 0;
     if (!reader.Read(variant) || !reader.Read(variant2)) ENTITY_BODY_FAIL();
+    spawn->variant = variant;
+    spawn->variant2 = variant2;
 
     if (VehicleModels::HasTurret(model)) {
         uint16_t turretX = 0, turretY = 0;  // SVehicleTurretSync: two shorts
         if (!reader.Read(turretX) || !reader.Read(turretY)) ENTITY_BODY_FAIL();
+        spawn->hasTurret = true;
+        spawn->turretX = static_cast<float>(static_cast<int16_t>(turretX)) / (32767.0f / kPi);
+        spawn->turretY = static_cast<float>(static_cast<int16_t>(turretY)) / (32767.0f / kPi);
     }
 
     if (VehicleModels::HasAdjustableProperty(model)) {
         uint32_t adjustable = 0;
         if (!ReadCompressed(reader, 2, adjustable)) ENTITY_BODY_FAIL();
+        spawn->hasAdjustable = true;
+        spawn->adjustable = static_cast<uint16_t>(adjustable);
     }
 
     if (VehicleModels::HasDoors(model)) {
+        spawn->hasDoorRatios = true;
         for (unsigned door = 0; door < 6; ++door) {
-            if (!SkipDoorOpenRatio(reader)) ENTITY_BODY_FAIL();
+            if (!ReadDoorOpenRatio(reader, spawn->doorRatios[door])) ENTITY_BODY_FAIL();
         }
     }
 
     uint8_t upgradeCount = 0;
     if (!reader.Read(upgradeCount)) ENTITY_BODY_FAIL();
     uint16_t nitroUpgrade = 0;
+    spawn->upgrades.reserve(upgradeCount);
     for (unsigned i = 0; i < upgradeCount; ++i) {
         uint8_t upgrade = 0;
         if (!reader.Read(upgrade)) ENTITY_BODY_FAIL();
         // Desktop adds 1000 to the wire id (CPacketHandler.cpp:3578-3602).
         const auto modelId = static_cast<uint16_t>(1000 + upgrade);
+        spawn->upgrades.push_back(modelId);
         if (VehicleModels::IsNitroUpgrade(modelId) && VehicleModels::SupportsNitro(model)) nitroUpgrade = modelId;
     }
 
     uint8_t regPlate[8] = {};  // char szRegPlate[9], 8 raw bytes
     if (!reader.ReadBits(regPlate, 64)) ENTITY_BODY_FAIL();
+    size_t plateLen = 0;
+    while (plateLen < 8 && regPlate[plateLen] != '\0') ++plateLen;
+    spawn->plate.assign(reinterpret_cast<const char*>(regPlate), plateLen);
 
     uint8_t overrideLights = 0;  // SOverrideLightsSync
     if (!reader.ReadBits(&overrideLights, 2)) ENTITY_BODY_FAIL();
+    spawn->overrideLights = overrideLights;
 
     // Flag bits, reference order. Landing gear, sirens, petrol, engine, locked, undamageable,
     // damage proof, frozen, derailed, derailable, train direction, taxi light.
@@ -154,6 +183,15 @@ bool ReadEntityBodyVehicle(Net::BitStreamReader& reader, const EntityCommon& com
     for (bool& flag : flags) {
         if (!ReadFlag(reader, flag)) ENTITY_BODY_FAIL();
     }
+    spawn->landingGearDown = flags[0];
+    spawn->sirensOn = flags[1];
+    spawn->fuelTankExplodable = flags[2];
+    spawn->doorsUndamageable = flags[5];
+    spawn->damageProof = flags[6];
+    spawn->derailed = flags[8];
+    spawn->derailable = flags[9];
+    spawn->trainDirection = flags[10];
+    spawn->taxiLightOn = flags[11];
 
     uint32_t alpha = 255;  // SEntityAlphaSync
     if (!ReadEntityAlpha(reader, alpha)) ENTITY_BODY_FAIL();
@@ -163,6 +201,10 @@ bool ReadEntityBodyVehicle(Net::BitStreamReader& reader, const EntityCommon& com
     if (headlightSet) {
         uint8_t r = 0, g = 0, b = 0;
         if (!reader.Read(r) || !reader.Read(g) || !reader.Read(b)) ENTITY_BODY_FAIL();
+        spawn->hasHeadlightColor = true;
+        spawn->headR = r;
+        spawn->headG = g;
+        spawn->headB = b;
     }
 
     bool hasHandling = false;
@@ -174,6 +216,9 @@ bool ReadEntityBodyVehicle(Net::BitStreamReader& reader, const EntityCommon& com
     if (hasSirenSync) {
         uint8_t sirenCount = 0, sirenType = 0;
         if (!reader.Read(sirenCount) || !reader.Read(sirenType)) ENTITY_BODY_FAIL();
+        spawn->hasSirens = true;
+        spawn->sirenCount = sirenCount;
+        spawn->sirenType = sirenType;
         for (unsigned i = 0; i < sirenCount; ++i) {
             // SVehicleSirenSync: the override flag gates the rest. The reference ignores a false
             // override (it only consumes the flag), so this does the same.
@@ -191,11 +236,17 @@ bool ReadEntityBodyVehicle(Net::BitStreamReader& reader, const EntityCommon& com
             if (!ReadFlag(reader, b360) || !ReadFlag(reader, losCheck) || !ReadFlag(reader, randomiser) || !ReadFlag(reader, silent)) {
                 ENTITY_BODY_FAIL();
             }
+            VehicleSpawn::SirenPoint pt;
+            pt.id = sirenId;
+            pt.x = px; pt.y = py; pt.z = pz;
+            pt.r = colR; pt.g = colG; pt.b = colB; pt.a = colA;
+            pt.minAlpha = minAlpha;
+            pt.f360 = b360; pt.losCheck = losCheck; pt.randomiser = randomiser; pt.silent = silent;
+            spawn->sirenPoints.push_back(pt);
         }
     }
 
     // Collision flag is written by the common header (bCollisonsEnabled), not here.
-    constexpr float kPi = 3.14159265358979f;
     visual.kind = 2;
     visual.model = model;
     visual.x = x;
@@ -213,13 +264,11 @@ bool ReadEntityBodyVehicle(Net::BitStreamReader& reader, const EntityCommon& com
     visual.vehicleEngineOn = flags[3];
     visual.vehicleAlpha = static_cast<uint8_t>(alpha);
     visual.nitroUpgrade = nitroUpgrade;
+    visual.vehicle = std::move(spawn);
 
     DIAG("vehicle stored id=%u model=%u pos=%.2f,%.2f,%.2f health=%.1f blow=%u paint=%u rot=%.1f",
          common.id, static_cast<unsigned>(model), x, y, z, health, static_cast<unsigned>(blowState),
          static_cast<unsigned>(paintjob), rotZ);
-    (void)variant;
-    (void)variant2;
-    (void)overrideLights;
     return true;
 }
 

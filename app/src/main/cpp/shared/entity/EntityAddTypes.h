@@ -74,6 +74,50 @@ struct WaterPolygon {
     bool visible = true;
 };
 
+// ENTITY_ADD vehicle body beyond pose/model/colors (CPacketHandler.cpp:3428-3773).
+struct VehicleSpawn {
+    uint8_t blowState = 0;
+    uint8_t paintjob = 3;
+    uint8_t doors[6] = {};
+    uint8_t wheels[4] = {};
+    uint8_t panels[7] = {};
+    uint8_t lights[4] = {};
+    uint8_t variant = 255;
+    uint8_t variant2 = 255;
+    bool hasTurret = false;
+    float turretX = 0.f;
+    float turretY = 0.f;
+    bool hasAdjustable = false;
+    uint16_t adjustable = 0;
+    bool hasDoorRatios = false;
+    float doorRatios[6] = {};
+    std::vector<uint16_t> upgrades;
+    std::string plate;
+    uint8_t overrideLights = 0;
+    bool landingGearDown = true;
+    bool sirensOn = false;
+    bool fuelTankExplodable = false;
+    bool doorsUndamageable = false;
+    bool damageProof = false;
+    bool derailed = false;
+    bool derailable = true;
+    bool trainDirection = false;
+    bool taxiLightOn = false;
+    bool hasHeadlightColor = false;
+    uint8_t headR = 255, headG = 255, headB = 255;
+    bool hasSirens = false;
+    uint8_t sirenCount = 0;
+    uint8_t sirenType = 0;
+    struct SirenPoint {
+        uint8_t id = 0;
+        float x = 0.f, y = 0.f, z = 0.f;
+        uint8_t r = 0, g = 0, b = 0, a = 255;
+        uint32_t minAlpha = 0;
+        bool f360 = false, losCheck = true, randomiser = true, silent = false;
+    };
+    std::vector<SirenPoint> sirenPoints;
+};
+
 struct Visual {
     std::shared_ptr<WaterPolygon> water;
     uint64_t generation = 0, shapeRevision = 0;
@@ -125,6 +169,7 @@ struct Visual {
     std::shared_ptr<const PedSpawn> ped;
     std::shared_ptr<const WeaponSpawn> weapon;
     std::shared_ptr<const TeamSpawn> team;
+    std::shared_ptr<const VehicleSpawn> vehicle;
 };
 
 struct Datum {
