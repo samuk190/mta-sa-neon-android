@@ -921,14 +921,21 @@ uint32_t PickBranch(uint32_t parent, double x, double y) {
     for (uint32_t id : kids) {
         const GuiElement* element = Find(id);
         if (!element || !EffectivelyVisible(*element) || !EffectivelyEnabled(*element)) continue;
-        // The resource guiroot covers the screen so children can be placed in it.
-        // It is not itself a widget (CClientDummy "guiroot").
-        if (element->type != "guiroot" && !ClippedByScrollPane(id, *element) && BoxContains(ScreenBox(id), x, y))
-            hit = id;
         if (element->type == "gui-tab") {
             const GuiElement* panel = element->parent ? Find(element->parent) : nullptr;
-            if (panel && panel->type == "gui-tabpanel" && panel->tab != id) continue;
+            if (panel && panel->type == "gui-tabpanel") {
+                // Only the selected tab is interactive, and clicks in the top 18px tab header strip belong to the tabpanel.
+                if (panel->tab != id || y < ScreenBox(element->parent).y + 18.0) continue;
+            }
         }
+        // The resource guiroot covers the screen so children can be placed in it.
+        // It is not itself a widget (CClientDummy "guiroot").
+        Box hitBox = ScreenBox(id);
+        if (element->type == "gui-combobox" && element->dropOpen && !element->items.empty()) {
+            hitBox.h += static_cast<double>(element->items.size()) * 18.0;
+        }
+        if (element->type != "guiroot" && !ClippedByScrollPane(id, *element) && BoxContains(hitBox, x, y))
+            hit = id;
         if (element->type == "gui-scrollpane" && !BoxContains(ScreenBox(id), x, y)) continue;
         if (const uint32_t child = PickBranch(id, x, y)) hit = child;
     }
@@ -943,6 +950,11 @@ bool EditType(uint32_t id) {
 } // namespace
 
 uint32_t GuiPick(double x, double y) { return PickBranch(0, x, y); }
+
+bool GuiIsBrowser(uint32_t id) {
+    const GuiElement* element = Find(id);
+    return element && element->type == "gui-browser" && EffectivelyVisible(*element) && EffectivelyEnabled(*element);
+}
 
 bool GuiIsEdit(uint32_t id) {
     const GuiElement* element = Find(id);
@@ -3332,20 +3344,110 @@ void GuiHandleMouseMove(uint32_t id, double x, double y) {
 }
 
 void GuiHandleMouseWheel(uint32_t id, int upOrDown) {
-    const GuiElement* element = Find(id);
+    GuiElement* element = Find(id);
     if (!element || !EffectivelyVisible(*element) || !EffectivelyEnabled(*element)) return;
-    if (element->type != "gui-browser" || !element->browserId) return;
-    BrowserInjectGuiWheel(element->browserId, upOrDown >= 0 ? 40 : -40);
+    if (element->type == "gui-browser" && element->browserId) {
+        BrowserInjectGuiWheel(element->browserId, upOrDown >= 0 ? 40 : -40);
+        return;
+    }
+    const double step = upOrDown >= 0 ? -10.0 : 10.0;
+    if (element->type == "gui-scrollbar") {
+        element->scroll = std::clamp(element->scroll + step, 0.0, 100.0);
+        if (lua_State* L = ActiveVmState()) {
+            PushElement(L, id);
+            ActiveVmFireElementEvent(L, "onClientGUIScroll", id, 1);
+        }
+        return;
+    }
+    uint32_t cur = id;
+    while (cur != 0) {
+        GuiElement* node = Find(cur);
+        if (!node) break;
+        if (node->type == "gui-scrollpane" && EffectivelyVisible(*node) && EffectivelyEnabled(*node)) {
+            node->scroll = std::clamp(node->scroll + step, 0.0, 100.0);
+            return;
+        }
+        cur = node->parent;
+    }
 }
 
 void GuiHandleClick(uint32_t id, double x, double y) {
     GuiElement* element = Find(id);
     if (!element || !EffectivelyVisible(*element) || !EffectivelyEnabled(*element)) return;
     const Box box = ScreenBox(id);
-    if (x < box.x || x > box.x + box.w || y < box.y || y > box.y + box.h) return;
+    Box hitBox = box;
+    if (element->type == "gui-combobox" && element->dropOpen && !element->items.empty()) {
+        hitBox.h += static_cast<double>(element->items.size()) * 18.0;
+    }
+    if (x < hitBox.x || x > hitBox.x + hitBox.w || y < hitBox.y || y > hitBox.y + hitBox.h) return;
     if (element->type == "gui-browser" && element->browserId) {
         BrowserInjectGuiClick(element->browserId,
                               static_cast<int>(x - box.x), static_cast<int>(y - box.y));
+        return;
+    }
+    if (element->type == "gui-checkbox") {
+        element->selected = !element->selected;
+        return;
+    }
+    if (element->type == "gui-radiobutton") {
+        const uint32_t parentId = element->parent;
+        for (auto& [otherId, other] : g_elements) {
+            if (other.parent == parentId && other.type == "gui-radiobutton") {
+                other.selected = (otherId == id);
+            }
+        }
+        return;
+    }
+    if (element->type == "gui-tabpanel") {
+        if (y < box.y + 18.0) {
+            double tx = box.x;
+            for (const auto& [childId, child] : g_elements) {
+                if (child.parent != id || child.type != "gui-tab") continue;
+                const std::string title = OneLine(child.text.c_str(), child.text.size());
+                const double w = 12.0 + static_cast<double>(title.size()) * 8.0;
+                if (x >= tx && x < tx + w) {
+                    if (element->tab != childId) {
+                        element->tab = childId;
+                        if (lua_State* L = ActiveVmState()) {
+                            PushElement(L, childId);
+                            ActiveVmFireElementEvent(L, "onClientGUITabSwitched", childId, 1);
+                        }
+                    }
+                    return;
+                }
+                tx += w;
+            }
+        }
+        return;
+    }
+    if (element->type == "gui-combobox") {
+        if (y < box.y + box.h) {
+            element->dropOpen = !element->dropOpen;
+            return;
+        }
+        if (element->dropOpen) {
+            const int row = static_cast<int>(std::floor((y - (box.y + box.h)) / 18.0));
+            if (row >= 0 && static_cast<size_t>(row) < element->items.size()) {
+                element->selectedItem = row;
+                element->text = element->items[static_cast<size_t>(row)];
+                element->dropOpen = false;
+                if (lua_State* L = ActiveVmState()) {
+                    PushElement(L, id);
+                    ActiveVmFireElementEvent(L, "onClientGUIComboBoxAccepted", id, 1);
+                }
+            }
+        }
+        return;
+    }
+    if (element->type == "gui-scrollbar") {
+        const double t = element->horizontal
+            ? (box.w > 0.0 ? (x - box.x) / box.w : 0.0)
+            : (box.h > 0.0 ? (y - box.y) / box.h : 0.0);
+        element->scroll = std::round(std::clamp(t, 0.0, 1.0) * 100.0);
+        if (lua_State* L = ActiveVmState()) {
+            PushElement(L, id);
+            ActiveVmFireElementEvent(L, "onClientGUIScroll", id, 1);
+        }
         return;
     }
     if (element->type != "gui-gridlist" || element->columns.empty()) return;

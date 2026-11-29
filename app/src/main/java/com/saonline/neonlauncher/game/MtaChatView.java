@@ -111,12 +111,26 @@ public final class MtaChatView extends View {
                 scrollOffset = Math.min(scrollOffset + 1, Math.max(0, lines.size() - VISIBLE_MAX_LINES));
             }
         }
-        if (chatVisible) {
-            setVisibility(VISIBLE);
+        Runnable uiUpdate = () -> {
+            if (chatVisible) {
+                setVisibility(VISIBLE);
+            }
+            invalidate();
+            removeCallbacks(tick);
+            postDelayed(tick, 400);
+        };
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            uiUpdate.run();
+        } else {
+            post(uiUpdate);
         }
-        postInvalidate();
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
         removeCallbacks(tick);
-        postDelayed(tick, 400);
+        removeCallbacks(scrollResetRunnable);
+        super.onDetachedFromWindow();
     }
 
     private final Runnable tick = new Runnable() {
@@ -234,21 +248,43 @@ public final class MtaChatView extends View {
     }
 
     static CharSequence colorize(String raw) {
-        int color = Color.rgb(172, 213, 254);
+        return colorize(raw, Color.rgb(172, 213, 254));
+    }
+
+    /**
+     * Parses MTA #RRGGBB inline color codes into run-coalesced ForegroundColorSpans,
+     * preserving the base color's alpha byte on every span (matching desktop CGraphics).
+     */
+    static CharSequence colorize(String raw, int defaultColor) {
+        if (raw == null || raw.isEmpty()) return "";
+        final int alphaMask = defaultColor & 0xFF000000;
+        int color = defaultColor;
         SpannableStringBuilder out = new SpannableStringBuilder();
+        int runStart = 0;
+        int runColor = color;
         int i = 0;
         while (i < raw.length()) {
             if (raw.charAt(i) == '#' && i + 6 < raw.length() && isHex(raw, i + 1)) {
                 try {
-                    color = Color.parseColor("#" + raw.substring(i + 1, i + 7));
+                    int rgb = Color.parseColor("#" + raw.substring(i + 1, i + 7)) & 0x00FFFFFF;
+                    int nextColor = alphaMask | rgb;
+                    if (out.length() > runStart) {
+                        out.setSpan(new ForegroundColorSpan(runColor), runStart, out.length(),
+                                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    }
+                    color = nextColor;
+                    runColor = color;
+                    runStart = out.length();
                     i += 7;
                     continue;
                 } catch (Exception ignored) {}
             }
-            int start = out.length();
             out.append(raw.charAt(i));
-            out.setSpan(new ForegroundColorSpan(color), start, start + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             i++;
+        }
+        if (out.length() > runStart) {
+            out.setSpan(new ForegroundColorSpan(runColor), runStart, out.length(),
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         return out;
     }
@@ -302,6 +338,7 @@ public final class MtaChatView extends View {
         }
 
         float y = firstLineY;
+        paint.setColor(Color.WHITE);
         for (Line line : drawList) {
             int alpha;
             if (currentOffset > 0) {
@@ -321,11 +358,11 @@ public final class MtaChatView extends View {
         }
 
         if (currentOffset > 0) {
-            paint.setAlpha(220);
             paint.setColor(Color.argb(220, 255, 200, 80));
             String indicator = "▲ +" + currentOffset;
             float textWidth = paint.measureText(indicator);
             canvas.drawText(indicator, width - textWidth - dp(12), firstLineY + lineHeight * 0.8f, paint);
+            paint.setColor(Color.WHITE);
         }
     }
 

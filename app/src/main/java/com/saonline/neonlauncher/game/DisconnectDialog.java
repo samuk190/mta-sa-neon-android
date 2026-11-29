@@ -32,6 +32,7 @@ import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.saonline.neonlauncher.BuildConfig;
 import com.saonline.neonlauncher.R;
+import com.saonline.neonlauncher.ui.FullscreenWindows;
 import org.json.JSONObject;
 
 /**
@@ -72,8 +73,9 @@ final class DisconnectDialog {
         content = new FrameLayout(activity);
         content.setBackgroundColor(Color.BLACK);
         ViewCompat.setOnApplyWindowInsetsListener(content, (view, insets) -> {
-            // The backdrop covers the cutout. Keep the page and buttons in the safe area.
-            Insets safe = insets.getInsets(WindowInsetsCompat.Type.displayCutout() | WindowInsetsCompat.Type.systemBars());
+            // The backdrop covers the cutout. Keep the page and buttons in the cutout safe area
+            // while remaining true edge-to-edge (system bars are hidden in immersive fullscreen).
+            Insets safe = insets.getInsets(WindowInsetsCompat.Type.displayCutout());
             view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
             return WindowInsetsCompat.CONSUMED;
         });
@@ -82,16 +84,11 @@ final class DisconnectDialog {
         dialog.setContentView(content, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
         Window window = dialog.getWindow();
-        WindowCompat.setDecorFitsSystemWindows(window, false);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            WindowManager.LayoutParams attrs = window.getAttributes();
-            attrs.layoutInDisplayCutoutMode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
-                    ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-                    : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-            window.setAttributes(attrs);
+        if (window != null) {
+            FullscreenWindows.apply(window, content);
+            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
+                    | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
         }
-        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
-                | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
         try {
             loadPage();
         } catch (RuntimeException error) {
@@ -99,10 +96,12 @@ final class DisconnectDialog {
             showNativeActions();
         }
         dialog.show();
-        window.setLayout(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT);
-        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, content);
-        controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-        controller.hide(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.ime());
+        if (window != null) {
+            window.setLayout(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT);
+            FullscreenWindows.apply(window, content);
+            WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, content);
+            controller.hide(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.ime());
+        }
         ViewCompat.requestApplyInsets(content);
     }
 

@@ -121,7 +121,7 @@ object ServerQuery {
     private class Reader(val b: ByteArray, val len: Int) {
         var i = 4
         fun readString(): ByteArray? {
-            if (i <= len && i < b.size) {
+            if (i < len && i < b.size) {
                 val n = b[i].toInt() and 0xFF
                 if (i + n <= len && n > 0) {
                     val out = b.copyOfRange(i + 1, i + n)

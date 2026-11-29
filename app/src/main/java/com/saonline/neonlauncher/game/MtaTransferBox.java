@@ -55,6 +55,8 @@ public final class MtaTransferBox extends View {
     private long iconTime;
 
     private final Runnable autoHideRunnable = () -> {
+        done = 0;
+        total = 0;
         setVisibility(GONE);
     };
 
@@ -87,6 +89,8 @@ public final class MtaTransferBox extends View {
     public void setProgress(long downloaded, long totalBytes) {
         removeCallbacks(autoHideRunnable);
         if (totalBytes <= 0) {
+            done = 0;
+            total = 0;
             setVisibility(GONE);
             return;
         }
@@ -114,9 +118,23 @@ public final class MtaTransferBox extends View {
     }
 
     @Override
+    protected void onDetachedFromWindow() {
+        removeCallbacks(autoHideRunnable);
+        done = 0;
+        total = 0;
+        for (int i = 0; i < icons.length; ++i) {
+            if (icons[i] != null) {
+                icons[i].recycle();
+                icons[i] = null;
+            }
+        }
+        super.onDetachedFromWindow();
+    }
+
+    @Override
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
-        if (total <= 0) return;
+        if (total <= 0 || getVisibility() != VISIBLE || getWidth() <= 0 || getHeight() <= 0) return;
         float width = Math.min(boxWidth, getWidth() - SPACER);
         float left = (getWidth() - width) * 0.5f;
         float top = getHeight() * 0.85f - HEIGHT * 0.5f;
@@ -164,7 +182,7 @@ public final class MtaTransferBox extends View {
             iconIndex = (iconIndex + 1) % ICON_COUNT;
         }
         Bitmap icon = icons[iconIndex];
-        if (icon != null) {
+        if (icon != null && !icon.isRecycled()) {
             float iconTop = barTop + (barHeight - ICON) * 0.5f;
             rect.set(start, iconTop, start + ICON, iconTop + ICON);
             fill.setAlpha(alpha);
@@ -175,6 +193,8 @@ public final class MtaTransferBox extends View {
         canvas.drawText(hint, start + ICON + iconTextGap, infoY, info);
 
         // Keep the icon moving while the box is up (desktop DoPulse, every 50 ms).
-        postInvalidateDelayed(ICON_MILLIS);
+        if (getVisibility() == VISIBLE && total > 0) {
+            postInvalidateDelayed(ICON_MILLIS);
+        }
     }
 }

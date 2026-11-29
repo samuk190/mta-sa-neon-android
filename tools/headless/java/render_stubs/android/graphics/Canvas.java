@@ -5,9 +5,15 @@ public class Canvas {
     public final java.util.List<TextDraw> texts = new java.util.ArrayList<>();
     public final java.util.List<RectF> clips = new java.util.ArrayList<>();
     public static final java.util.List<RectDraw> rectangles = new java.util.ArrayList<>();
+    public static final java.util.List<BitmapDraw> bitmaps = new java.util.ArrayList<>();
     public static final class RectDraw {
         public boolean target;
         public float left,top,right,bottom;
+    }
+    public static final class BitmapDraw {
+        public float left,top,right,bottom,scaleX,scaleY;
+        public int alpha;
+        public Object colorFilter;
     }
     public static final class TextDraw {
         public String value;
@@ -27,7 +33,15 @@ public class Canvas {
     public void restore() { float[] value=saved.pop(); x=value[0]; y=value[1]; scaleX=value[2];scaleY=value[3]; }
     public void translate(float deltaX,float deltaY) { x+=deltaX*scaleX; y+=deltaY*scaleY; }
     public void scale(float x,float y) { scaleX*=x;scaleY*=y; }
+    public void scale(float sx,float sy,float px,float py) { scaleX*=sx; scaleY*=sy; }
     public void rotate(float angle,float x,float y) {}
+    public void drawBitmap(Bitmap bitmap, Rect src, RectF dst, Paint paint) {
+        BitmapDraw draw = new BitmapDraw();
+        draw.left = dst.left; draw.top = dst.top; draw.right = dst.right; draw.bottom = dst.bottom;
+        draw.scaleX = scaleX; draw.scaleY = scaleY;
+        draw.alpha = paint.alpha; draw.colorFilter = paint.colorFilter;
+        bitmaps.add(draw);
+    }
     public boolean clipRect(float l,float t,float r,float b) { RectF clip=new RectF(); clip.set(l,t,r,b); clips.add(clip); return true; }
     public void recordText() { textY.add(y); }
     public void recordText(String value,int width,android.text.Layout.Alignment alignment,float size,Typeface face,int lines) {

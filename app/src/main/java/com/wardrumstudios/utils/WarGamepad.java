@@ -31,10 +31,15 @@ public class WarGamepad extends com.wardrumstudios.utils.WarBilling {
     private static final int BIT_L3 = 1 << 12;
     private static final int BIT_R3 = 1 << 13;
 
+    private static final int DPAD_MASK = BIT_DPAD_UP | BIT_DPAD_DOWN | BIT_DPAD_LEFT | BIT_DPAD_RIGHT;
+
     private final Object gamepadLock = new Object();
     private final int[] gamepadDeviceIds = new int[] { -1, -1, -1, -1 };
     private final int[] gamepadButtons = new int[MAX_GAMEPADS];
+    private final int[] gamepadKeyDpad = new int[MAX_GAMEPADS];
+    private final int[] gamepadHatDpad = new int[MAX_GAMEPADS];
     private final float[][] gamepadAxes = new float[MAX_GAMEPADS][NUM_AXES];
+    private final float[][] gamepadDigitalTriggers = new float[MAX_GAMEPADS][2];
     private long lastDeviceScanMs = 0L;
 
     private static boolean isGamepadSource(int source) {
@@ -61,6 +66,10 @@ public class WarGamepad extends com.wardrumstudios.utils.WarBilling {
             if (gamepadDeviceIds[i] == -1 || InputDevice.getDevice(gamepadDeviceIds[i]) == null) {
                 gamepadDeviceIds[i] = deviceId;
                 gamepadButtons[i] = 0;
+                gamepadKeyDpad[i] = 0;
+                gamepadHatDpad[i] = 0;
+                gamepadDigitalTriggers[i][0] = 0.0f;
+                gamepadDigitalTriggers[i][1] = 0.0f;
                 for (int a = 0; a < NUM_AXES; a++) gamepadAxes[i][a] = 0.0f;
                 return i;
             }
@@ -94,6 +103,10 @@ public class WarGamepad extends com.wardrumstudios.utils.WarBilling {
             if (gamepadDeviceIds[i] != -1 && InputDevice.getDevice(gamepadDeviceIds[i]) == null) {
                 gamepadDeviceIds[i] = -1;
                 gamepadButtons[i] = 0;
+                gamepadKeyDpad[i] = 0;
+                gamepadHatDpad[i] = 0;
+                gamepadDigitalTriggers[i][0] = 0.0f;
+                gamepadDigitalTriggers[i][1] = 0.0f;
                 for (int a = 0; a < NUM_AXES; a++) gamepadAxes[i][a] = 0.0f;
             }
         }
@@ -144,10 +157,18 @@ public class WarGamepad extends com.wardrumstudios.utils.WarBilling {
             int slot = findOrRegisterSlotLocked(event.getDeviceId());
             if (slot < 0) return false;
             if (bit != 0) {
-                if (down) gamepadButtons[slot] |= bit;
-                else gamepadButtons[slot] &= ~bit;
+                if ((bit & DPAD_MASK) != 0) {
+                    if (down) gamepadKeyDpad[slot] |= bit;
+                    else gamepadKeyDpad[slot] &= ~bit;
+                    gamepadButtons[slot] = (gamepadButtons[slot] & ~DPAD_MASK) | gamepadKeyDpad[slot] | gamepadHatDpad[slot];
+                } else {
+                    if (down) gamepadButtons[slot] |= bit;
+                    else gamepadButtons[slot] &= ~bit;
+                }
             } else if (triggerAxis >= 0) {
-                gamepadAxes[slot][triggerAxis] = down ? 1.0f : 0.0f;
+                float val = down ? 1.0f : 0.0f;
+                gamepadDigitalTriggers[slot][triggerAxis - 4] = val;
+                gamepadAxes[slot][triggerAxis] = val;
             }
             if (slot == 0) notifyPrimaryGamepadLocked();
         }
@@ -167,18 +188,18 @@ public class WarGamepad extends com.wardrumstudios.utils.WarBilling {
 
             float lt = Math.max(event.getAxisValue(MotionEvent.AXIS_LTRIGGER), event.getAxisValue(MotionEvent.AXIS_BRAKE));
             float rt = Math.max(event.getAxisValue(MotionEvent.AXIS_RTRIGGER), event.getAxisValue(MotionEvent.AXIS_GAS));
-            gamepadAxes[slot][4] = lt >= TRIGGER_DEADZONE ? Math.min(1.0f, lt) : 0.0f;
-            gamepadAxes[slot][5] = rt >= TRIGGER_DEADZONE ? Math.min(1.0f, rt) : 0.0f;
+            gamepadAxes[slot][4] = Math.max(gamepadDigitalTriggers[slot][0], lt >= TRIGGER_DEADZONE ? Math.min(1.0f, lt) : 0.0f);
+            gamepadAxes[slot][5] = Math.max(gamepadDigitalTriggers[slot][1], rt >= TRIGGER_DEADZONE ? Math.min(1.0f, rt) : 0.0f);
 
             float hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X);
             float hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y);
-            int dpadMask = BIT_DPAD_UP | BIT_DPAD_DOWN | BIT_DPAD_LEFT | BIT_DPAD_RIGHT;
             int hatBits = 0;
             if (hatX < -0.5f) hatBits |= BIT_DPAD_LEFT;
             else if (hatX > 0.5f) hatBits |= BIT_DPAD_RIGHT;
             if (hatY < -0.5f) hatBits |= BIT_DPAD_UP;
             else if (hatY > 0.5f) hatBits |= BIT_DPAD_DOWN;
-            gamepadButtons[slot] = (gamepadButtons[slot] & ~dpadMask) | hatBits;
+            gamepadHatDpad[slot] = hatBits;
+            gamepadButtons[slot] = (gamepadButtons[slot] & ~DPAD_MASK) | gamepadKeyDpad[slot] | gamepadHatDpad[slot];
             if (slot == 0) notifyPrimaryGamepadLocked();
         }
         return true;

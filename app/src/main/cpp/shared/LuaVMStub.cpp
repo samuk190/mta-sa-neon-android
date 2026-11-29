@@ -168,10 +168,11 @@ static lua_State* ResourceVm(uint32_t generation) {
 // Touches from the Android UI thread, applied on the VM thread in pumpDx (desktop: CClientGame mouse
 // handling fires onClientClick only while the cursor is showing). action: 0 down, 1 up, 2 move.
 struct CursorEvent { int action = 0; float x = 0, y = 0; };
+struct WheelEvent { int upOrDown = 0; float x = 0, y = 0; };
 // Soft-keyboard edits from the UI thread. text is inserted after backspaces.
 struct ScriptInput { std::string text; int backspaces = 0; std::string key; };
 static std::mutex g_inputMutex;
-using UiInput = std::variant<CursorEvent, ScriptInput, NativeWeaponFire>;
+using UiInput = std::variant<CursorEvent, WheelEvent, ScriptInput, NativeWeaponFire>;
 static std::vector<UiInput> g_inputQueue;
 // The IME action button asked to leave the field. Holds the keyboard closed until the next tap.
 static bool g_imeDismissed = false;
@@ -3166,6 +3167,8 @@ static uint32_t g_guiHover = 0;        // widget currently hovered by cursor
 static uint32_t g_guiLastPress = 0;    // for double clicks
 static uint64_t g_guiLastPressMs = 0;
 static uint64_t g_rootLastClickMs = 0;
+static float g_rootLastClickX = 0.f;
+static float g_rootLastClickY = 0.f;
 
 static void FireGuiMouseEvent(const char* name, uint32_t widget, const char* state, double x, double y,
                               const char* minClient = nullptr) {
@@ -3220,12 +3223,13 @@ static void ApplyCursorEvent(const CursorEvent& ev) {
     g_cursorX = ev.x;
     g_cursorY = ev.y;
     // Mouse-down activates the widget under the cursor (CEGUI). A gui-edit takes
-    // the soft keyboard; a tap anywhere else blurs the edit that had it.
+    // the soft keyboard; a tap anywhere else blurs the edit (or gui-browser) that had it.
     if (ev.action == 0) {
         g_imeDismissed = false;
         const uint32_t hit = GuiPick(ev.x, ev.y);
         if (GuiIsEdit(hit)) GuiSetFocused(hit);
         else if (GuiFocusedEdit()) GuiSetFocused(0);
+        if (!GuiIsBrowser(hit) && BrowserFocusedId() != 0) BrowserFocusFromGui(0);
     }
     lua_State* L = g_dx.L;
     if (ev.action == 2) {
@@ -3280,8 +3284,13 @@ static void ApplyCursorEvent(const CursorEvent& ev) {
     fireHandlers("onClientClick", 8, ClientRootElement());
     if (ev.action == 0) {
         const uint64_t now = DxNow();
-        const bool dbl = (g_rootLastClickMs != 0 && now - g_rootLastClickMs <= kGuiDoubleClickMs);
+        const float dx = ev.x - g_rootLastClickX;
+        const float dy = ev.y - g_rootLastClickY;
+        const bool nearPrev = std::hypot(dx, dy) <= 16.0f;
+        const bool dbl = (g_rootLastClickMs != 0 && now - g_rootLastClickMs <= kGuiDoubleClickMs && nearPrev);
         g_rootLastClickMs = dbl ? 0 : now;
+        g_rootLastClickX = ev.x;
+        g_rootLastClickY = ev.y;
         if (dbl) {
             lua_pushstring(L, "left");
             lua_pushnumber(L, ev.x);
@@ -3517,6 +3526,7 @@ std::string LuaVMStub::pumpDx(bool renderFrame) {
     }
     for (const auto& input : inputs) {
         if (const auto* touch = std::get_if<CursorEvent>(&input)) ApplyCursorEvent(*touch);
+        else if (const auto* wheel = std::get_if<WheelEvent>(&input)) ActiveVmOnMouseWheel(wheel->upOrDown, wheel->x, wheel->y);
         else if (const auto* keyboard = std::get_if<ScriptInput>(&input)) ApplyScriptInput(*keyboard);
         else {
             const auto& shot = std::get<NativeWeaponFire>(input);
@@ -4214,6 +4224,10 @@ void ActiveVmQueueCursor(int action, float x, float y) {
         }
     }
     if (g_inputQueue.size() < 320) g_inputQueue.emplace_back(CursorEvent{action, x, y});
+}
+void ActiveVmQueueMouseWheel(int upOrDown, float x, float y) {
+    std::lock_guard lock(g_inputMutex);
+    if (g_inputQueue.size() < 320) g_inputQueue.emplace_back(WheelEvent{upOrDown, x, y});
 }
 // onClientTransferBoxProgressChange(downloadedSizeTotal, downloadTotalBytes) and
 // onClientTransferBoxVisibilityChange(isVisible) on the root, source the root

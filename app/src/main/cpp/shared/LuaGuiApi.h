@@ -73,6 +73,8 @@ uint32_t GuiCreateBrowserHost(double x, double y, double w, double h, bool relat
                               uint32_t browserId);
 // Returns the linked browser element id for a gui-browser widget, or 0.
 uint32_t GuiGetBrowserId(uint32_t guiId);
+// True when id is a visible, enabled gui-browser widget.
+bool GuiIsBrowser(uint32_t id);
 // True when id is a visible, enabled gui-edit or gui-memo (accepts keyboard input).
 bool GuiIsEdit(uint32_t id);
 // The focused edit/memo when it is still visible and enabled, otherwise 0.

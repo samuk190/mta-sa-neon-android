@@ -48,13 +48,12 @@ public final class ConnectionLoadingView extends View {
     private float segEnd = -1f;
     private long animStart;
     private boolean active;
+    private int bottomCutoutInset;
 
     public ConnectionLoadingView(Context context, String gameDirectory) {
         super(context);
         this.gameDirectory = gameDirectory;
         setClickable(true);   // the screen covers the game; touches stay here
-        // Above every overlay added to the content frame (chat button, DX overlay, transfer box).
-        setTranslationZ(10000f);
         setVisibility(GONE);
         text.setColor(0xFFE4D29F);
         Typeface face = null;
@@ -112,6 +111,20 @@ public final class ConnectionLoadingView extends View {
 
     public boolean isActive() {
         return active;
+    }
+
+    public void setBottomCutoutInset(int bottomPx) {
+        int clamped = Math.max(0, bottomPx);
+        if (bottomCutoutInset != clamped) {
+            bottomCutoutInset = clamped;
+            if (active) invalidate();
+        }
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        end();
+        super.onDetachedFromWindow();
     }
 
     private File gameFile(String relative) {
@@ -206,7 +219,7 @@ public final class ConnectionLoadingView extends View {
         final float barWidth = Math.min(vw * 0.42f, 720f * uiScale);
         final float barHeight = Math.max(7f, 10f * uiScale);
         final float barX = (vw - barWidth) * 0.5f;
-        final float barY = vh - 62f * uiScale;
+        final float barY = vh - bottomCutoutInset - 62f * uiScale;
         final float textScale = 0.68f * uiScale;
 
         if (!status.isEmpty()) {

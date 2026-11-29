@@ -72,8 +72,12 @@ class AddFavoriteDialog : DialogFragment() {
                 val window = requireNotNull(popup.window)
                 val metrics = resources.displayMetrics
                 val config = resources.configuration
-                val width = minOf(resources.getDimensionPixelSize(R.dimen.quick_connect_max_width),
-                    (config.screenWidthDp * metrics.density).toInt() - 2 * resources.getDimensionPixelSize(R.dimen.screen_padding))
+                val availableWidth = (config.screenWidthDp * metrics.density).toInt() -
+                    2 * resources.getDimensionPixelSize(R.dimen.screen_padding)
+                val width = minOf(
+                    resources.getDimensionPixelSize(R.dimen.quick_connect_max_width),
+                    maxOf((280 * metrics.density).toInt(), availableWidth)
+                )
                 window.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT)
                 if (width / metrics.density / config.fontScale >= 420) {
                     binding.root.orientation = LinearLayout.HORIZONTAL
@@ -86,10 +90,7 @@ class AddFavoriteDialog : DialogFragment() {
                         topMargin = 0
                     }
                 }
-                WindowCompat.getInsetsController(window, panel.root).apply {
-                    systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                    hide(WindowInsetsCompat.Type.systemBars())
-                }
+                FullscreenWindows.apply(window, panel.root)
             }
             return popup
         }
@@ -101,6 +102,7 @@ class AddFavoriteDialog : DialogFragment() {
             .setPositiveButton(R.string.add_server, null)
             .create()
         dialog.setOnShowListener {
+            dialog.window?.let { FullscreenWindows.apply(it, binding.root) }
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { submit() }
         }
         return dialog

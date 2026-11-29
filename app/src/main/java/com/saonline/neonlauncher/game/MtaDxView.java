@@ -18,16 +18,24 @@ import android.text.TextPaint;
 import android.view.View;
 
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /** Draws the rectangles, text, and images produced by client resource scripts. */
 public final class MtaDxView extends View {
+    private static final int MAX_IMAGE_CACHE = 192;
     private final DxFrameQueue frames = new DxFrameQueue(200000);
     // Desktop dxDrawRectangle is a sharp pixel quad. Anti-alias insets the edge
     // by a fraction of a pixel, so borders look pulled inside the box.
     private final Paint fill = new Paint();
     private final Paint image = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final TextPaint text = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-    private final HashMap<String, Bitmap> images = new HashMap<>();
+    private final LinkedHashMap<String, Bitmap> images = new LinkedHashMap<String, Bitmap>(32, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Bitmap> eldest) {
+            return size() > MAX_IMAGE_CACHE;
+        }
+    };
     private final Rect source = new Rect();
     private final RectF destination = new RectF();
     // dxDrawLine and the line and point primitives.
@@ -103,7 +111,13 @@ public final class MtaDxView extends View {
         void onCursor(int action, float x, float y);
     }
 
+    /** Receives mouse wheel ticks while a script has the cursor shown. */
+    public interface WheelListener {
+        void onWheel(int upOrDown, float x, float y);
+    }
+
     private CursorListener cursorListener;
+    private WheelListener wheelListener;
     private boolean cursorShown;
     // Each frame carries the logical viewport that produced its coordinates.
     // Offscreen bitmaps keep their own pixel dimensions and are never DPI-scaled here.
@@ -112,8 +126,9 @@ public final class MtaDxView extends View {
     private float keyboardScale = 1f;
 
     void setKeyboardScale(float scale) {
-        if (keyboardScale == scale) return;
-        keyboardScale = scale;
+        float clamped = Float.isFinite(scale) ? Math.max(0.1f, Math.min(1f, scale)) : 1f;
+        if (keyboardScale == clamped) return;
+        keyboardScale = clamped;
         invalidate();
     }
 
@@ -123,6 +138,10 @@ public final class MtaDxView extends View {
 
     public void setCursorListener(CursorListener listener) {
         cursorListener = listener;
+    }
+
+    public void setWheelListener(WheelListener listener) {
+        wheelListener = listener;
     }
 
     /** True while the last frame had the cursor showing (a script panel owns the touch). */
@@ -162,6 +181,29 @@ public final class MtaDxView extends View {
             return true;
         }
         return super.onHoverEvent(event);
+    }
+
+    @Override
+    public boolean onGenericMotionEvent(android.view.MotionEvent event) {
+        if (cursorShown && wheelListener != null
+                && event.isFromSource(android.view.InputDevice.SOURCE_MOUSE)
+                && event.getActionMasked() == android.view.MotionEvent.ACTION_SCROLL) {
+            float vscroll = event.getAxisValue(android.view.MotionEvent.AXIS_VSCROLL);
+            if (vscroll != 0f) {
+                float x = InterfaceScale.toLogical((event.getX() - keyboardOffsetX()) / keyboardScale, getWidth(), viewportWidth);
+                float y = InterfaceScale.toLogical(event.getY() / keyboardScale, getHeight(), viewportHeight);
+                wheelListener.onWheel(vscroll > 0f ? 1 : -1, x, y);
+                return true;
+            }
+        }
+        return super.onGenericMotionEvent(event);
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        images.clear();
+        targetCanvases.clear();
+        super.onDetachedFromWindow();
     }
 
     private void forwardCursor(int action, android.view.MotionEvent event) {
@@ -431,8 +473,8 @@ public final class MtaDxView extends View {
                 } catch (OutOfMemoryError error) {
                     return;
                 }
-                Bitmap old = MEMORY.put(name, existing);
-                if (old != null) old.recycle();
+                // Leave the previous bitmap to GC rather than recycling it while onDraw may hold a reference.
+                MEMORY.put(name, existing);
             }
             bitmap = existing;
             COPYING.add(name);
@@ -514,7 +556,8 @@ public final class MtaDxView extends View {
         synchronized (MEMORY) {
             for (String name : new String[] {"rt:" + id, "tx:" + id}) {
                 Bitmap bitmap = MEMORY.remove(name);
-                if (bitmap != null) bitmap.recycle();
+                // Do not recycle a bitmap that still has an asynchronous PixelCopy in flight.
+                if (bitmap != null && !COPYING.contains(name)) bitmap.recycle();
             }
         }
     }
@@ -669,15 +712,32 @@ public final class MtaDxView extends View {
         }
         if (source.isEmpty()) return;
         int color = (int) l(p[8]);
-        image.setColorFilter(color == 0xFFFFFFFF
+        int alpha = (color >>> 24) & 0xFF;
+        int rgb = color & 0x00FFFFFF;
+        image.setAlpha(alpha);
+        image.setColorFilter(rgb == 0x00FFFFFF
                 ? null
-                : new PorterDuffColorFilter(color, PorterDuff.Mode.MULTIPLY));
-        destination.set(x, y, x + w, y + h);
+                : new PorterDuffColorFilter(0xFF000000 | rgb, PorterDuff.Mode.MULTIPLY));
+        boolean flipX = w < 0f;
+        boolean flipY = h < 0f;
+        float absW = Math.abs(w);
+        float absH = Math.abs(h);
+        float drawX = flipX ? x + w : x;
+        float drawY = flipY ? y + h : y;
+        destination.set(drawX, drawY, drawX + absW, drawY + absH);
         float rotation = f(p[9]);
         canvas.save();
-        if (rotation != 0f) canvas.rotate(rotation, x + w * 0.5f + f(p[10]), y + h * 0.5f + f(p[11]));
-        canvas.drawBitmap(bitmap, source, destination, image);
-        canvas.restore();
+        try {
+            if (rotation != 0f) canvas.rotate(rotation, x + w * 0.5f + f(p[10]), y + h * 0.5f + f(p[11]));
+            if (flipX || flipY) {
+                canvas.scale(flipX ? -1f : 1f, flipY ? -1f : 1f, drawX + absW * 0.5f, drawY + absH * 0.5f);
+            }
+            canvas.drawBitmap(bitmap, source, destination, image);
+        } finally {
+            canvas.restore();
+            image.setAlpha(255);
+            image.setColorFilter(null);
+        }
     }
 
     private Bitmap bitmapFor(String path) {
@@ -689,12 +749,16 @@ public final class MtaDxView extends View {
         }
         Bitmap cached = images.get(path);
         if (cached != null) return cached.isRecycled() ? null : cached;
-        BitmapFactory.Options options = new BitmapFactory.Options();
-        options.inScaled = false;
-        options.inPreferredConfig = Bitmap.Config.ARGB_8888;
-        Bitmap decoded = BitmapFactory.decodeFile(path, options);
-        if (decoded != null) images.put(path, decoded);
-        return decoded;
+        try {
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inScaled = false;
+            options.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            Bitmap decoded = BitmapFactory.decodeFile(path, options);
+            if (decoded != null) images.put(path, decoded);
+            return decoded;
+        } catch (OutOfMemoryError | RuntimeException error) {
+            return null;
+        }
     }
 
     private void drawRect(Canvas canvas, String body) {
@@ -726,11 +790,12 @@ public final class MtaDxView extends View {
         float bottom = (float) Math.floor(f(p[3]));
         if (!(right > x && bottom > y)) return;
         float scale = f(p[4]);
-        text.setColor((int) l(p[5]));
+        int color = (int) l(p[5]);
+        text.setColor(color);
         // Text measurement and drawing share logical pixels; the screen canvas applies DPI.
         // Desktop draws the default font at 15 px times the scale (CGraphics fontInfos).
         text.setTextSize(textBase * scale);
-        CharSequence shown = "1".equals(p[6]) ? MtaChatView.colorize(p[7]) : p[7];
+        CharSequence shown = "1".equals(p[6]) ? MtaChatView.colorize(p[7], color) : p[7];
         int width = DxTextLayout.width(right - x);
         StaticLayout layout = StaticLayout.Builder.obtain(shown, 0, shown.length(), text, width)
                 .setIncludePad(false).setMaxLines(3).build();
@@ -793,11 +858,12 @@ public final class MtaDxView extends View {
             x = (float) Math.floor(x); y = (float) Math.floor(y);
             right = (float) Math.floor(right); bottom = (float) Math.floor(bottom);
         }
-        text.setColor((int) l(p[6]));
+        int color = (int) l(p[6]);
+        text.setColor(color);
         text.setTextSize(textBase * scaleY);
         boolean coded = "1".equals(p[7]);
         String decoded = DxTextLayout.decode(p[17]).replace("\r\n", "\n").replace('\r', '\n');
-        CharSequence shown = coded ? MtaChatView.colorize(decoded) : decoded;
+        CharSequence shown = coded ? MtaChatView.colorize(decoded, color) : decoded;
         // CGraphics::DrawStringQueued splits coded text itself; clip and word
         // break apply to the ordinary-text path only.
         boolean wrap = !coded && "1".equals(p[11]);

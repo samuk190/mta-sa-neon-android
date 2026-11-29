@@ -8176,6 +8176,140 @@ int main(int argc, char** argv) {
             CHECK(bigFrame.size() > 26000);
             RunLua(vm, "batch-g-big-off", "_G._gDrawBig = false");
         }
+
+        // Batch H: CEGUI interactive widgets (checkbox, radiobutton, tabpanel, combobox,
+        // scrollbar, scrollpane wheel), queued mouse wheel, browser blur on outside click,
+        // and root double-click spatial threshold.
+        {
+            RunLua(vm, "batch-h-setup", R"LUA(
+                showCursor(true)
+                _G._hWin = guiCreateWindow(10, 10, 400, 320, "H", false)
+                _G._hCheck = guiCreateCheckBox(10, 30, 120, 20, "Opt", false, false, _G._hWin)
+                _G._hRadioA = guiCreateRadioButton(10, 60, 100, 20, "A", false, _G._hWin)
+                _G._hRadioB = guiCreateRadioButton(120, 60, 100, 20, "B", false, _G._hWin)
+
+                _G._hTabs = guiCreateTabPanel(10, 90, 220, 80, false, _G._hWin)
+                _G._hTab1 = guiCreateTab("One", _G._hTabs)
+                _G._hTab2 = guiCreateTab("Two", _G._hTabs)
+                _G._hTabSwitches = 0
+                addEventHandler("onClientGUITabSwitched", _G._hTab2, function(selectedTab)
+                    if selectedTab == _G._hTab2 then _G._hTabSwitches = _G._hTabSwitches + 1 end
+                end)
+
+                _G._hCombo = guiCreateComboBox(240, 30, 130, 24, "Pick", false, _G._hWin)
+                guiComboBoxAddItem(_G._hCombo, "Alpha")
+                guiComboBoxAddItem(_G._hCombo, "Beta")
+                _G._hComboAccepted = 0
+                addEventHandler("onClientGUIComboBoxAccepted", _G._hCombo, function(cb)
+                    if cb == _G._hCombo then _G._hComboAccepted = _G._hComboAccepted + 1 end
+                end)
+
+                _G._hScroll = guiCreateScrollBar(10, 185, 200, 18, true, false, _G._hWin)
+                _G._hScrollEvents = 0
+                addEventHandler("onClientGUIScroll", _G._hScroll, function(sb)
+                    if sb == _G._hScroll then _G._hScrollEvents = _G._hScrollEvents + 1 end
+                end)
+
+                _G._hPane = guiCreateScrollPane(10, 215, 180, 80, false, _G._hWin)
+                _G._hPaneBtn = guiCreateButton(5, 5, 120, 30, "InPane", false, _G._hPane)
+
+                _G._hBrowserGui = guiCreateBrowser(240, 150, 120, 80, true, false, false, _G._hWin)
+                _G._hBrowser = guiGetBrowser(_G._hBrowserGui)
+                _G._hBrowserId = _G._hBrowser.id
+
+                _G._hRootDblClicks = 0
+                addEventHandler("onClientDoubleClick", root, function()
+                    _G._hRootDblClicks = _G._hRootDblClicks + 1
+                end)
+                _G._hReady = true
+            )LUA");
+            RunLua(vm, "batch-h-ready", "assert(_G._hReady == true)");
+
+            // 1. Checkbox click toggles selection on and off.
+            WorldRPG::Script::ActiveVmQueueCursor(0, 30.f, 45.f);
+            WorldRPG::Script::ActiveVmQueueCursor(1, 30.f, 45.f);
+            WorldRPG::Script::ActiveVmPump(false);
+            RunLua(vm, "batch-h-check-on", "assert(guiCheckBoxGetSelected(_G._hCheck) == true, 'checkbox toggled on')");
+            WorldRPG::Script::ActiveVmQueueCursor(0, 30.f, 45.f);
+            WorldRPG::Script::ActiveVmQueueCursor(1, 30.f, 45.f);
+            WorldRPG::Script::ActiveVmPump(false);
+            RunLua(vm, "batch-h-check-off", "assert(guiCheckBoxGetSelected(_G._hCheck) == false, 'checkbox toggled off')");
+
+            // 2. Radio button click selects target and clears sibling radio buttons.
+            WorldRPG::Script::ActiveVmQueueCursor(0, 30.f, 75.f);
+            WorldRPG::Script::ActiveVmQueueCursor(1, 30.f, 75.f);
+            WorldRPG::Script::ActiveVmPump(false);
+            RunLua(vm, "batch-h-radio-a", "assert(guiRadioButtonGetSelected(_G._hRadioA) == true and guiRadioButtonGetSelected(_G._hRadioB) == false)");
+            WorldRPG::Script::ActiveVmQueueCursor(0, 145.f, 75.f);
+            WorldRPG::Script::ActiveVmQueueCursor(1, 145.f, 75.f);
+            WorldRPG::Script::ActiveVmPump(false);
+            RunLua(vm, "batch-h-radio-b", "assert(guiRadioButtonGetSelected(_G._hRadioA) == false and guiRadioButtonGetSelected(_G._hRadioB) == true)");
+
+            // 3. TabPanel click on second tab header switches active tab & fires onClientGUITabSwitched.
+            // Tab1 ("One") width = 12 + 3*8 = 36 -> Tab2 starts at x = (10+10) + 36 = 56, y = 10+90 = 100.
+            WorldRPG::Script::ActiveVmQueueCursor(0, 68.f, 108.f);
+            WorldRPG::Script::ActiveVmQueueCursor(1, 68.f, 108.f);
+            WorldRPG::Script::ActiveVmPump(false);
+            RunLua(vm, "batch-h-tab", "assert(guiGetSelectedTab(_G._hTabs) == _G._hTab2 and _G._hTabSwitches == 1, 'tab switched by click')");
+
+            // 4. ComboBox header click opens drop list; second row click selects "Beta" & fires onClientGUIComboBoxAccepted.
+            // ComboBox screen rect: x=250, y=40, w=130, h=24. Row 0: y=[64,82), Row 1: y=[82,100).
+            WorldRPG::Script::ActiveVmQueueCursor(0, 270.f, 50.f);
+            WorldRPG::Script::ActiveVmQueueCursor(1, 270.f, 50.f);
+            WorldRPG::Script::ActiveVmPump(false);
+            RunLua(vm, "batch-h-combo-open", "assert(guiComboBoxIsOpen(_G._hCombo) == true, 'combobox opened')");
+            WorldRPG::Script::ActiveVmQueueCursor(0, 270.f, 90.f);
+            WorldRPG::Script::ActiveVmQueueCursor(1, 270.f, 90.f);
+            WorldRPG::Script::ActiveVmPump(false);
+            RunLua(vm, "batch-h-combo-select",
+                   "assert(guiComboBoxGetSelected(_G._hCombo) == 1 and guiGetText(_G._hCombo) == 'Beta' "
+                   "and guiComboBoxIsOpen(_G._hCombo) == false and _G._hComboAccepted == 1, 'combobox selected Beta')");
+
+            // 5. ScrollBar click sets scroll position and fires onClientGUIScroll; queued wheel adjusts it.
+            // ScrollBar screen rect: x=20, y=195, w=200, h=18. Click at x=120 -> 50%.
+            WorldRPG::Script::ActiveVmQueueCursor(0, 120.f, 202.f);
+            WorldRPG::Script::ActiveVmQueueCursor(1, 120.f, 202.f);
+            WorldRPG::Script::ActiveVmPump(false);
+            RunLua(vm, "batch-h-scroll-click",
+                   "assert(math.abs(guiScrollBarGetScrollPosition(_G._hScroll) - 50) <= 1 and _G._hScrollEvents == 1, 'scrollbar clicked')");
+            WorldRPG::Script::ActiveVmQueueMouseWheel(-1, 120.f, 202.f);
+            WorldRPG::Script::ActiveVmPump(false);
+            RunLua(vm, "batch-h-scroll-wheel",
+                   "assert(math.abs(guiScrollBarGetScrollPosition(_G._hScroll) - 60) <= 1 and _G._hScrollEvents == 2, 'scrollbar wheel scrolled')");
+
+            // 6. Queued wheel over a child button inside a scrollpane scrolls the parent scrollpane.
+            // Pane screen rect: x=20, y=225, w=180, h=80. Child button at x=25..145, y=230..260.
+            WorldRPG::Script::ActiveVmQueueMouseWheel(-1, 60.f, 240.f);
+            WorldRPG::Script::ActiveVmPump(false);
+            RunLua(vm, "batch-h-pane-wheel",
+                   "assert(guiScrollPaneGetVerticalScrollPosition(_G._hPane) > 0, 'scrollpane scrolled via wheel on child')");
+
+            // 7. Clicking outside a focused gui-browser blurs the browser.
+            lua_State* hL = WorldRPG::Script::ActiveVmState();
+            lua_getglobal(hL, "_hBrowserId");
+            const uint32_t hBrowserId = static_cast<uint32_t>(lua_tointeger(hL, -1));
+            lua_pop(hL, 1);
+            WorldRPG::Script::BrowserFocusFromGui(hBrowserId);
+            CHECK(WorldRPG::Script::BrowserFocusedId() == hBrowserId);
+            WorldRPG::Script::ActiveVmQueueCursor(0, 5.f, 5.f);
+            WorldRPG::Script::ActiveVmQueueCursor(1, 5.f, 5.f);
+            WorldRPG::Script::ActiveVmPump(false);
+            CHECK(WorldRPG::Script::BrowserFocusedId() == 0);
+
+            // 8. Two rapid clicks far apart must NOT fire root onClientDoubleClick,
+            // while two rapid clicks at the same spot DO fire it once.
+            RunLua(vm, "batch-h-dbl-reset", "_G._hRootDblClicks = 0");
+            WorldRPG::Script::ActiveVmQueueCursor(0, 500.f, 100.f);
+            WorldRPG::Script::ActiveVmQueueCursor(1, 500.f, 100.f);
+            WorldRPG::Script::ActiveVmQueueCursor(0, 700.f, 100.f);
+            WorldRPG::Script::ActiveVmQueueCursor(1, 700.f, 100.f);
+            WorldRPG::Script::ActiveVmPump(false);
+            RunLua(vm, "batch-h-dbl-far", "assert(_G._hRootDblClicks == 0, 'far clicks must not double-click')");
+            WorldRPG::Script::ActiveVmQueueCursor(0, 702.f, 101.f);
+            WorldRPG::Script::ActiveVmQueueCursor(1, 702.f, 101.f);
+            WorldRPG::Script::ActiveVmPump(false);
+            RunLua(vm, "batch-h-dbl-near", "assert(_G._hRootDblClicks == 1, 'near rapid click fires double-click')");
+        }
     }
 
     if (argc > 1) {

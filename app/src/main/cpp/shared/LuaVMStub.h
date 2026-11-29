@@ -118,6 +118,8 @@ void ActiveVmSetScreen(int width, int height);
 // Touch on the DX overlay while the cursor is showing. Any thread. action: 0 down, 1 up, 2 move;
 // x and y are in the logical pixels guiGetScreenSize reports.
 void ActiveVmQueueCursor(int action, float x, float y);
+// Mouse wheel tick on the DX overlay while the cursor is showing. Any thread.
+void ActiveVmQueueMouseWheel(int upOrDown, float x, float y);
 // Soft-keyboard edit from the UI thread. text is the characters inserted since the
 // previous value, backspaces is how many characters were removed before that, and
 // key is "enter" or empty. Applied on the VM thread in pumpDx.

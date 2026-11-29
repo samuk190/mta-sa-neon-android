@@ -219,6 +219,7 @@ public final class EngineHostActivity extends GTASA {
                 + logicalHeight + " density=" + density + " scale=" + interfaceScalePercent + "%");
     }
     private native void nativeCursorEvent(int action, float x, float y);
+    private native void nativeMouseWheel(int upOrDown, float x, float y);
     private native void nativeScriptInput(String text, int backspaces, String key);
     private native void nativeSoundEnded(int id);
     private native void nativeSoundLength(int id, double seconds);
@@ -231,6 +232,7 @@ public final class EngineHostActivity extends GTASA {
     private final java.util.HashMap<Integer, Float> soundSpeed = new java.util.HashMap<>();
     private final java.util.HashMap<Integer, Boolean> soundLoop = new java.util.HashMap<>();
     private final java.util.HashMap<Integer, Boolean> soundPaused = new java.util.HashMap<>();
+    private final java.util.HashMap<Integer, Integer> soundPendingSeek = new java.util.HashMap<>();
     private final java.util.HashMap<Integer, android.media.audiofx.Visualizer> soundVisualizers = new java.util.HashMap<>();
     private native boolean nativeSendChat(String text);
     private native void nativeChatInputActive(boolean active);
@@ -408,6 +410,7 @@ public final class EngineHostActivity extends GTASA {
     public void onPause() {
         foreground = false;
         releaseHardwareInput();
+        if (voiceAudioEngine != null) voiceAudioEngine.setCaptureActive(false);
         super.onPause();
     }
 
@@ -545,6 +548,16 @@ public final class EngineHostActivity extends GTASA {
         dxOverlay.setVisibility(View.INVISIBLE);
         dxOverlay.setElevation(dp(DX_ELEVATION_DP));
         dxOverlay.setCursorListener(this::onCursorTouch);
+        dxOverlay.setWheelListener((upOrDown, x, y) -> {
+            if (visible(mtaPause) || visible(settingsView) || isPlayerMapShowing()
+                    || visible(downloadPanel) || (loadingView != null && loadingView.isActive())) {
+                return;
+            }
+            nativeMouseWheel(upOrDown, x, y);
+            String key = upOrDown > 0 ? "mouse_wheel_up" : "mouse_wheel_down";
+            nativeKeyEvent(key, true);
+            nativeKeyEvent(key, false);
+        });
         dxOverlay.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             int w = right - left;
             int h = bottom - top;
@@ -693,6 +706,7 @@ public final class EngineHostActivity extends GTASA {
         layoutHud();
         layoutMtaPauseCard();
         if (settingsView != null) settingsView.setCutoutInsets(cutoutLeft, cutoutTop, cutoutRight, cutoutBottom);
+        if (loadingView != null) loadingView.setBottomCutoutInset(cutoutBottom);
         if (playerMap != null) playerMap.setCutoutInsets(cutoutLeft, cutoutTop);
         if (playerMapClose != null) {
             FrameLayout.LayoutParams closeParams = (FrameLayout.LayoutParams) playerMapClose.getLayoutParams();
@@ -1207,12 +1221,16 @@ public final class EngineHostActivity extends GTASA {
                 double durationSec = Math.max(0, ready.getDuration()) / 1000.0;
                 nativeSoundLength(id, durationSec);
                 applySoundGains(id, ready);
-                applySoundSpeed(id, ready);
                 Boolean looped = soundLoop.get(id);
                 if (looped != null) ready.setLooping(looped);
+                Integer pendingSeekMs = soundPendingSeek.remove(id);
+                if (pendingSeekMs != null) {
+                    try { ready.seekTo(pendingSeekMs); } catch (Exception ignored) {}
+                }
                 if (isStream) nativeSoundStream(id, true, durationSec, "", "");
                 if (Boolean.TRUE.equals(soundPaused.get(id))) return;
                 ready.start();
+                applySoundSpeed(id, ready);
                 attachSoundVisualizer(id, ready);
                 nativeSoundStarted(id, "play");
             });
@@ -1324,6 +1342,7 @@ public final class EngineHostActivity extends GTASA {
         soundSpeed.remove(id);
         soundLoop.remove(id);
         soundPaused.remove(id);
+        soundPendingSeek.remove(id);
         android.media.audiofx.Visualizer vis = soundVisualizers.remove(id);
         if (vis != null) {
             try { vis.setEnabled(false); vis.release(); } catch (Exception ignored) {}
@@ -1406,8 +1425,13 @@ public final class EngineHostActivity extends GTASA {
         MediaPlayer player = sounds.get(id);
         if (player == null) return;
         try {
-            if (paused) player.pause();
-            else if (!player.isPlaying()) player.start();
+            if (paused) {
+                player.pause();
+            } else if (!player.isPlaying()) {
+                player.start();
+                applySoundSpeed(id, player);
+                attachSoundVisualizer(id, player);
+            }
         } catch (Exception ignored) {}
     }
 
@@ -1420,9 +1444,16 @@ public final class EngineHostActivity extends GTASA {
             id = Integer.parseInt(body.substring(0, bar));
             seconds = Float.parseFloat(body.substring(bar + 1));
         } catch (NumberFormatException error) { return; }
+        if (!Float.isFinite(seconds)) return;
+        int targetMs = Math.max(0, (int) (seconds * 1000f));
         MediaPlayer player = sounds.get(id);
         if (player == null) return;
-        try { player.seekTo(Math.max(0, (int) (seconds * 1000f))); } catch (Exception ignored) {}
+        try {
+            player.seekTo(targetMs);
+            soundPendingSeek.remove(id);
+        } catch (IllegalStateException notPreparedYet) {
+            soundPendingSeek.put(id, targetMs);
+        } catch (Exception ignored) {}
     }
 
     private void showDisconnectDialog(String title, String message) {
@@ -2195,14 +2226,13 @@ public final class EngineHostActivity extends GTASA {
     @Override
     public void onDestroy() {
         releaseHardwareInput();
+        for (Integer id : new java.util.ArrayList<>(sounds.keySet())) stopUrlSound(Integer.toString(id));
         for (android.media.audiofx.Visualizer vis : soundVisualizers.values()) {
             try { vis.setEnabled(false); vis.release(); } catch (Exception ignored) {}
         }
         soundVisualizers.clear();
-        for (MediaPlayer mp : sounds.values()) {
-            try { mp.stop(); mp.release(); } catch (Exception ignored) {}
-        }
         sounds.clear();
+        soundPendingSeek.clear();
         if (voiceAudioEngine != null) {
             voiceAudioEngine.release();
             voiceAudioEngine = null;
@@ -2217,11 +2247,15 @@ public final class EngineHostActivity extends GTASA {
         }
         if (identityUi != null) identityUi.close();
         releaseWifiLock();
-        for (Integer id : new java.util.ArrayList<>(sounds.keySet())) stopUrlSound(Integer.toString(id));
         if (transferBox != null) transferBox.setProgress(0, 0);
         if (loadingView != null) loadingView.end();
         netRunning = false;
-        if (netThread != null) netThread.interrupt();
+        Thread net = netThread;
+        netThread = null;
+        if (net != null) {
+            net.interrupt();
+            try { net.join(500); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+        }
         try {
             nativeDestroy();
         } catch (UnsatisfiedLinkError ignored) {

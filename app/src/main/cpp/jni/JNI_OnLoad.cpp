@@ -75,6 +75,7 @@ static LastConnect g_lastConnect;
 
 // Cached JVM and GameActivity class/method references for callbacks from native threads
 static JavaVM* g_jvm = nullptr;
+static std::mutex g_activityRefMutex;
 static jobject g_gameActivityRef = nullptr;
 static jmethodID g_onConnectionStateChangeMethod = nullptr;
 static jmethodID g_onGameLineMethod = nullptr;
@@ -95,11 +96,19 @@ jstring NewJStringFromUtf8(JNIEnv* env, std::string_view text) {
     const auto wide = WorldRPG::Utf8::ToUtf16(text);
     return env->NewString(reinterpret_cast<const jchar*>(wide.data()), static_cast<jsize>(wide.size()));
 }
+
+// Acquire a thread-local reference to the live Activity so nativeDestroy() cannot
+// invalidate the global ref mid-call from another thread.
+jobject AcquireActivityRef(JNIEnv* env) {
+    if (!env) return nullptr;
+    std::lock_guard<std::mutex> lock(g_activityRefMutex);
+    return g_gameActivityRef ? env->NewLocalRef(g_gameActivityRef) : nullptr;
+}
 } // namespace
 
 namespace WorldRPG::JniBridge {
 void PostGameLine(int kind, const char* text) {
-    if (!g_jvm || !g_gameActivityRef || !g_onGameLineMethod || !text) return;
+    if (!g_jvm || !g_onGameLineMethod || !text) return;
     // NewStringUTF aborts the process on bytes that are not modified UTF-8.
     // Keep only printable ASCII so a mis-parsed packet cannot close the game.
     std::string safe;
@@ -118,19 +127,23 @@ void PostGameLine(int kind, const char* text) {
     } else if (result != JNI_OK) {
         return;
     }
-    const auto wide = Utf8::ToUtf16(text);
-    jstring jtext = env->NewString(reinterpret_cast<const jchar*>(wide.data()), static_cast<jsize>(wide.size()));
-    if (jtext) {
-        env->CallVoidMethod(g_gameActivityRef, g_onGameLineMethod, kind, jtext);
-        if (env->ExceptionCheck()) env->ExceptionClear();
-        env->DeleteLocalRef(jtext);
+    jobject activity = AcquireActivityRef(env);
+    if (activity) {
+        const auto wide = Utf8::ToUtf16(text);
+        jstring jtext = env->NewString(reinterpret_cast<const jchar*>(wide.data()), static_cast<jsize>(wide.size()));
+        if (jtext) {
+            env->CallVoidMethod(activity, g_onGameLineMethod, kind, jtext);
+            if (env->ExceptionCheck()) env->ExceptionClear();
+            env->DeleteLocalRef(jtext);
+        }
+        env->DeleteLocalRef(activity);
     }
     if (attached) g_jvm->DetachCurrentThread();
 }
 // Width of one line of text in the DX overlay font, or in a TTF file (EngineHostActivity.onNativeMeasureText).
 // The text goes over as UTF-16, because NewStringUTF aborts on bytes that are not modified UTF-8.
 float MeasureText(const std::string& utf8, float pixelSize, const std::string& fontFile, bool bold) {
-    if (!g_jvm || !g_gameActivityRef || !g_measureTextMethod) return -1.f;
+    if (!g_jvm || !g_measureTextMethod) return -1.f;
     const auto wide = WorldRPG::Utf8::ToUtf16(utf8);
     JNIEnv* env = nullptr;
     bool attached = false;
@@ -142,19 +155,23 @@ float MeasureText(const std::string& utf8, float pixelSize, const std::string& f
         return -1.f;
     }
     float width = -1.f;
-    jstring jtext = env->NewString(reinterpret_cast<const jchar*>(wide.data()), static_cast<jsize>(wide.size()));
-    if (jtext) {
-        jstring jfont = fontFile.empty() ? nullptr : NewJStringFromUtf8(env, fontFile);
-        width = env->CallFloatMethod(g_gameActivityRef, g_measureTextMethod, jtext, static_cast<jfloat>(pixelSize), jfont,
-                                     static_cast<jboolean>(bold ? JNI_TRUE : JNI_FALSE));
-        if (jfont) env->DeleteLocalRef(jfont);
-        if (env->ExceptionCheck()) {
+    jobject activity = AcquireActivityRef(env);
+    if (activity) {
+        jstring jtext = env->NewString(reinterpret_cast<const jchar*>(wide.data()), static_cast<jsize>(wide.size()));
+        if (jtext) {
+            jstring jfont = fontFile.empty() ? nullptr : NewJStringFromUtf8(env, fontFile);
+            width = env->CallFloatMethod(activity, g_measureTextMethod, jtext, static_cast<jfloat>(pixelSize), jfont,
+                                         static_cast<jboolean>(bold ? JNI_TRUE : JNI_FALSE));
+            if (jfont) env->DeleteLocalRef(jfont);
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                width = -1.f;
+            }
+            env->DeleteLocalRef(jtext);
+        } else if (env->ExceptionCheck()) {
             env->ExceptionClear();
-            width = -1.f;
         }
-        env->DeleteLocalRef(jtext);
-    } else if (env->ExceptionCheck()) {
-        env->ExceptionClear();
+        env->DeleteLocalRef(activity);
     }
     if (attached) g_jvm->DetachCurrentThread();
     return width;
@@ -185,6 +202,7 @@ struct EnvScope {
 bool TakePixels(JNIEnv* env, jintArray result, std::vector<uint32_t>& argb, unsigned& width, unsigned& height) {
     if (env->ExceptionCheck()) {
         env->ExceptionClear();
+        if (result) env->DeleteLocalRef(result);
         return false;
     }
     if (!result) return false;
@@ -221,68 +239,83 @@ jintArray ToIntArray(JNIEnv* env, const std::vector<uint32_t>& argb) {
 float FontHeight(const std::string& source, float pixelSize, bool bold) {
     EnvScope scope;
     JNIEnv* env = scope.env;
-    if (!env || !g_gameActivityRef || !g_fontHeightMethod) return -1.f;
+    if (!env || !g_fontHeightMethod) return -1.f;
+    jobject activity = AcquireActivityRef(env);
+    if (!activity) return -1.f;
     const auto wide = WorldRPG::Utf8::ToUtf16(source);
     jstring jsource = env->NewString(reinterpret_cast<const jchar*>(wide.data()), static_cast<jsize>(wide.size()));
     if (!jsource) {
         if (env->ExceptionCheck()) env->ExceptionClear();
+        env->DeleteLocalRef(activity);
         return 0.f;
     }
-    float height = env->CallFloatMethod(g_gameActivityRef, g_fontHeightMethod, jsource,
+    float height = env->CallFloatMethod(activity, g_fontHeightMethod, jsource,
                                        static_cast<jfloat>(pixelSize), static_cast<jboolean>(bold));
     if (env->ExceptionCheck()) { env->ExceptionClear(); height = 0.f; }
     env->DeleteLocalRef(jsource);
+    env->DeleteLocalRef(activity);
     return height;
 }
 
-// Pixels of an image file or of an overlay bitmap ("tx:<id>", "rt:<id>"). The name is a cache
-// path or a bitmap name, both printable ASCII.
+// Pixels of an image file or of an overlay bitmap ("tx:<id>", "rt:<id>").
 bool LoadPixels(const std::string& source, std::vector<uint32_t>& argb, unsigned& width, unsigned& height) {
-    if (!g_gameActivityRef || !g_loadPixelsMethod) return false;
+    if (!g_loadPixelsMethod) return false;
     EnvScope scope;
     JNIEnv* env = scope.env;
-    if (!env) return false;
-    jstring jsource = env->NewStringUTF(source.c_str());
+    jobject activity = AcquireActivityRef(env);
+    if (!activity) return false;
+    jstring jsource = NewJStringFromUtf8(env, source);
     if (!jsource) {
         if (env->ExceptionCheck()) env->ExceptionClear();
+        env->DeleteLocalRef(activity);
         return false;
     }
-    auto result = static_cast<jintArray>(env->CallObjectMethod(g_gameActivityRef, g_loadPixelsMethod, jsource));
+    auto result = static_cast<jintArray>(env->CallObjectMethod(activity, g_loadPixelsMethod, jsource));
     env->DeleteLocalRef(jsource);
+    env->DeleteLocalRef(activity);
     return TakePixels(env, result, argb, width, height);
 }
 
 bool DecodePixels(const char* data, size_t size, std::vector<uint32_t>& argb, unsigned& width, unsigned& height) {
-    if (!g_gameActivityRef || !g_decodePixelsMethod || !data || size == 0 || size > 0x7FFFFFFFu) return false;
+    if (!g_decodePixelsMethod || !data || size == 0 || size > 0x7FFFFFFFu) return false;
     EnvScope scope;
     JNIEnv* env = scope.env;
-    if (!env) return false;
+    jobject activity = AcquireActivityRef(env);
+    if (!activity) return false;
     jbyteArray bytes = env->NewByteArray(static_cast<jsize>(size));
     if (!bytes) {
         if (env->ExceptionCheck()) env->ExceptionClear();
+        env->DeleteLocalRef(activity);
         return false;
     }
     env->SetByteArrayRegion(bytes, 0, static_cast<jsize>(size), reinterpret_cast<const jbyte*>(data));
-    auto result = static_cast<jintArray>(env->CallObjectMethod(g_gameActivityRef, g_decodePixelsMethod, bytes));
+    auto result = static_cast<jintArray>(env->CallObjectMethod(activity, g_decodePixelsMethod, bytes));
     env->DeleteLocalRef(bytes);
+    env->DeleteLocalRef(activity);
     return TakePixels(env, result, argb, width, height);
 }
 
 bool EncodePixels(const std::vector<uint32_t>& argb, unsigned width, unsigned height, bool jpeg, int quality,
                   std::string& out) {
-    if (!g_gameActivityRef || !g_encodePixelsMethod || argb.empty() || argb.size() > 0x7FFFFFFFu) return false;
+    if (!g_encodePixelsMethod || argb.empty() || argb.size() > 0x7FFFFFFFu) return false;
     EnvScope scope;
     JNIEnv* env = scope.env;
-    if (!env) return false;
+    jobject activity = AcquireActivityRef(env);
+    if (!activity) return false;
     jintArray pixels = ToIntArray(env, argb);
-    if (!pixels) return false;
+    if (!pixels) {
+        env->DeleteLocalRef(activity);
+        return false;
+    }
     auto result = static_cast<jbyteArray>(
-        env->CallObjectMethod(g_gameActivityRef, g_encodePixelsMethod, pixels, static_cast<jint>(width),
+        env->CallObjectMethod(activity, g_encodePixelsMethod, pixels, static_cast<jint>(width),
                               static_cast<jint>(height), static_cast<jboolean>(jpeg ? JNI_TRUE : JNI_FALSE),
                               static_cast<jint>(quality)));
     env->DeleteLocalRef(pixels);
+    env->DeleteLocalRef(activity);
     if (env->ExceptionCheck()) {
         env->ExceptionClear();
+        if (result) env->DeleteLocalRef(result);
         return false;
     }
     if (!result) return false;
@@ -294,15 +327,16 @@ bool EncodePixels(const std::vector<uint32_t>& argb, unsigned width, unsigned he
 }
 
 bool StorePixels(const std::string& name, const std::vector<uint32_t>& argb, unsigned width, unsigned height) {
-    if (!g_gameActivityRef || !g_storePixelsMethod || argb.empty() || argb.size() > 0x7FFFFFFFu) return false;
+    if (!g_storePixelsMethod || argb.empty() || argb.size() > 0x7FFFFFFFu) return false;
     EnvScope scope;
     JNIEnv* env = scope.env;
-    if (!env) return false;
-    jstring jname = env->NewStringUTF(name.c_str());
+    jobject activity = AcquireActivityRef(env);
+    if (!activity) return false;
+    jstring jname = NewJStringFromUtf8(env, name);
     jintArray pixels = jname ? ToIntArray(env, argb) : nullptr;
     bool stored = false;
     if (jname && pixels) {
-        stored = env->CallBooleanMethod(g_gameActivityRef, g_storePixelsMethod, jname, pixels, static_cast<jint>(width),
+        stored = env->CallBooleanMethod(activity, g_storePixelsMethod, jname, pixels, static_cast<jint>(width),
                                         static_cast<jint>(height)) == JNI_TRUE;
         if (env->ExceptionCheck()) {
             env->ExceptionClear();
@@ -313,35 +347,39 @@ bool StorePixels(const std::string& name, const std::vector<uint32_t>& argb, uns
     }
     if (pixels) env->DeleteLocalRef(pixels);
     if (jname) env->DeleteLocalRef(jname);
+    env->DeleteLocalRef(activity);
     return stored;
 }
 // dxUpdateScreenSource: the Activity copies the game surface into the bitmap of this name.
 void CopyScreen(const std::string& name, unsigned width, unsigned height) {
-    if (!g_gameActivityRef || !g_copyScreenMethod) return;
+    if (!g_copyScreenMethod) return;
     EnvScope scope;
     JNIEnv* env = scope.env;
-    if (!env) return;
-    jstring jname = env->NewStringUTF(name.c_str());
+    jobject activity = AcquireActivityRef(env);
+    if (!activity) return;
+    jstring jname = NewJStringFromUtf8(env, name);
     if (jname) {
-        env->CallVoidMethod(g_gameActivityRef, g_copyScreenMethod, jname, static_cast<jint>(width), static_cast<jint>(height));
+        env->CallVoidMethod(activity, g_copyScreenMethod, jname, static_cast<jint>(width), static_cast<jint>(height));
         env->DeleteLocalRef(jname);
     }
     if (env->ExceptionCheck()) env->ExceptionClear();
+    env->DeleteLocalRef(activity);
 }
 
 // The overlay draws the SVG document into the bitmap of this name. The document goes over as
 // bytes because it may hold any UTF-8. 1 drawn, 0 not readable as SVG, -1 no Activity.
 int RenderSvg(const std::string& name, const std::string& xml, unsigned width, unsigned height) {
-    if (!g_gameActivityRef || !g_renderSvgMethod || xml.empty() || xml.size() > 0x7FFFFFFFu) return -1;
+    if (!g_renderSvgMethod || xml.empty() || xml.size() > 0x7FFFFFFFu) return -1;
     EnvScope scope;
     JNIEnv* env = scope.env;
-    if (!env) return -1;
-    jstring jname = env->NewStringUTF(name.c_str());
+    jobject activity = AcquireActivityRef(env);
+    if (!activity) return -1;
+    jstring jname = NewJStringFromUtf8(env, name);
     jbyteArray bytes = jname ? env->NewByteArray(static_cast<jsize>(xml.size())) : nullptr;
     int result = -1;
     if (jname && bytes) {
         env->SetByteArrayRegion(bytes, 0, static_cast<jsize>(xml.size()), reinterpret_cast<const jbyte*>(xml.data()));
-        result = env->CallIntMethod(g_gameActivityRef, g_renderSvgMethod, jname, bytes, static_cast<jint>(width),
+        result = env->CallIntMethod(activity, g_renderSvgMethod, jname, bytes, static_cast<jint>(width),
                                     static_cast<jint>(height));
         if (env->ExceptionCheck()) {
             env->ExceptionClear();
@@ -352,43 +390,49 @@ int RenderSvg(const std::string& name, const std::string& xml, unsigned width, u
     }
     if (bytes) env->DeleteLocalRef(bytes);
     if (jname) env->DeleteLocalRef(jname);
+    env->DeleteLocalRef(activity);
     return result;
 }
 
 void VoiceConfigChanged(bool enabled, uint32_t sampleRate) {
-    if (!g_gameActivityRef || !g_onVoiceConfigMethod) return;
+    if (!g_onVoiceConfigMethod) return;
     EnvScope scope;
     JNIEnv* env = scope.env;
-    if (!env) return;
-    env->CallVoidMethod(g_gameActivityRef, g_onVoiceConfigMethod,
+    jobject activity = AcquireActivityRef(env);
+    if (!activity) return;
+    env->CallVoidMethod(activity, g_onVoiceConfigMethod,
                         static_cast<jboolean>(enabled ? JNI_TRUE : JNI_FALSE),
                         static_cast<jint>(sampleRate));
     if (env->ExceptionCheck()) env->ExceptionClear();
+    env->DeleteLocalRef(activity);
 }
 
 void VoicePlaybackPcm(uint32_t playerId, const int16_t* samples, size_t sampleCount, uint32_t sampleRate) {
-    if (!g_gameActivityRef || !g_onVoicePlaybackMethod || !samples || sampleCount == 0) return;
+    if (!g_onVoicePlaybackMethod || !samples || sampleCount == 0) return;
     EnvScope scope;
     JNIEnv* env = scope.env;
-    if (!env) return;
+    jobject activity = AcquireActivityRef(env);
+    if (!activity) return;
     const jsize count = static_cast<jsize>(sampleCount);
     jshortArray arr = env->NewShortArray(count);
     if (!arr) {
         if (env->ExceptionCheck()) env->ExceptionClear();
+        env->DeleteLocalRef(activity);
         return;
     }
     env->SetShortArrayRegion(arr, 0, count, reinterpret_cast<const jshort*>(samples));
-    env->CallVoidMethod(g_gameActivityRef, g_onVoicePlaybackMethod,
+    env->CallVoidMethod(activity, g_onVoicePlaybackMethod,
                         static_cast<jint>(playerId), arr, static_cast<jint>(sampleRate));
     if (env->ExceptionCheck()) env->ExceptionClear();
     env->DeleteLocalRef(arr);
+    env->DeleteLocalRef(activity);
 }
 } // namespace WorldRPG::JniBridge
 
 /// Posts a connection-state event to the owning GameActivity. Safe to call
 /// from the GL thread or from transport callbacks (attaches when needed).
 static void PostConnectionState(bool connected, const char* message) {
-    if (!g_jvm || !g_gameActivityRef || !g_onConnectionStateChangeMethod) return;
+    if (!g_jvm || !g_onConnectionStateChangeMethod) return;
     JNIEnv* env = nullptr;
     bool attached = false;
     jint result = g_jvm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
@@ -398,11 +442,16 @@ static void PostConnectionState(bool connected, const char* message) {
     } else if (result != JNI_OK) {
         return;
     }
-    jstring jmsg = NewJStringFromUtf8(env, message ? message : "");
-    if (jmsg) {
-        env->CallVoidMethod(g_gameActivityRef, g_onConnectionStateChangeMethod,
-                            static_cast<jboolean>(connected), jmsg);
-        env->DeleteLocalRef(jmsg);
+    jobject activity = AcquireActivityRef(env);
+    if (activity) {
+        jstring jmsg = NewJStringFromUtf8(env, message ? message : "");
+        if (jmsg) {
+            env->CallVoidMethod(activity, g_onConnectionStateChangeMethod,
+                                static_cast<jboolean>(connected), jmsg);
+            if (env->ExceptionCheck()) env->ExceptionClear();
+            env->DeleteLocalRef(jmsg);
+        }
+        env->DeleteLocalRef(activity);
     }
     if (attached) g_jvm->DetachCurrentThread();
 }
@@ -538,18 +587,23 @@ Java_com_saonline_neonlauncher_game_GameActivity_nativeInit(JNIEnv* env, jobject
     if (identityCallback) state->join->SetIdentityCallback([identityCallback](uint64_t requestId, const std::string& serverId,
             const std::string& endpoint, WorldRPG::Net::NeonAuthMode mode) {
         WorldRPG::JniBridge::EnvScope scope;
-        if (!scope.env || !g_gameActivityRef) return;
-        jstring id = scope.env->NewStringUTF(serverId.c_str());
-        jstring address = scope.env->NewStringUTF(endpoint.c_str());
-        if (id && address) scope.env->CallVoidMethod(g_gameActivityRef, identityCallback, static_cast<jlong>(requestId), id, address, static_cast<jint>(mode));
+        jobject activity = AcquireActivityRef(scope.env);
+        if (!activity) return;
+        jstring id = NewJStringFromUtf8(scope.env, serverId);
+        jstring address = NewJStringFromUtf8(scope.env, endpoint);
+        if (id && address) scope.env->CallVoidMethod(activity, identityCallback, static_cast<jlong>(requestId), id, address, static_cast<jint>(mode));
         if (id) scope.env->DeleteLocalRef(id);
         if (address) scope.env->DeleteLocalRef(address);
         if (scope.env->ExceptionCheck()) scope.env->ExceptionClear();
+        scope.env->DeleteLocalRef(activity);
     });
 
     jobject activityRef = env->NewGlobalRef(thiz);
     if (!activityRef) return JNI_FALSE;
-    g_gameActivityRef = activityRef;
+    {
+        std::lock_guard<std::mutex> refLock(g_activityRefMutex);
+        g_gameActivityRef = activityRef;
+    }
     g_onConnectionStateChangeMethod = callback;
 
     WorldRPG::Net::NeonJoinClient* joinRaw = state->join.get();
@@ -925,6 +979,12 @@ Java_com_saonline_neonlauncher_game_EngineHostActivity_nativeCursorEvent(
 }
 
 JNIEXPORT void JNICALL
+Java_com_saonline_neonlauncher_game_EngineHostActivity_nativeMouseWheel(
+    JNIEnv*, jobject, jint upOrDown, jfloat x, jfloat y) {
+    WorldRPG::Script::ActiveVmQueueMouseWheel(upOrDown, x, y);
+}
+
+JNIEXPORT void JNICALL
 Java_com_saonline_neonlauncher_game_EngineHostActivity_nativeSoundEnded(
     JNIEnv*, jobject, jint id) {
     WorldRPG::Script::ActiveVmNoteSoundEnded(static_cast<uint32_t>(id));
@@ -1028,14 +1088,31 @@ Java_com_saonline_neonlauncher_game_GameActivity_nativeDestroy(JNIEnv* env, jobj
     g_hudRenderer = nullptr;
     g_enterServer = false;
     WorldRPG::ConnectionLoading::End();
+    WorldRPG::Audio::VoiceRuntime::Reset();
     // The Activity and its chat input bar are gone. The window is no longer foreground.
     WorldRPG::Script::MtaWindowSetChatInputActive(false);
     WorldRPG::Script::MtaWindowSetFocused(false);
     g_state.reset();
-    env->DeleteGlobalRef(g_gameActivityRef);
-    g_gameActivityRef = nullptr;
-    g_onConnectionStateChangeMethod = nullptr;
-    g_onGameLineMethod = nullptr;
+    jobject oldRef = nullptr;
+    {
+        std::lock_guard<std::mutex> refLock(g_activityRefMutex);
+        oldRef = g_gameActivityRef;
+        g_gameActivityRef = nullptr;
+        g_onConnectionStateChangeMethod = nullptr;
+        g_onGameLineMethod = nullptr;
+        g_onDxFrameMethod = nullptr;
+        g_measureTextMethod = nullptr;
+        g_fontHeightMethod = nullptr;
+        g_loadPixelsMethod = nullptr;
+        g_decodePixelsMethod = nullptr;
+        g_encodePixelsMethod = nullptr;
+        g_storePixelsMethod = nullptr;
+        g_renderSvgMethod = nullptr;
+        g_copyScreenMethod = nullptr;
+        g_onVoiceConfigMethod = nullptr;
+        g_onVoicePlaybackMethod = nullptr;
+    }
+    if (oldRef) env->DeleteGlobalRef(oldRef);
     JNI_LOGI("nativeDestroy: client bridge released");
 }
 
@@ -1325,7 +1402,7 @@ Java_com_saonline_neonlauncher_game_EngineHostActivity_nativeGetGameSetting(JNIE
 // The keys scripts have bound ("e|F1|p"), for the on-screen key list.
 JNIEXPORT jstring JNICALL
 Java_com_saonline_neonlauncher_game_EngineHostActivity_nativeBoundKeys(JNIEnv* env, jobject) {
-    return env->NewStringUTF(WorldRPG::Script::KeyBindsBoundKeys().c_str());
+    return NewJStringFromUtf8(env, WorldRPG::Script::KeyBindsBoundKeys());
 }
 
 // The chat input bar opened or closed (desktop CLocalGUI::IsChatBoxInputEnabled, read by

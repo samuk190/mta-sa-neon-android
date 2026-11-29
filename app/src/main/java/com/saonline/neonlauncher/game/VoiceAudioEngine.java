@@ -12,7 +12,8 @@ import android.util.Log;
 
 import androidx.core.content.ContextCompat;
 
-import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -23,6 +24,7 @@ import java.util.Map;
  */
 final class VoiceAudioEngine {
     private static final String TAG = "WorldRPGNeon";
+    private static final int MAX_PLAYBACK_TRACKS = 16;
 
     interface MicCallback {
         void onMicPcm(short[] samples, int count);
@@ -31,11 +33,13 @@ final class VoiceAudioEngine {
     private final Context appContext;
     private final MicCallback micCallback;
     private final Object lock = new Object();
-    private final Map<Integer, AudioTrack> playbackTracks = new HashMap<>();
+    private final LinkedHashMap<Integer, AudioTrack> playbackTracks =
+            new LinkedHashMap<>(16, 0.75f, true);
 
     private boolean enabled = false;
     private int sampleRate = 16000;
     private volatile boolean capturing = false;
+    private AudioRecord activeRecorder = null;
     private Thread captureThread = null;
 
     VoiceAudioEngine(Context context, MicCallback callback) {
@@ -44,53 +48,67 @@ final class VoiceAudioEngine {
     }
 
     void configure(boolean isEnabled, int rateHz) {
+        Thread prevThread;
         synchronized (lock) {
             final int resolvedRate = (rateHz == 8000 || rateHz == 16000 || rateHz == 32000) ? rateHz : 16000;
             if (enabled == isEnabled && sampleRate == resolvedRate) return;
-            stopCaptureLocked();
+            prevThread = stopCaptureLocked();
             releaseTracksLocked();
             enabled = isEnabled;
             sampleRate = resolvedRate;
         }
+        joinQuietly(prevThread);
     }
 
     void writePlaybackPcm(int playerId, short[] pcm, int rateHz) {
         if (pcm == null || pcm.length == 0) return;
-        AudioTrack track;
         synchronized (lock) {
             if (!enabled) return;
             final int rate = (rateHz == 8000 || rateHz == 16000 || rateHz == 32000) ? rateHz : sampleRate;
-            track = playbackTracks.get(playerId);
+            AudioTrack track = playbackTracks.get(playerId);
             if (track == null || track.getSampleRate() != rate) {
                 if (track != null) {
-                    try {
-                        track.stop();
-                        track.release();
-                    } catch (RuntimeException ignored) {
-                    }
+                    releaseTrackQuietly(track);
                     playbackTracks.remove(playerId);
+                }
+                while (playbackTracks.size() >= MAX_PLAYBACK_TRACKS) {
+                    Iterator<Map.Entry<Integer, AudioTrack>> it = playbackTracks.entrySet().iterator();
+                    if (!it.hasNext()) break;
+                    Map.Entry<Integer, AudioTrack> oldest = it.next();
+                    it.remove();
+                    releaseTrackQuietly(oldest.getValue());
                 }
                 track = createTrack(rate);
                 if (track == null) return;
                 playbackTracks.put(playerId, track);
             }
-        }
-        try {
-            if (track.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) {
-                track.play();
+            try {
+                if (track.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) {
+                    track.play();
+                }
+                track.write(pcm, 0, pcm.length, AudioTrack.WRITE_NON_BLOCKING);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "VoiceAudioEngine: playback write failed: " + e.getMessage());
             }
-            track.write(pcm, 0, pcm.length, AudioTrack.WRITE_NON_BLOCKING);
-        } catch (RuntimeException e) {
-            Log.w(TAG, "VoiceAudioEngine: playback write failed: " + e.getMessage());
         }
     }
 
     boolean setCaptureActive(boolean active) {
+        Thread prevThread = null;
         synchronized (lock) {
             if (!enabled || !active) {
-                stopCaptureLocked();
-                return false;
+                prevThread = stopCaptureLocked();
+            } else if (capturing) {
+                return true;
             }
+        }
+        if (prevThread != null) {
+            joinQuietly(prevThread);
+        }
+        if (!active) return false;
+
+        synchronized (lock) {
+            if (!enabled) return false;
             if (capturing) return true;
             if (ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO)
                     != PackageManager.PERMISSION_GRANTED) {
@@ -123,6 +141,7 @@ final class VoiceAudioEngine {
                 return false;
             }
             capturing = true;
+            activeRecorder = recorder;
             captureThread = new Thread(() -> runCaptureLoop(recorder, frameSamples), "NeonVoiceCapture");
             captureThread.start();
             return true;
@@ -130,11 +149,13 @@ final class VoiceAudioEngine {
     }
 
     void release() {
+        Thread prevThread;
         synchronized (lock) {
             enabled = false;
-            stopCaptureLocked();
+            prevThread = stopCaptureLocked();
             releaseTracksLocked();
         }
+        joinQuietly(prevThread);
     }
 
     private void runCaptureLoop(AudioRecord recorder, int frameSamples) {
@@ -152,6 +173,13 @@ final class VoiceAudioEngine {
         } catch (RuntimeException e) {
             Log.w(TAG, "VoiceAudioEngine: capture loop error: " + e.getMessage());
         } finally {
+            synchronized (lock) {
+                if (activeRecorder == recorder) {
+                    capturing = false;
+                    activeRecorder = null;
+                    captureThread = null;
+                }
+            }
             try {
                 recorder.stop();
             } catch (RuntimeException ignored) {
@@ -163,21 +191,46 @@ final class VoiceAudioEngine {
         }
     }
 
-    private void stopCaptureLocked() {
+    private Thread stopCaptureLocked() {
         capturing = false;
-        if (captureThread != null) {
-            captureThread.interrupt();
-            captureThread = null;
+        if (activeRecorder != null) {
+            try {
+                activeRecorder.stop();
+            } catch (RuntimeException ignored) {
+            }
+            activeRecorder = null;
+        }
+        Thread prev = captureThread;
+        captureThread = null;
+        if (prev != null) {
+            prev.interrupt();
+        }
+        return prev;
+    }
+
+    private static void joinQuietly(Thread thread) {
+        if (thread == null || thread == Thread.currentThread()) return;
+        try {
+            thread.join(250);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static void releaseTrackQuietly(AudioTrack track) {
+        try {
+            track.stop();
+        } catch (RuntimeException ignored) {
+        }
+        try {
+            track.release();
+        } catch (RuntimeException ignored) {
         }
     }
 
     private void releaseTracksLocked() {
         for (AudioTrack track : playbackTracks.values()) {
-            try {
-                track.stop();
-                track.release();
-            } catch (RuntimeException ignored) {
-            }
+            releaseTrackQuietly(track);
         }
         playbackTracks.clear();
     }

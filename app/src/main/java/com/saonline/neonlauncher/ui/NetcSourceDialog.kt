@@ -78,7 +78,8 @@ object NetcSourceDialog {
                     install({ NetcModuleStore.download(ctx, build) }, R.string.pc_network_download_failed)
                 }
             }
-            dialog.show()
+            val shown = dialog.show()
+            shown.window?.let { FullscreenWindows.apply(it) }
         }
     }
 }

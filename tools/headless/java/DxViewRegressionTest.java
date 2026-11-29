@@ -193,6 +193,24 @@ public final class DxViewRegressionTest {
                 && clipCanvas.clips.get(0).right == 110f && clipCanvas.clips.get(0).bottom == 220f);
         check(clipCanvas.clips.get(1).left == 5f && clipCanvas.clips.get(1).bottom == 50f);
 
+        // Negative width/height drawImage flips with normalized destination rect and RGB-only tint + alpha.
+        check(MtaDxView.storePixels("tx:flip", new int[] {0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF}, 2, 2));
+        Canvas.bitmaps.clear();
+        view.setFrame("I 100 80 -40 -20 0 0 -1 -1 2147483647 0 0 0 tx:flip\n");
+        view.onDraw(new Canvas());
+        check(Canvas.bitmaps.size() == 1);
+        Canvas.BitmapDraw flipDraw = Canvas.bitmaps.get(0);
+        check(flipDraw.left == 60f && flipDraw.right == 100f && flipDraw.top == 60f && flipDraw.bottom == 80f);
+        check(flipDraw.scaleX < 0f && flipDraw.scaleY < 0f);
+        check(flipDraw.alpha == 0x7F && flipDraw.colorFilter == null);
+
+        // Clamped keyboardScale protects against 0/NaN division by zero in touch mapping.
+        scaled.setKeyboardScale(0f);
+        scaled.setKeyboardScale(Float.NaN);
+        touch = android.view.MotionEvent.obtain(0, 0, 0, 1560, 720, 0);
+        check(scaled.onTouchEvent(touch)); touch.recycle();
+        check(Float.isFinite(touched[1]) && Float.isFinite(touched[2]));
+
         System.out.println("DxViewRegressionTest: " + checks + " checks, 0 failures");
     }
 }
