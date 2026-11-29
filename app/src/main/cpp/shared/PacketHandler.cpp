@@ -919,8 +919,10 @@ bool HandlePlayerSpawn(const uint8_t* body, size_t length, size_t bits) {
     if (!local) WorldRPG::ServerWorld::SetLocalPlayer(playerId);
     // CPacketHandler::Packet_PlayerSpawn (CPacketHandler.cpp:1221-1255): skin, team, jetpack clear, position, rotation.
     if (haveSkin) WorldRPG::ServerWorld::NotePlayerSkin(playerId, static_cast<int>(skin));
-    if (haveTeam) WorldRPG::ServerWorld::NotePlayerTeam(playerId, team);
-    WorldRPG::ServerWorld::SetSyncTimeContext(playerId, spawnContext);
+    if (haveTeam) {
+        WorldRPG::ServerWorld::NotePlayerTeam(playerId, team);
+        WorldRPG::ServerWorld::SetSyncTimeContext(playerId, spawnContext);
+    }
     WorldRPG::ServerWorld::NoteElementPosition(playerId, x, y, z);
     WorldRPG::RemoteVehicle::ClearOccupant(playerId);
     WorldRPG::PedQueries::Ensure(playerId, true);
@@ -937,7 +939,7 @@ bool HandlePlayerSpawn(const uint8_t* body, size_t length, size_t bits) {
     if (mine) {
         WorldRPG::Net::ClearVehicleInOutPending();
         if (haveDimension) {
-            WorldRPG::ServerWorld::SetLocalDimension(spawnDimension);
+            WorldRPG::ServerWorld::NoteElementDimension(playerId, spawnDimension);
             WorldRPG::ServerWorld::NoteElementInterior(playerId, spawnInterior);
             WorldRPG::Game::RpcSetInterior(playerId, spawnInterior);
         }

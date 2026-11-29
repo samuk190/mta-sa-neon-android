@@ -50,6 +50,19 @@ std::unordered_map<uint32_t, uint64_t> g_luaHandleGenerations;
 std::atomic<uint16_t> g_localDimension{0};
 std::atomic<uint8_t> g_localInterior{0};
 std::atomic<uint32_t> g_maxPlayers{0};
+// Lock-free mirror of desktop g_TickRateSettings (CTickRateSettings.h:14-48), read on net and game threads.
+struct AtomicSyncIntervals {
+    std::atomic<int32_t> pureSync{100};
+    std::atomic<int32_t> lightSync{1500};
+    std::atomic<int32_t> camSync{500};
+    std::atomic<int32_t> pedSync{400};
+    std::atomic<int32_t> unoccupiedVehicle{400};
+    std::atomic<int32_t> objectSync{500};
+    std::atomic<int32_t> keySyncRotation{100};
+    std::atomic<int32_t> keySyncAnalogMove{100};
+    std::atomic<int32_t> pedSyncerDistance{100};
+    std::atomic<int32_t> unoccupiedVehicleSyncerDistance{130};
+} g_syncIntervals;
 uint32_t g_resourceRoot = 0;
 std::unordered_map<uint32_t, Visual> g_visuals;
 std::vector<uint32_t> g_teamOrder;
@@ -345,6 +358,7 @@ void ResetSession() {
     g_localDimension = 0;
     g_localInterior = 0;
     g_maxPlayers = 0;
+    SetSyncIntervals(SyncIntervals{});
     // Hosted and observer ped state is keyed by ElementID, which the new session reuses.
     for (uint32_t id : peds) {
         WorldRPG::Sync::PedSyncState::Forget(id);
@@ -839,6 +853,44 @@ bool CopyBlipFields(uint32_t id, BlipFields& out) {
 
 void SetMaxPlayers(uint32_t maxPlayers) { g_maxPlayers.store(maxPlayers, std::memory_order_relaxed); }
 uint32_t MaxPlayers() { return g_maxPlayers.load(std::memory_order_relaxed); }
+
+void SetSyncIntervals(const SyncIntervals& intervals) {
+    auto clampMs = [](int32_t value, int32_t fallback) {
+        if (value <= 0) return fallback;
+        return std::clamp(value, 10, 60000);
+    };
+    auto clampDist = [](int32_t value, int32_t fallback) {
+        if (value <= 0) return fallback;
+        return std::clamp(value, 1, 60000);
+    };
+    g_syncIntervals.pureSync.store(clampMs(intervals.pureSync, 100), std::memory_order_relaxed);
+    g_syncIntervals.lightSync.store(clampMs(intervals.lightSync, 1500), std::memory_order_relaxed);
+    g_syncIntervals.camSync.store(clampMs(intervals.camSync, 500), std::memory_order_relaxed);
+    g_syncIntervals.pedSync.store(clampMs(intervals.pedSync, 400), std::memory_order_relaxed);
+    g_syncIntervals.unoccupiedVehicle.store(clampMs(intervals.unoccupiedVehicle, 400), std::memory_order_relaxed);
+    g_syncIntervals.objectSync.store(clampMs(intervals.objectSync, 500), std::memory_order_relaxed);
+    g_syncIntervals.keySyncRotation.store(clampMs(intervals.keySyncRotation, 100), std::memory_order_relaxed);
+    g_syncIntervals.keySyncAnalogMove.store(clampMs(intervals.keySyncAnalogMove, 100), std::memory_order_relaxed);
+    g_syncIntervals.pedSyncerDistance.store(clampDist(intervals.pedSyncerDistance, 100), std::memory_order_relaxed);
+    g_syncIntervals.unoccupiedVehicleSyncerDistance.store(
+        clampDist(intervals.unoccupiedVehicleSyncerDistance, 130), std::memory_order_relaxed);
+}
+
+SyncIntervals GetSyncIntervals() {
+    SyncIntervals out;
+    out.pureSync = g_syncIntervals.pureSync.load(std::memory_order_relaxed);
+    out.lightSync = g_syncIntervals.lightSync.load(std::memory_order_relaxed);
+    out.camSync = g_syncIntervals.camSync.load(std::memory_order_relaxed);
+    out.pedSync = g_syncIntervals.pedSync.load(std::memory_order_relaxed);
+    out.unoccupiedVehicle = g_syncIntervals.unoccupiedVehicle.load(std::memory_order_relaxed);
+    out.objectSync = g_syncIntervals.objectSync.load(std::memory_order_relaxed);
+    out.keySyncRotation = g_syncIntervals.keySyncRotation.load(std::memory_order_relaxed);
+    out.keySyncAnalogMove = g_syncIntervals.keySyncAnalogMove.load(std::memory_order_relaxed);
+    out.pedSyncerDistance = g_syncIntervals.pedSyncerDistance.load(std::memory_order_relaxed);
+    out.unoccupiedVehicleSyncerDistance =
+        g_syncIntervals.unoccupiedVehicleSyncerDistance.load(std::memory_order_relaxed);
+    return out;
+}
 
 void UpdateBlip(uint32_t id, const int* icon, const int* size, const uint8_t* rgba4,
                 const int16_t* ordering, const uint16_t* visibleDistance) {

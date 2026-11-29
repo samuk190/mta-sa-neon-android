@@ -2133,13 +2133,17 @@ static void ApplyCarSeed(uint32_t vehicleId, void* body, bool localVehicle) {
 }
 
 // CClientVehicle.cpp:3925-4157. At iUnoccupiedVehicle=400, the full
-// error is applied over 400 ms, on top of the body's native movement.
-// Occupied vehicles use TICK_RATE (100 ms) from CNetAPI::ReadVehiclePuresync.
-constexpr float kUnoccupiedVehicleInterval = 400.f;
-constexpr float kOccupiedVehicleInterval = 100.f;
+// error is applied over iUnoccupiedVehicle ms, on top of the body's native movement.
+// Occupied vehicles use TICK_RATE (iPureSync, default 100 ms) from CNetAPI::ReadVehiclePuresync.
+static float UnoccupiedVehicleIntervalMs() {
+    return static_cast<float>(ServerWorld::GetSyncIntervals().unoccupiedVehicle);
+}
+static float OccupiedVehicleIntervalMs() {
+    return static_cast<float>(ServerWorld::GetSyncIntervals().pureSync);
+}
 
 static float NextCarCompensation(CarInterpolation& state, int64_t now, float maxAlpha) {
-    const float interval = state.intervalMs > 0.f ? state.intervalMs : kUnoccupiedVehicleInterval;
+    const float interval = state.intervalMs > 0.f ? state.intervalMs : UnoccupiedVehicleIntervalMs();
     const float alpha = std::clamp((now - state.startMs) / interval, 0.f, maxAlpha);
     const float step = alpha - state.lastAlpha;
     state.lastAlpha = alpha;
@@ -2199,13 +2203,14 @@ static void ApplyUnoccupiedVehicleSync(uint32_t id, int model, RemoteCar& car, v
     }
     if (update) {
         const auto& u = *update;
+        const float unoccupiedMs = UnoccupiedVehicleIntervalMs();
         if (u.syncPosition) {
-            car.unoccupiedPosition = {u.position, {u.position.x - pose.x, u.position.y - pose.y, u.position.z - pose.z}, now, 0.f, kUnoccupiedVehicleInterval};
+            car.unoccupiedPosition = {u.position, {u.position.x - pose.x, u.position.y - pose.y, u.position.z - pose.z}, now, 0.f, unoccupiedMs};
         }
         if (u.syncRotation) {
             car.unoccupiedRotation = {u.rotation, {
                 std::remainder(u.rotation.x - pose.rotX, 360.f), std::remainder(u.rotation.y - pose.rotY, 360.f),
-                std::remainder(u.rotation.z - pose.rotZ, 360.f)}, now, 0.f, kUnoccupiedVehicleInterval};
+                std::remainder(u.rotation.z - pose.rotZ, 360.f)}, now, 0.f, unoccupiedMs};
         }
         if (u.syncVelocity) {
             const float velocity[] = {u.velocity.x, u.velocity.y, u.velocity.z};
@@ -2248,17 +2253,18 @@ static void ApplyOccupiedVehicleSync(RemoteCar& car, void* body) {
     ApplyCarObserverTargets(car, body, pose, now);
     if (update) {
         const auto& u = *update;
+        const float occupiedMs = OccupiedVehicleIntervalMs();
         car.unoccupiedPosition = {
             u.position,
             {u.position.x - pose.x, u.position.y - pose.y, u.position.z - pose.z},
-            now, 0.f, kOccupiedVehicleInterval
+            now, 0.f, occupiedMs
         };
         car.unoccupiedRotation = {
             u.rotation,
             {std::remainder(u.rotation.x - pose.rotX, 360.f),
              std::remainder(u.rotation.y - pose.rotY, 360.f),
              std::remainder(u.rotation.z - pose.rotZ, 360.f)},
-            now, 0.f, kOccupiedVehicleInterval
+            now, 0.f, occupiedMs
         };
         const float velocity[] = {u.velocity.x, u.velocity.y, u.velocity.z};
         std::memcpy(raw + 0x68, velocity, sizeof velocity);
@@ -2718,7 +2724,10 @@ static void ApplySyncedPlayerFields(uint32_t id, void* body) {
 // this frame. Past (5 + 5 * |speed|) * gameSpeed * TICK_RATE / 100 the ped warps to the target
 // (PED_INTERPOLATION_WARP_THRESHOLD and _FOR_SPEED, CClientPed.cpp 57-58). Game speed is taken as 1.
 // Contact-entity origins and UpdateUnderFloorFix are not ported.
-constexpr int64_t kPureSyncTickMs = 100;  // TICK_RATE = g_TickRateSettings.iPureSync, default 100 (CTickRateSettings.h 16)
+// TICK_RATE = g_TickRateSettings.iPureSync, default 100 (CTickRateSettings.h 16), updated by SET_SYNC_INTERVALS.
+static int64_t PureSyncTickMs() {
+    return static_cast<int64_t>(ServerWorld::GetSyncIntervals().pureSync);
+}
 static void UpdateTargetPosition(void* body, RemoteBody& stored) {
     auto& in = stored.interp;
     if (!body || in.finishMs == 0) return;
@@ -2736,7 +2745,7 @@ static void UpdateTargetPosition(void* body, RemoteBody& stored) {
     if (alpha == 1.f) in.finishMs = 0;
     const auto* speed = reinterpret_cast<const float*>(static_cast<unsigned char*>(body) + 0x68);
     const float v = std::sqrt(speed[0] * speed[0] + speed[1] * speed[1] + speed[2] * speed[2]);
-    const float threshold = (5.f + 5.f * v) * static_cast<float>(kPureSyncTickMs) / 100.f;
+    const float threshold = (5.f + 5.f * v) * static_cast<float>(PureSyncTickMs()) / 100.f;
     const float dx = cx - in.targetX, dy = cy - in.targetY, dz = cz - in.targetZ;
     const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
     if (!(dist <= threshold)) {
@@ -4676,7 +4685,7 @@ static void ApplyRemotePeds() {
                 live->newTarget = false;
             }
             if (fresh) {
-                SetTargetPosition(body, found->second, ped.x, ped.y, ped.z, kPureSyncTickMs);
+                SetTargetPosition(body, found->second, ped.x, ped.y, ped.z, PureSyncTickMs());
                 // CClientPed::SetTargetRotation(float) writes the rotation at once (CClientPed.cpp 5332-5339).
                 SetRemotePedHeading(body, ped.heading);
             }

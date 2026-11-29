@@ -1076,8 +1076,24 @@ Result HandleGlobalExtended(uint8_t func, BitStreamReader& reader) {
             for (int i = 0; i < 10; ++i) {
                 if (!reader.Read(intervals[i])) return Result::Malformed;
             }
-            LUA_LOGI("DIAG SET_SYNC_INTERVALS: pure=%d light=%d ped=%d unocc=%d", intervals[0], intervals[1],
-                     intervals[3], intervals[4]);
+            // CWorldRPCs::SetSyncIntervals (CWorldRPCs.cpp:594-606) / CTickRateSettings.h:14-48.
+            ServerWorld::SyncIntervals next;
+            next.pureSync = intervals[0];
+            next.lightSync = intervals[1];
+            next.camSync = intervals[2];
+            next.pedSync = intervals[3];
+            next.unoccupiedVehicle = intervals[4];
+            next.objectSync = intervals[5];
+            next.keySyncRotation = intervals[6];
+            next.keySyncAnalogMove = intervals[7];
+            next.pedSyncerDistance = intervals[8];
+            next.unoccupiedVehicleSyncerDistance = intervals[9];
+            ServerWorld::SetSyncIntervals(next);
+            const auto applied = ServerWorld::GetSyncIntervals();
+            LUA_LOGI("SET_SYNC_INTERVALS: pure=%d light=%d cam=%d ped=%d unocc=%d obj=%d keyRot=%d keyMove=%d",
+                     applied.pureSync, applied.lightSync, applied.camSync, applied.pedSync,
+                     applied.unoccupiedVehicle, applied.objectSync, applied.keySyncRotation,
+                     applied.keySyncAnalogMove);
             return Result::Handled;
         }
         case Rpc::SetJetpackWeaponEnabled: {

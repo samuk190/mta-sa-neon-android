@@ -1,4 +1,5 @@
 #include "LuaGuiApi.h"
+#include "ControlToggles.h"
 #include "LuaBrowserApi.h"
 #include "LuaVmSet.h"
 
@@ -122,12 +123,17 @@ InputMode g_inputMode = InputMode::NoBindsOnEdit;
 // onClientGUIFocus / onClientGUIBlur. Set by the VM when it can fire Lua events.
 GuiFocusHook g_focusHook = nullptr;
 
-// Desktop CResource::ShowCursor (CResource.cpp:1707-1741) keeps one flag per resource
-// and a shared count. The phone has a single Lua state, so the key is ActiveVmOwner():
-// the resource name already stored on elements as owner. An empty name is the caller
-// outside a resource. One showCursor(false) clears only that key.
-std::map<std::string, bool> g_cursorHold;
+// Desktop CResource::ShowCursor (CResource.cpp:1707-1741) keeps one show flag and one
+// toggle-controls flag per resource plus two shared refcounts (m_iShowingCursor and
+// m_iToggleControls), forwarding both to CCore::ForceCursorVisible (CCore.cpp:2102-2106).
+// The phone has a single Lua state, so the key is ActiveVmOwner() + generation.
+struct CursorHold {
+    bool show = false;
+    bool toggleControls = false;
+};
+std::map<std::string, CursorHold> g_cursorHold;
 int g_cursorHolds = 0;
+int g_cursorToggleHolds = 0;
 
 GuiElement* Find(uint32_t id) {
     auto found = g_elements.find(id);
@@ -269,18 +275,36 @@ bool EffectivelyEnabled(const GuiElement& element) {
     return true;
 }
 
-void SetCursorHold(const std::string& owner, bool show) {
-    bool& held = g_cursorHold[owner];
-    if (held == show) return;
-    held = show;
-    g_cursorHolds += show ? 1 : -1;
+void SyncCursorControls() {
+    WorldRPG::Controls::SetCursorControlsDisabled(g_cursorHolds > 0 && g_cursorToggleHolds > 0);
+}
+
+void SetCursorHold(const std::string& owner, bool show, bool toggleControls) {
+    CursorHold& held = g_cursorHold[owner];
+    const bool wantToggle = show && toggleControls;
+    if (held.show != show) {
+        held.show = show;
+        g_cursorHolds += show ? 1 : -1;
+    }
+    if (held.toggleControls != wantToggle) {
+        held.toggleControls = wantToggle;
+        g_cursorToggleHolds += wantToggle ? 1 : -1;
+    }
+    SyncCursorControls();
 }
 
 void ReleaseCursorHold(const std::string& owner) {
     const auto found = g_cursorHold.find(owner);
-    if (found == g_cursorHold.end() || !found->second) return;
-    found->second = false;
-    --g_cursorHolds;
+    if (found == g_cursorHold.end()) return;
+    if (found->second.show) {
+        found->second.show = false;
+        --g_cursorHolds;
+    }
+    if (found->second.toggleControls) {
+        found->second.toggleControls = false;
+        --g_cursorToggleHolds;
+    }
+    SyncCursorControls();
 }
 
 bool AnyCursorHold() { return g_cursorHolds > 0; }
@@ -650,10 +674,8 @@ std::string CursorKey(const std::string& owner, uint32_t generation) {
 }
 
 void GuiServerShowCursor(const std::string& owner, uint32_t generation, bool show, bool toggleControls) {
-    // CResource::ShowCursor (CResource.cpp:1707-1741), as the Lua showCursor does. DIAG: bToggleControls drives
-    // CKeyBinds::SetAllControlsEnabled(false, true, false) on desktop; player-control toggling from a cursor is not wired.
-    (void)toggleControls;
-    SetCursorHold(CursorKey(owner, generation), show);
+    // CResource::ShowCursor (CResource.cpp:1707-1741) and CCore::ForceCursorVisible (CCore.cpp:2102-2106).
+    SetCursorHold(CursorKey(owner, generation), show, toggleControls);
 }
 
 void GuiDropResource(const std::string& owner, uint16_t netId, uint32_t generation) {
@@ -686,6 +708,8 @@ static void ReleaseGridData(GuiElement& element) {
 void GuiReset() {
     g_cursorHold.clear();
     g_cursorHolds = 0;
+    g_cursorToggleHolds = 0;
+    SyncCursorControls();
     for (auto& entry : g_elements) ReleaseGridData(entry.second);
     g_elements.clear();
     // Direct clear: session teardown must not fire focus events.
@@ -1888,16 +1912,15 @@ static int GuiGetEnabled(lua_State* L) {
 }
 
 // CLuaFunctionDefs.Input.cpp:116-145 and CResource::ShowCursor (CResource.cpp:1707-1741).
-// Holds are keyed by ActiveVmOwner(), the resource name. toggleControls is checked
-// so a bad type fails, and is not applied: player-control toggling is not wired.
+// Holds are keyed by ActiveVmOwner() + generation; toggleControls suppresses GTA controls
+// via Controls::SetCursorControlsDisabled while any cursor hold requests it.
 static int ShowCursor(lua_State* L) {
     Args args{L};
     bool show = false;
     bool toggleControls = true;
     if (!args.flag(show, false, false) || !args.flag(toggleControls, true, true))
         return Reject(L, "showCursor", args, false);
-    (void)toggleControls;
-    SetCursorHold(CursorKey(ActiveVmOwner(), ActiveVmOwnerGeneration()), show);
+    SetCursorHold(CursorKey(ActiveVmOwner(), ActiveVmOwnerGeneration()), show, toggleControls);
     lua_pushboolean(L, 1);
     return 1;
 }
@@ -1909,8 +1932,8 @@ static int IsCursorShowing(lua_State* L) {
 }
 
 // CLuaGUIDefs.cpp:593-611. true selects INPUTMODE_NO_BINDS, false selects INPUTMODE_ALLOW_BINDS.
-// Bind blocking is not wired. On the phone, true also opens the soft keyboard so a DX
-// edit that captures keys (the login boxes) receives onClientCharacter / onClientKey.
+// GuiBlocksBinds() suppresses key binds in LuaVMStub::ApplyKeyEvents; on the phone, true also
+// opens the soft keyboard so a DX edit that captures keys receives onClientCharacter / onClientKey.
 static int GuiSetInputEnabled(lua_State* L) {
     Args args{L};
     bool enabled = false;

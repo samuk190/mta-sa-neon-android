@@ -13,6 +13,7 @@
 #include "net/HttpDownloader.h"
 #include "net/NeonJoinProtocol.h"
 #include "net/raknet/RakNetWrapper.h"
+#include "shared/ControlToggles.h"
 #include "shared/CorePackets.h"
 #include "shared/EngineRenderer.h"
 #include "shared/LuaApiExtra.h"
@@ -2407,6 +2408,112 @@ void TestRound3ElementRpcAndJetpackFixes() {
     }
 }
 
+void TestRound4CursorSyncIntervalsAndSpawnFixes() {
+    Fixture f;
+
+    // 1. CResource::ShowCursor + CCore::ForceCursorVisible: toggleControls refcount & orthogonality to isControlEnabled.
+    {
+        Check(!Controls::AreCursorControlsDisabled(), "cursor controls enabled initially");
+        Check(Controls::MaskGetter(Controls::Getter::Weapon, 255) == 255, "Weapon getter passes through initially");
+
+        // Resource A shows cursor WITHOUT toggling controls.
+        Script::GuiServerShowCursor("resA", 1, true, false);
+        Check(Script::GuiCursorShown(), "resA cursor shown");
+        Check(!Controls::AreCursorControlsDisabled(), "toggleControls=false keeps controls enabled");
+        Check(Controls::MaskGetter(Controls::Getter::Accelerate, 255) == 255, "Accelerate passes with toggleControls=false");
+
+        // Resource B shows cursor WITH toggling controls.
+        Script::GuiServerShowCursor("resB", 1, true, true);
+        Check(Script::GuiCursorShown(), "cursor still shown with resA+resB");
+        Check(Controls::AreCursorControlsDisabled(), "toggleControls=true disables controls");
+        Check(Controls::MaskGetter(Controls::Getter::Accelerate, 255) == 0, "Accelerate masked while cursor toggles controls");
+        Check(Controls::MaskGetter(Controls::Getter::PedWalkLeftRight, -128) == 0, "Axis masked while cursor toggles controls");
+        // Must remain orthogonal to toggleControl / isControlEnabled (desktop CKeyBinds.cpp:2109).
+        Check(Controls::IsControlEnabled("accelerate"), "isControlEnabled unaffected by cursor toggleControls");
+        bool scriptEnabled = false;
+        Check(Controls::GetScriptControlEnabled("fire", scriptEnabled) && scriptEnabled,
+              "GetScriptControlEnabled unaffected by cursor toggleControls");
+
+        // Stopping resB releases the toggleControls hold while resA keeps the cursor visible.
+        Script::GuiDropResource("resB", 0, 1);
+        Check(Script::GuiCursorShown(), "resA keeps cursor shown after resB stops");
+        Check(!Controls::AreCursorControlsDisabled(), "dropping resB restores controls");
+        Check(Controls::MaskGetter(Controls::Getter::Accelerate, 255) == 255, "Accelerate restored after resB stops");
+
+        // Lua showCursor(true, true) then showCursor(true, false) toggles controls cleanly for the same resource.
+        f.Lua("assert(showCursor(true, true) == true)");
+        Check(Controls::AreCursorControlsDisabled(), "Lua showCursor(true, true) disables controls");
+        f.Lua("assert(showCursor(true, false) == true)");
+        Check(!Controls::AreCursorControlsDisabled(), "Lua showCursor(true, false) re-enables controls");
+        Check(Script::GuiCursorShown(), "cursor stays shown when switching toggleControls to false");
+        f.Lua("assert(showCursor(false) == true)");
+        Script::GuiDropResource("resA", 0, 1);
+        Check(!Script::GuiCursorShown() && !Controls::AreCursorControlsDisabled(),
+              "all cursor and toggleControls holds cleared");
+    }
+
+    // 2. CWorldRPCs::SetSyncIntervals (RPC 88) updates all 10 CTickRateSettings fields and ResetSession restores defaults.
+    {
+        const auto defaults = ServerWorld::GetSyncIntervals();
+        Check(defaults.pureSync == 100 && defaults.lightSync == 1500 && defaults.camSync == 500 &&
+              defaults.pedSync == 400 && defaults.unoccupiedVehicle == 400 && defaults.objectSync == 500 &&
+              defaults.keySyncRotation == 100 && defaults.keySyncAnalogMove == 100 &&
+              defaults.pedSyncerDistance == 100 && defaults.unoccupiedVehicleSyncerDistance == 130,
+              "SyncIntervals start at desktop CTickRateSettings defaults");
+
+        Pkt p(76);
+        p.U8(MtaIds::Rpc::SetSyncIntervals);
+        const int32_t custom[10] = {50, 2000, 450, 250, 300, 600, 40, 60, 120, 180};
+        for (int i = 0; i < 10; ++i) p.U32(static_cast<uint32_t>(custom[i]));
+        Check(f.Send(p), "SET_SYNC_INTERVALS RPC handled");
+
+        const auto live = ServerWorld::GetSyncIntervals();
+        Check(live.pureSync == 50 && live.lightSync == 2000 && live.camSync == 450 &&
+              live.pedSync == 250 && live.unoccupiedVehicle == 300 && live.objectSync == 600 &&
+              live.keySyncRotation == 40 && live.keySyncAnalogMove == 60 &&
+              live.pedSyncerDistance == 120 && live.unoccupiedVehicleSyncerDistance == 180,
+              "SET_SYNC_INTERVALS applied all 10 intervals");
+
+        // Defensive fallback on invalid <= 0 intervals.
+        Pkt bad(76);
+        bad.U8(MtaIds::Rpc::SetSyncIntervals);
+        for (int i = 0; i < 10; ++i) bad.U32(static_cast<uint32_t>(i == 0 ? 0 : -5));
+        Check(f.Send(bad), "SET_SYNC_INTERVALS handles non-positive values safely");
+        const auto safe = ServerWorld::GetSyncIntervals();
+        Check(safe.pureSync == 100 && safe.pedSync == 400 && safe.unoccupiedVehicle == 400,
+              "non-positive sync intervals fall back to desktop defaults");
+
+        ServerWorld::ResetSession();
+        const auto afterReset = ServerWorld::GetSyncIntervals();
+        Check(afterReset.pureSync == 100 && afterReset.pedSyncerDistance == 100 &&
+              afterReset.unoccupiedVehicleSyncerDistance == 130,
+              "ResetSession restores default SyncIntervals");
+    }
+
+    // 3. CPacketHandler::Packet_PlayerSpawn: short packet preserves SyncTimeContext, full packet updates local dimension.
+    {
+        ServerWorld::SetLocalPlayer(10);
+        ServerWorld::NotePlayerSkin(10, 7);
+        ServerWorld::SetSyncTimeContext(10, 9);
+
+        // Short PLAYER_SPAWN (no team/context tail) must NOT zero SyncTimeContext.
+        Pkt shortSpawn(PktId::PlayerSpawn);
+        shortSpawn.Id(10).U8(0).F32(10.f).F32(20.f).F32(30.f).F32(1.5f).U16(280).U8(2).U16(15);
+        Check(f.Send(shortSpawn), "short PLAYER_SPAWN handled");
+        Check(ServerWorld::SyncTimeContext(10) == 9, "short PLAYER_SPAWN preserves existing SyncTimeContext");
+        Check(ServerWorld::LocalDimension() == 15 && ServerWorld::DimensionOf(10) == 15,
+              "local PLAYER_SPAWN updates both LocalDimension and element DimensionOf");
+
+        // Full PLAYER_SPAWN with team + context tail updates SyncTimeContext.
+        Pkt fullSpawn(PktId::PlayerSpawn);
+        fullSpawn.Id(10).U8(0).F32(12.f).F32(22.f).F32(32.f).F32(0.5f).U16(280).U8(0).U16(3).Id(0).U8(4);
+        Check(f.Send(fullSpawn), "full PLAYER_SPAWN handled");
+        Check(ServerWorld::SyncTimeContext(10) == 4, "full PLAYER_SPAWN updates SyncTimeContext");
+        Check(ServerWorld::LocalDimension() == 3 && ServerWorld::DimensionOf(10) == 3,
+              "full PLAYER_SPAWN updates dimension to 3");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -2428,6 +2535,7 @@ int main() {
     TestMultiplayerSyncParityFixes();
     TestRound2SyncAndExtendedRadarFixes();
     TestRound3ElementRpcAndJetpackFixes();
+    TestRound4CursorSyncIntervalsAndSpawnFixes();
     std::printf("core_packets_tests: %u checks passed\n", checks);
     return 0;
 }

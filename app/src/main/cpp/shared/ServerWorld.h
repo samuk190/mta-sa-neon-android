@@ -245,6 +245,22 @@ uint16_t LocalDimension();
 // CMarkerRPCs, CPickupRPCs, CTeamRPCs, CVehicleRPCs/CObjectRPCs DestroyAll*).
 void SetMaxPlayers(uint32_t maxPlayers);
 uint32_t MaxPlayers();
+
+// CWorldRPCs::SetSyncIntervals (CWorldRPCs.cpp:594-606) / CTickRateSettings (CTickRateSettings.h:14-48).
+struct SyncIntervals {
+    int32_t pureSync = 100;
+    int32_t lightSync = 1500;
+    int32_t camSync = 500;
+    int32_t pedSync = 400;
+    int32_t unoccupiedVehicle = 400;
+    int32_t objectSync = 500;
+    int32_t keySyncRotation = 100;
+    int32_t keySyncAnalogMove = 100;
+    int32_t pedSyncerDistance = 100;
+    int32_t unoccupiedVehicleSyncerDistance = 130;
+};
+void SetSyncIntervals(const SyncIntervals& intervals);
+SyncIntervals GetSyncIntervals();
 void UpdateBlip(uint32_t id, const int* icon, const int* size, const uint8_t* rgba4,
                 const int16_t* ordering, const uint16_t* visibleDistance);
 void UpdateRadarArea(uint32_t id, const float* sizeXY, const uint8_t* rgba4, const bool* flashing);

@@ -80,8 +80,22 @@ public final class PlayerMapView extends View {
         scale = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override
             public boolean onScale(ScaleGestureDetector detector) {
-                zoom = Math.max(0.5f, Math.min(6f, zoom * detector.getScaleFactor()));
-                invalidate();
+                float oldZoom = zoom;
+                float newZoom = Math.max(0.5f, Math.min(6f, oldZoom * detector.getScaleFactor()));
+                if (newZoom != oldZoom) {
+                    float minDim = Math.min(getWidth(), getHeight());
+                    if (minDim > 0f) {
+                        float worldSpan = Math.max(1f, worldMaxX - worldMinX);
+                        float oldPpu = (minDim * oldZoom) / worldSpan;
+                        float newPpu = (minDim * newZoom) / worldSpan;
+                        float focusDx = detector.getFocusX() - getWidth() * 0.5f;
+                        float focusDy = detector.getFocusY() - getHeight() * 0.5f;
+                        panX += focusDx * (1f / oldPpu - 1f / newPpu);
+                        panY -= focusDy * (1f / oldPpu - 1f / newPpu);
+                    }
+                    zoom = newZoom;
+                    invalidate();
+                }
                 return true;
             }
         });
@@ -226,10 +240,8 @@ public final class PlayerMapView extends View {
         if (size <= 0f) return;
         float worldSpan = Math.max(1f, worldMaxX - worldMinX);
         float pixelsPerWorldUnit = size / worldSpan;
-        float maxPanX = Math.max(EXTENDED_WORLD_HALF, (size - getWidth()) / 2f / pixelsPerWorldUnit);
-        float maxPanY = Math.max(EXTENDED_WORLD_HALF, (size - getHeight()) / 2f / pixelsPerWorldUnit);
-        panX = Math.max(-maxPanX, Math.min(maxPanX, panX));
-        panY = Math.max(-maxPanY, Math.min(maxPanY, panY));
+        panX = Math.max(worldMinX, Math.min(worldMaxX, panX));
+        panY = Math.max(worldMinY, Math.min(worldMaxY, panY));
         float left = getWidth() * 0.5f - (panX - worldMinX) * pixelsPerWorldUnit;
         float top = getHeight() * 0.5f - (worldMaxY - panY) * pixelsPerWorldUnit;
         mapBounds.set(left, top, left + size, top + size);

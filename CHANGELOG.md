@@ -8,6 +8,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added / Fixed — Round 4 cursor control toggling, SET_SYNC_INTERVALS, spawn parity & map polish (2026-11-29)
+
+- **`CResource::ShowCursor` / `CCore::ForceCursorVisible` / `CKeyBinds` cursor control toggling (`CResource.cpp:1707-1741`, `CCore.cpp:2102-2106`, `CKeyBinds.cpp:428, 482, 2109`)** (`shared/ControlToggles.{h,cpp}`, `shared/LuaGuiApi.cpp`):
+  - Tracked per-resource `show` and `toggleControls` refcounts (`g_cursorHolds` and `g_cursorToggleHolds`) in `LuaGuiApi.cpp` across Lua `showCursor`, server `SHOW_CURSOR` RPC (`GuiServerShowCursor`), `GuiDropResource`, and `GuiReset`.
+  - Added orthogonal `Controls::SetCursorControlsDisabled` / `AreCursorControlsDisabled` checked in `Controls::MaskGetter`, disabling GTA gameplay controls while any cursor hold requests `toggleControls == true` without mutating `isControlEnabled()`.
+- **`CWorldRPCs::SetSyncIntervals` (`CWorldRPCs.cpp:594-606`, `CTickRateSettings.h:14-48`)** (`shared/ServerWorld.{h,cpp}`, `shared/ServerRpc.cpp`, `net/NeonJoinProtocol.cpp`, `gtasa/GameEngine.cpp`):
+  - Stored all 10 server-sent sync intervals in lock-free atomic `ServerWorld::SyncIntervals` (reset to desktop `CTickRateSettings` defaults on `ResetSession()`).
+  - Wired `NeonJoinProtocol.cpp` (`SendPureSync`, `SendPedSync`, `SendUnoccupiedVehicleSync`) and `GameEngine.cpp` (`PureSyncTickMs`, `OccupiedVehicleIntervalMs`, `UnoccupiedVehicleIntervalMs`) to obey the live server intervals instead of hardcoded 100/400 ms constants.
+- **`CPacketHandler::Packet_PlayerSpawn` (`CPacketHandler.cpp:1196-1275`)** (`shared/PacketHandler.cpp`):
+  - Gated `ServerWorld::SetSyncTimeContext(playerId, spawnContext)` by `haveTeam` so short `PLAYER_SPAWN` packets without a team/context tail do not zero the player's sync time context, and updated local spawn to call `ServerWorld::NoteElementDimension(playerId, spawnDimension)`.
+- **F11 player map pinch-zoom & pan bounds polish** (`game/PlayerMapView.java`):
+  - Anchored pinch-to-zoom around the gesture focal point (`detector.getFocusX/Y`) and clamped panning to the active world bounds (`[worldMinX, worldMaxX]` / `[worldMinY, worldMaxY]`) instead of drifting off-map into blank ocean.
+
 ### Added / Fixed — Round 3 element/vehicle RPC parity, jetpack sync fix & native chat polish (2026-11-29)
 
 - **`CElementRPCs::SetElementModel` (`CElementRPCs.cpp:536-647`)** (`shared/PacketHandler.cpp`):

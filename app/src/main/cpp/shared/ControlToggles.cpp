@@ -46,6 +46,7 @@ std::array<bool, kModCommandCount> g_modEnabled = [] {
     return all;
 }();
 std::atomic<uint64_t> g_gtaDisabled{0};
+std::atomic<bool> g_cursorControlsDisabled{false};
 
 constexpr uint64_t Bit(Gta control) { return uint64_t{1} << static_cast<unsigned>(control); }
 
@@ -193,13 +194,25 @@ void SetAllControlsEnabled(bool gtaControls, bool modCommands, bool enabled) {
     PublishToActivity();
 }
 
-void ResetAll() { SetAllControlsEnabled(true, true, true); }
+void ResetAll() {
+    g_cursorControlsDisabled.store(false, std::memory_order_relaxed);
+    SetAllControlsEnabled(true, true, true);
+}
+
+void SetCursorControlsDisabled(bool disabled) {
+    g_cursorControlsDisabled.store(disabled, std::memory_order_relaxed);
+}
+
+bool AreCursorControlsDisabled() {
+    return g_cursorControlsDisabled.load(std::memory_order_relaxed);
+}
 
 uint64_t DisabledGtaMask() { return g_gtaDisabled.load(std::memory_order_relaxed); }
 
 bool IsGtaControlDisabled(Gta control) { return (DisabledGtaMask() & Bit(control)) != 0; }
 
 int32_t MaskGetter(Getter getter, int32_t raw) {
+    if (g_cursorControlsDisabled.load(std::memory_order_relaxed)) return 0;
     const uint64_t disabled = DisabledGtaMask();
     if (disabled == 0) return raw;
     const size_t index = static_cast<size_t>(getter);

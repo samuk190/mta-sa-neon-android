@@ -495,7 +495,9 @@ struct NeonJoinClient::Impl {
         pureSyncSentThisPulse = false;
         if (!net || !net->IsConnected() || WorldRPG::Game::LocalPlacementPending()) return;
         const uint32_t now = NowMs();
-        if (now - lastSyncMs < 100) return;
+        const uint32_t pureIntervalMs =
+            static_cast<uint32_t>(WorldRPG::ServerWorld::GetSyncIntervals().pureSync);
+        if (now - lastSyncMs < pureIntervalMs) return;
         // In a mapped car the driver sends packet 33 instead (SendDriverPuresync); on foot, packet 32 below.
         WorldRPG::Game::LocalCarState car;
         // Packet 33's train block still requires native train data. Keep its existing on-foot fallback.
@@ -782,7 +784,9 @@ struct NeonJoinClient::Impl {
     void SendPedSync() {
         if (!net || !net->IsConnected()) return;
         const uint32_t now = NowMs();
-        if (now - lastPedMs < 400) return;
+        const uint32_t pedIntervalMs =
+            static_cast<uint32_t>(WorldRPG::ServerWorld::GetSyncIntervals().pedSync);
+        if (now - lastPedMs < pedIntervalMs) return;
         lastPedMs = now;
         static bool loggedGaps = false;
         if (!loggedGaps) {
@@ -794,8 +798,8 @@ struct NeonJoinClient::Impl {
                       "(TASK_COMPLEX_IN_WATER), 0x60 needs IsReloadingWeapon, 0x80 needs HasSyncedAnim. "
                       "Those reads are missing, so the flags stay clear. "
                       "Sync time context is the ENTITY_ADD byte; CPedRPCs/CElementRPCs SetSyncTimeContext "
-                      "is not applied. The interval stays 400 ms; CWorldRPCs does not update iPedSync. "
-                      "fCurrentRotation is not located; rotation is the matrix heading ReadBodyPos samples.");
+                      "is not applied. fCurrentRotation is not located; rotation is the matrix heading "
+                      "ReadBodyPos samples.");
         }
         // Same cap as the ped body quota. Update walks the whole sync list; the phone has at most 48 bodies.
         WorldRPG::Game::HostedPed peds[48];
@@ -957,7 +961,9 @@ struct NeonJoinClient::Impl {
     void SendUnoccupiedVehicleSync() {
         if (!net || !net->IsConnected()) return;
         const uint32_t now = NowMs();
-        if (now - lastUnoccupiedMs < 400) return;
+        const uint32_t unoccupiedIntervalMs =
+            static_cast<uint32_t>(WorldRPG::ServerWorld::GetSyncIntervals().unoccupiedVehicle);
+        if (now - lastUnoccupiedMs < unoccupiedIntervalMs) return;
         lastUnoccupiedMs = now;
 
         constexpr float kFloatEpsilon = 0.0001f;   // FLOAT_EPSILON (Shared/sdk/CVector.h 26)

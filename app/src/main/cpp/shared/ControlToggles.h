@@ -49,6 +49,12 @@ void SetAllControlsEnabled(bool gtaControls, bool modCommands, bool enabled);
 // CClientGame.cpp:586 and ResetMapInfo (6429): SetAllControlsEnabled(true, true, true).
 void ResetAll();
 
+// Orthogonal to toggleControl / toggleAllControls: CResource::ShowCursor (CResource.cpp:1707-1741) and
+// CCore::ForceCursorVisible (CCore.cpp:2102-2106) suppress GTA gameplay controls while any resource holds
+// a cursor with bToggleControls == true, without mutating isControlEnabled() (CKeyBinds.cpp:2109).
+void SetCursorControlsDisabled(bool disabled);
+bool AreCursorControlsDisabled();
+
 // A mod command's enabled flag. False for a name that is not a mod command.
 bool IsModCommandEnabled(const char* name);
 
