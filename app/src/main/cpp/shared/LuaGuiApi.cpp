@@ -3394,6 +3394,14 @@ void GuiHandleMouseWheel(uint32_t id, int upOrDown) {
     }
 }
 
+void GuiCloseOpenComboBoxes(uint32_t exceptId) {
+    for (auto& [id, element] : g_elements) {
+        if (id != exceptId && element.type == "gui-combobox" && element.dropOpen) {
+            element.dropOpen = false;
+        }
+    }
+}
+
 void GuiHandleClick(uint32_t id, double x, double y) {
     GuiElement* element = Find(id);
     if (!element || !EffectivelyVisible(*element) || !EffectivelyEnabled(*element)) return;

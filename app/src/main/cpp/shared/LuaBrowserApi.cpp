@@ -1177,14 +1177,38 @@ bool ParseJsonString(const std::string& s, size_t& i, std::string& out) {
                         }
                         if (hexOk) {
                             i += 4;
-                            if (code < 0x80u) out.push_back(static_cast<char>(code));
-                            else if (code < 0x800u) {
-                                out.push_back(static_cast<char>(0xC0u | (code >> 6)));
-                                out.push_back(static_cast<char>(0x80u | (code & 0x3Fu)));
+                            uint32_t cp = code;
+                            if (cp >= 0xD800u && cp <= 0xDBFFu && i + 6 <= s.size() &&
+                                s[i] == '\\' && s[i + 1] == 'u') {
+                                unsigned low = 0;
+                                bool lowOk = true;
+                                for (int k = 0; k < 4; ++k) {
+                                    const char h = s[i + 2 + k];
+                                    low <<= 4;
+                                    if (h >= '0' && h <= '9') low |= static_cast<unsigned>(h - '0');
+                                    else if (h >= 'a' && h <= 'f') low |= static_cast<unsigned>(h - 'a' + 10);
+                                    else if (h >= 'A' && h <= 'F') low |= static_cast<unsigned>(h - 'A' + 10);
+                                    else { lowOk = false; break; }
+                                }
+                                if (lowOk && low >= 0xDC00u && low <= 0xDFFFu) {
+                                    i += 6;
+                                    cp = 0x10000u + (((cp - 0xD800u) << 10) | (low - 0xDC00u));
+                                }
+                            }
+                            if (cp < 0x80u) {
+                                out.push_back(static_cast<char>(cp));
+                            } else if (cp < 0x800u) {
+                                out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+                                out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+                            } else if (cp < 0x10000u) {
+                                out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+                                out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+                                out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
                             } else {
-                                out.push_back(static_cast<char>(0xE0u | (code >> 12)));
-                                out.push_back(static_cast<char>(0x80u | ((code >> 6) & 0x3Fu)));
-                                out.push_back(static_cast<char>(0x80u | (code & 0x3Fu)));
+                                out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+                                out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+                                out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+                                out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
                             }
                         }
                     }

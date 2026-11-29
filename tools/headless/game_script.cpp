@@ -392,10 +392,13 @@ bool BeginServerSession() { return false; }
 bool ServerSessionLive() { return true; }
 bool LocalPlacementPending() { return false; }
 
+static float g_localHealth = 100.f;
+
 void ApplyServerSpawn(float x, float y, float z) {
     g_spawn = Foot{x, y, z, 0.f};
     if (g_drv.phase == Phase::Waiting) g_foot = g_spawn;  // observers never leave Waiting
     g_hasSpawn = true;
+    g_localHealth = 100.f;
     std::printf("[%7.3fs] GAME spawn applied at (%.2f,%.2f,%.2f)\n", WorldRPG::Headless::ElapsedSeconds(), x, y, z);
 }
 
@@ -420,7 +423,7 @@ void CopyBody(float& x, float& y, float& z, float& heading,
               float& vx, float& vy, float& vz, float& health) {
     Advance();
     BodyPose(x, y, z, heading, vx, vy, vz);
-    health = 100.f;
+    health = g_localHealth;
 }
 float CopyLocalArmor() { return 0.f; }
 // No libGTASA in this build, so getGroundPosition cannot query the world.
@@ -564,7 +567,12 @@ bool CopyScriptPedFacts(uint32_t id, int& model, float&, bool&) {
     }
     return false;
 }
-void NoteLocalHealth(float) {}
+void NoteLocalHealth(float health) {
+    if (!std::isfinite(health)) return;
+    if (health < 0.f) health = 0.f;
+    if (health > 200.f) health = 200.f;
+    g_localHealth = health;
+}
 void SetLocalWantedLevel(uint8_t level) {
     auto& probe = WorldRPG::Headless::Probe();
     ++probe.wantedCalls;
@@ -837,7 +845,9 @@ bool ConsumeHostedWasted(HostedWasted&) { return false; }
 void NoteRemoteSpawn(uint32_t) {}
 void RpcSetRotation(uint32_t, float) {}
 void RpcSetInterior(uint32_t, uint8_t) {}
-void RpcSetHealth(uint32_t, float) {}
+void RpcSetHealth(uint32_t id, float health) {
+    if (id == WorldRPG::ServerWorld::LocalPlayer()) NoteLocalHealth(health);
+}
 void RpcSetArmor(uint32_t, float) {}
 void QueuePedRpc(uint32_t id, const PedRpcOp& op) {
     if (op.queryGeneration && PedQueries::Current(id, op.queryGeneration)) PedQueries::WeaponRpc(id, op);

@@ -8,6 +8,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed — Code review fixes across multiplayer sync, Lua/GUI/CEF & Android UI (2026-11-29)
+
+- **Local player `getElementHealth(localPlayer)` shadowing live/server health** (`shared/LuaFieldApi.cpp`, `shared/PacketHandler.cpp`, `tools/headless/game_script.cpp`):
+  - Removed the `g_fields[id].healthSet` short-circuit for `LocalPlayer()` so `getElementHealth(localPlayer)` always reads live `Game::CopyBody` health (kept current across `setElementHealth`, GTA damage, `SET_ELEMENT_HEALTH` RPC, `PLAYER_WASTED`, and `PLAYER_SPAWN`).
+- **`CPacketHandler::Packet_EntityAdd` case VEHICLE (`CPacketHandler.cpp:3428-3773`) & `Packet_EntityRemove` (`CPacketHandler.cpp:4491-4566`)** (`shared/ServerWorld.cpp`, `shared/LuaVehicleApi.cpp`, `shared/LuaElementTree.cpp`, `shared/LuaApiExtra.h`):
+  - Passed `visual.vehicleEngineOn` into `VehicleApplyEntityAdd`, reset `VehicleFlags` before hydrating a newly added vehicle, and added `VehicleForget` + `ForgetElementOnFire` on `ENTITY_REMOVE` so recycled vehicle IDs never inherit stale engine, siren, upgrade, or fire state.
+- **`CNetAPI::ReadVehiclePuresync` (`CNetAPI.cpp:1395-1425`) stale occupied `motionPending` flag** (`shared/PacketHandler.cpp`, `gtasa/GameEngine.cpp`):
+  - Removed the redundant `NoteRemoteVehicleMotion` call for occupied vehicles (already applied via `RemoteVehicle::ApplyOccupied` -> `ApplyOccupiedVehicleSync`) and cleared `car.motionPending` in `NoteRemoteVehicleSync` and `ApplyOccupiedVehicleSync` so old driver velocity cannot replay after exit.
+- **CEGUI `gui-combobox` outside-click collapse & CEF JSON UTF-16 surrogate pairs** (`shared/LuaGuiApi.{h,cpp}`, `shared/LuaVMStub.cpp`, `shared/LuaBrowserApi.cpp`):
+  - Added `GuiCloseOpenComboBoxes` on mouse-down so tapping outside an open combobox closes its dropdown list; added UTF-16 surrogate pair decoding in `ParseJsonString` for `window.mta.triggerEvent` arguments.
+- **Android UI/CEF polish from review** (`game/MtaChatView.java`, `game/BrowserEngine.java`, `game/PlayerMapView.java`):
+  - Fixed `MtaChatView` leaving the last faded chat bar/line ghosted on screen by scheduling one final clear `invalidate()` when transitioning from visible to expired (`hasDrawnContent`).
+  - Fixed `BrowserEngine.injectKeyInput` jumping to the end of an `<input>` when the caret is at index `0` (`0 || el.value.length`) and guarded `setSelectionRange` against `InvalidStateError` on `email`/`number` inputs.
+  - Prevented releasing a 2-finger pinch over `PlayerMapView`'s `Center` button from triggering a recenter tap.
+
 ### Added / Fixed — Round 4 cursor control toggling, SET_SYNC_INTERVALS, spawn parity & map polish (2026-11-29)
 
 - **`CResource::ShowCursor` / `CCore::ForceCursorVisible` / `CKeyBinds` cursor control toggling (`CResource.cpp:1707-1741`, `CCore.cpp:2102-2106`, `CKeyBinds.cpp:428, 482, 2109`)** (`shared/ControlToggles.{h,cpp}`, `shared/LuaGuiApi.cpp`):

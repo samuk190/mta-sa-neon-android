@@ -2512,6 +2512,79 @@ void TestRound4CursorSyncIntervalsAndSpawnFixes() {
         Check(ServerWorld::LocalDimension() == 3 && ServerWorld::DimensionOf(10) == 3,
               "full PLAYER_SPAWN updates dimension to 3");
     }
+
+    // 4. Code-review regression: localPlayer getElementHealth stays live after setElementHealth + server RPC/wasted/spawn.
+    {
+        ServerWorld::SetLocalPlayer(10);
+        ServerWorld::NotePlayerSkin(10, 7);
+        f.Lua("assert(setElementHealth(localPlayer, 50) == true and getElementHealth(localPlayer) == 50, 'local set health')");
+
+        // Server SET_ELEMENT_HEALTH must override prior client setElementHealth.
+        Pkt hpRpc(PktId::LuaElementRpc);
+        hpRpc.U8(MtaIds::Rpc::SetElementHealth).Id(10).F32(72.f).U8(1);
+        Check(f.Send(hpRpc), "SET_ELEMENT_HEALTH on localPlayer handled");
+        f.Lua("assert(math.abs(getElementHealth(localPlayer) - 72) < 0.1, 'local health tracks server RPC')");
+
+        // Server PLAYER_WASTED zeroes local health; PLAYER_SPAWN restores to 100.
+        Pkt wasted(PktId::PlayerWasted);
+        wasted.Id(10).Id(0).Bits(0, 6).Bits(3, 3).Bit(false).U8(2).Compressed(0, 4).Compressed(0, 4);
+        Check(f.Send(wasted), "PLAYER_WASTED on localPlayer handled");
+        f.Lua("assert(getElementHealth(localPlayer) == 0, 'local health zeroed on wasted')");
+
+        Pkt respawn(PktId::PlayerSpawn);
+        respawn.Id(10).U8(0).F32(1.f).F32(2.f).F32(3.f).F32(0.f).U16(7).U8(0).U16(0).Id(0).U8(3);
+        Check(f.Send(respawn), "PLAYER_SPAWN on localPlayer handled");
+        f.Lua("assert(math.abs(getElementHealth(localPlayer) - 100) < 0.1, 'local health restored on spawn')");
+    }
+
+    // 5. Code-review regression: ENTITY_ADD vehicle hydrates engineOn, and ENTITY_REMOVE + ID reuse clears stale flags.
+    {
+        auto sendVehicleAdd = [&](uint32_t vehId, bool engineOn, bool sirensOn) {
+            Pkt p(PktId::EntityAdd);
+            p.Compressed(1, 4);
+            WriteEntityCommon(p, vehId, Entity::kTypeVehicle);
+            p.Pos(10.f, 20.f, 30.f).RotDeg(0.f, 0.f, 0.f);
+            p.U16(596);  // Police LS (hasDoors=true, built-in sirens)
+            p.FloatBits(1000.f, 12, 0.f, 2047.5f);
+            p.Bits(0, 2);
+            p.Bits(0, 2).U8(255).U8(255).U8(255);
+            p.Bits(3, 2);
+            for (int i = 0; i < 6; ++i) p.Bits(0, 3);
+            for (int i = 0; i < 4; ++i) p.Bits(0, 2);
+            for (int i = 0; i < 7; ++i) p.Bits(0, 2);
+            for (int i = 0; i < 4; ++i) p.Bits(0, 2);
+            p.U8(0).U8(0);
+            for (int i = 0; i < 6; ++i) p.Bit(false).Bit(false);
+            p.U8(0);
+            const uint8_t plate[8] = {'T', 'E', 'S', 'T', '0', '0', '0', '1'};
+            p.Bytes(plate, 8);
+            p.Bits(0, 2);
+            const bool flags[12] = {true, sirensOn, true, engineOn, false, false, false, false, false, true, false, false};
+            for (bool fl : flags) p.Bit(fl);
+            p.Compressed(0, 1);
+            p.Bit(false);
+            p.Bit(false);
+            p.Bit(false);
+            return f.Send(p);
+        };
+
+        Check(sendVehicleAdd(77, true, true), "ENTITY_ADD vehicle 77 with engineOn=true sirensOn=true");
+        Script::NoteElementOnFire(77, true);
+        f.Lua("local veh = {id = 77, element = true}\n"
+              "assert(getVehicleEngineState(veh) == true and getVehicleSirensOn(veh) == true, "
+              "'ENTITY_ADD hydrated engineOn and sirensOn')");
+
+        // Remove vehicle 77 and reuse the same ID with engineOn=false, sirensOn=false.
+        Pkt rem(PktId::EntityRemove);
+        rem.Id(77);
+        Check(f.Send(rem), "ENTITY_REMOVE vehicle 77");
+        Check(!Script::IsElementOnFireFlag(77), "ENTITY_REMOVE cleared element onFire flag");
+
+        Check(sendVehicleAdd(77, false, false), "ENTITY_ADD reused vehicle 77 with engineOn=false sirensOn=false");
+        f.Lua("local veh = {id = 77, element = true}\n"
+              "assert(getVehicleEngineState(veh) == false and getVehicleSirensOn(veh) == false, "
+              "'reused vehicle ID cleared stale engineOn/sirensOn flags')");
+    }
 }
 
 }  // namespace

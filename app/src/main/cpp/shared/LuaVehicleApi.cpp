@@ -3714,11 +3714,13 @@ void VehicleRpcSetNitroActivated(uint32_t id, bool activated) {
     }
 }
 
-void VehicleApplyEntityAdd(uint32_t id, const Entity::VehicleSpawn& spawn, bool frozen) {
+void VehicleApplyEntityAdd(uint32_t id, const Entity::VehicleSpawn& spawn, bool frozen, bool engineOn) {
     if (!id) return;
     {
         std::lock_guard<std::mutex> lock(g_vehicleFlagsLock);
         VehicleFlags& f = g_vehicleFlags[id];
+        f = VehicleFlags{};
+        f.engine = engineOn;
         f.blown = (spawn.blowState != 0);
         f.paintjob = spawn.paintjob;
         f.damageReady = true;
@@ -3774,6 +3776,13 @@ void VehicleApplyEntityAdd(uint32_t id, const Entity::VehicleSpawn& spawn, bool 
         }
     }
     if (spawn.sirensOn) WorldNative::SetVehicleSirensOn(id, true);
+    if (engineOn) WorldNative::SetVehicleEngineState(id, true);
+}
+
+void VehicleForget(uint32_t id) {
+    if (!id) return;
+    std::lock_guard<std::mutex> lock(g_vehicleFlagsLock);
+    g_vehicleFlags.erase(id);
 }
 
 void VehicleApplyOccupiedSync(uint32_t id, const VehicleSync::OccupiedSync& sync) {

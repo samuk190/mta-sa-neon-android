@@ -51,6 +51,7 @@ public final class MtaChatView extends View {
     private boolean chatTouchEnabled = true;
     private boolean bottomAnchor;
     private float configuredLineHeight;
+    private boolean hasDrawnContent;
 
     public MtaChatView(Context context) {
         super(context);
@@ -140,6 +141,8 @@ public final class MtaChatView extends View {
             if (state > 0 || scrollOffset > 0) {
                 invalidate();
                 postDelayed(this, state == 2 && scrollOffset == 0 ? 50 : 400);
+            } else if (hasDrawnContent) {
+                invalidate();
             }
         }
     };
@@ -326,7 +329,10 @@ public final class MtaChatView extends View {
             }
         }
 
-        if (drawList.isEmpty()) return;
+        if (drawList.isEmpty()) {
+            hasDrawnContent = false;
+            return;
+        }
 
         final int textWidth = Math.max(1, width - dp(16));
         paint.setColor(Color.WHITE);
@@ -359,7 +365,11 @@ public final class MtaChatView extends View {
             totalRows -= rendered.remove(0).rows;
         }
 
-        if (rendered.isEmpty()) return;
+        if (rendered.isEmpty()) {
+            hasDrawnContent = false;
+            return;
+        }
+        hasDrawnContent = true;
 
         float totalHeight = totalRows * lineHeight;
         float firstLineY = bottomAnchor ? Math.max(0f, getHeight() - totalHeight) : 0f;

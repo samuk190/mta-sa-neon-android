@@ -2249,6 +2249,7 @@ static void ApplyOccupiedVehicleSync(RemoteCar& car, void* body) {
     {
         std::lock_guard lock(g_remoteMutex);
         update = std::exchange(car.occupiedVehicle, std::nullopt);
+        car.motionPending = false;
     }
     ApplyCarObserverTargets(car, body, pose, now);
     if (update) {
@@ -7315,6 +7316,7 @@ void NoteRemoteVehicleSync(uint32_t id, int model, const VehicleSync::Vec3& pos,
     car.dirty = true;
     car.useUnoccupiedSync = false;
     car.observedVehicle.reset();
+    car.motionPending = false;
     car.useOccupiedSync = true;
     car.occupiedVehicle = OccupiedCarUpdate{pos, rotDeg, move, turn, health, hasHealth};
 }

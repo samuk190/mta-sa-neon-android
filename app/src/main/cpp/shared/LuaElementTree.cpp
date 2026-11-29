@@ -965,6 +965,12 @@ void NoteElementOnFire(uint32_t id, bool onFire) {
     g_entityOnFire[id] = onFire;
 }
 
+void ForgetElementOnFire(uint32_t id) {
+    if (!id) return;
+    std::lock_guard<std::mutex> lock(g_entityOnFireMu);
+    g_entityOnFire.erase(id);
+}
+
 bool IsElementOnFireFlag(uint32_t id) {
     if (!id) return false;
     std::lock_guard<std::mutex> lock(g_entityOnFireMu);

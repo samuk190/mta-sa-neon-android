@@ -3196,6 +3196,7 @@ static void FireGuiMouseEvent(const char* name, uint32_t widget, const char* sta
 static void ApplyGuiMouse(const CursorEvent& ev) {
     const uint32_t hit = GuiPick(ev.x, ev.y);
     if (ev.action == 0) {
+        GuiCloseOpenComboBoxes(hit);
         g_guiPressed = hit;
         if (!hit) return;
         GuiHandleClick(hit, ev.x, ev.y);

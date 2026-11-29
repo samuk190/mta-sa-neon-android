@@ -96,7 +96,9 @@ void VehicleRpcSetSirenPoint(uint32_t id, uint8_t point, float x, float y, float
 void VehicleRpcSetPlateText(uint32_t id, const std::string& text);
 void VehicleRpcSetNitroActivated(uint32_t id, bool activated);
 // CPacketHandler::Packet_EntityAdd case VEHICLE (CPacketHandler.cpp:3428-3773): hydrate vehicle flags from spawn.
-void VehicleApplyEntityAdd(uint32_t id, const Entity::VehicleSpawn& spawn, bool frozen);
+void VehicleApplyEntityAdd(uint32_t id, const Entity::VehicleSpawn& spawn, bool frozen, bool engineOn);
+// Drops per-vehicle cached flags on ENTITY_REMOVE so recycled element IDs start clean.
+void VehicleForget(uint32_t id);
 // CNetAPI::ReadVehiclePuresync (CNetAPI.cpp:1477-1610): apply synced flags, turret, adjustable property,
 // door ratios, parts damage, and onFire state.
 void VehicleApplyOccupiedSync(uint32_t id, const VehicleSync::OccupiedSync& sync);
@@ -107,6 +109,7 @@ bool VehicleHasUpgrade(uint32_t id, uint16_t upgrade);
 void VehicleRpcSetUpgrade(uint32_t id, uint16_t upgrade, bool add);
 // Thread-safe vehicle fire state (CNetAPI::ReadVehiclePuresync / WriteVehiclePuresync).
 void NoteElementOnFire(uint32_t id, bool onFire);
+void ForgetElementOnFire(uint32_t id);
 bool IsElementOnFireFlag(uint32_t id);
 
 struct VehicleOutboundSyncState {

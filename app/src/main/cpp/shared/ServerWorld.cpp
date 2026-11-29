@@ -1219,6 +1219,7 @@ void OnEntityAdd(const uint8_t* body, size_t length, size_t bits) {
         uint32_t id = 0;
         std::shared_ptr<const VehicleSpawn> spawn;
         bool frozen = false;
+        bool engineOn = false;
     };
     std::vector<VehicleHydrate> vehicleHydrates;
     for (auto& [common, visual] : batch.entities) {
@@ -1228,7 +1229,7 @@ void OnEntityAdd(const uint8_t* body, size_t length, size_t bits) {
         visual.syncTimeContext = common.syncTimeContext;
         visual.dimension = static_cast<uint16_t>(common.dimension);
         if (common.type != kTypePlayer) Remember(common.id, visual);
-        if (visual.vehicle) vehicleHydrates.push_back({common.id, visual.vehicle, visual.vehicleFrozen});
+        if (visual.vehicle) vehicleHydrates.push_back({common.id, visual.vehicle, visual.vehicleFrozen, visual.vehicleEngineOn});
         if (visual.ped && visual.ped->vehicleId != 0xFFFFFFFFu)
             seats.push_back({common.id, visual.ped->vehicleId, visual.ped->seat});
         Attachment attachment;
@@ -1251,7 +1252,7 @@ void OnEntityAdd(const uint8_t* body, size_t length, size_t bits) {
     }
     lock.unlock();
     for (const auto& v : vehicleHydrates) {
-        if (v.spawn) Script::VehicleApplyEntityAdd(v.id, *v.spawn, v.frozen);
+        if (v.spawn) Script::VehicleApplyEntityAdd(v.id, *v.spawn, v.frozen, v.engineOn);
     }
     for (const auto& seat : seats) {
         RemoteVehicle::SetOccupant(seat.ped, seat.vehicle, seat.index);
@@ -1299,6 +1300,8 @@ void OnEntityRemove(const uint8_t* body, size_t length, size_t bits) {
         // ForgetRemote takes g_remoteMutex and only queues; the body is dropped on the game thread.
         Game::ForgetRemote(id);
         WorldRPG::RemoteVehicle::ForgetElement(id);
+        Script::VehicleForget(id);
+        Script::ForgetElementOnFire(id);
         ++removed;
     }
     if (removed > 1) DIAG("ENTITY_REMOVE removed %d element(s)", removed);

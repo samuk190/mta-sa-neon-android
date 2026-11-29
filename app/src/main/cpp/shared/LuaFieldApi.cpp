@@ -733,10 +733,6 @@ int l_getElementHealth(lua_State* L) {
     }
     const auto found = g_fields.find(id);
     if (id == ServerWorld::LocalPlayer()) {
-        if (found != g_fields.end() && found->second.healthSet) {
-            lua_pushnumber(L, found->second.health);
-            return 1;
-        }
         float x = 0, y = 0, z = 0, heading = 0, vx = 0, vy = 0, vz = 0, health = 100.f;
         Game::CopyBody(x, y, z, heading, vx, vy, vz, health);
         lua_pushnumber(L, health);

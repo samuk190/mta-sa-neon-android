@@ -786,6 +786,7 @@ bool HandleWasted(const uint8_t* body, size_t length, size_t bits, uint8_t packe
     WorldRPG::PedQueries::Wasted(id);
     WorldRPG::ServerWorld::SetSyncTimeContext(id, context);
     WorldRPG::ServerWorld::NoteElementHealth(id, 0.f);
+    if (id == WorldRPG::ServerWorld::LocalPlayer()) WorldRPG::Game::NoteLocalHealth(0.f);
     WorldRPG::Script::NotePedArmor(id, 0.f);
     PKT_LOGI("Wasted: packet %u id=%u killer=%u weapon=%u part=%u stealth=%d anim=%u/%u", static_cast<unsigned>(packet), id,
              killer, static_cast<unsigned>(weapon & 0x3Fu), static_cast<unsigned>(part & 0x7u), stealth ? 1 : 0, group, anim);
@@ -1869,13 +1870,6 @@ bool HandlePlayerVehiclePureSync(const uint8_t* body, size_t length, size_t bits
             WorldRPG::PedQueries::Aim(playerId, weapon.aim.origin.x, weapon.aim.origin.y, weapon.aim.origin.z);
     }
     WorldRPG::RemoteVehicle::ApplyOccupied(playerId, vehicleId, seat, sync);
-    // Driver move and turn speed: desktop CNetAPI::ReadVehiclePuresync sets them at CNetAPI.cpp 1420-1421 for the driver
-    // block. Trains are skipped here: the phone has no train track path yet (deviation).
-    if (seat == 0 && sync.hasDriverBlock && (!sync.trainBlock || sync.flags.derailed) &&
-        playerId != WorldRPG::ServerWorld::LocalPlayer()) {
-        WorldRPG::Game::NoteRemoteVehicleMotion(vehicleId, sync.velocity.x, sync.velocity.y, sync.velocity.z,
-                                                sync.turnVelocity.x, sync.turnVelocity.y, sync.turnVelocity.z);
-    }
     return true;
 }
 

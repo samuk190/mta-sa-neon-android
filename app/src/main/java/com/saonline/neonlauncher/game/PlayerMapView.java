@@ -79,7 +79,14 @@ public final class PlayerMapView extends View {
         textPaint.setFakeBoldText(true);
         scale = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override
+            public boolean onScaleBegin(ScaleGestureDetector detector) {
+                dragging = true;
+                return true;
+            }
+
+            @Override
             public boolean onScale(ScaleGestureDetector detector) {
+                dragging = true;
                 float oldZoom = zoom;
                 float newZoom = Math.max(0.5f, Math.min(6f, oldZoom * detector.getScaleFactor()));
                 if (newZoom != oldZoom) {
@@ -150,6 +157,10 @@ public final class PlayerMapView extends View {
     public boolean onTouchEvent(MotionEvent event) {
         scale.onTouchEvent(event);
         int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_POINTER_DOWN) {
+            dragging = true;
+            return true;
+        }
         if (action == MotionEvent.ACTION_POINTER_UP && event.getPointerCount() == 2) {
             int remainingPointer = 1 - event.getActionIndex();
             lastX = event.getX(remainingPointer);

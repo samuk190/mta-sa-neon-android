@@ -8151,7 +8151,7 @@ int main(int argc, char** argv) {
             // Verify JS bridge mta.triggerEvent works on local browser with typed JSON args
             // and is blocked on remote browsers.
             WorldRPG::Script::BrowserNoteJsEvent(
-                localBrowserId, "onTestJsBridge", "[\"hello\",42,true,{\"k\":\"v\"}]");
+                localBrowserId, "onTestJsBridge", "[\"hello\\uD83D\\uDE00\",42,true,{\"k\":\"v\"}]");
             WorldRPG::Script::BrowserNoteJsEvent(
                 remoteBrowserId, "onTestJsBridge", "[\"blocked\"]");
             WorldRPG::Script::BrowserNoteInputFocus(localBrowserId, true);
@@ -8163,8 +8163,8 @@ int main(int argc, char** argv) {
             RunLua(vm, "batch-g-js-bridge", R"LUA(
                 assert(#_G._gJsEvents == 1, "local browser received 1 JS event")
                 local ev = _G._gJsEvents[1]
-                assert(ev.a == "hello" and ev.b == 42 and ev.c == true and type(ev.d) == "table" and ev.d.k == "v",
-                       "JS bridge parsed string/number/bool/object args")
+                assert(ev.a == "hello\240\159\152\128" and ev.b == 42 and ev.c == true and type(ev.d) == "table" and ev.d.k == "v",
+                       "JS bridge parsed string/surrogate-pair/number/bool/object args")
                 assert(_G._gRemoteJsCount == 0, "remote browser blocked from triggerEvent")
                 assert(#_G._gInputFocusLog == 2 and _G._gInputFocusLog[1] == true and _G._gInputFocusLog[2] == false,
                        "onClientBrowserInputFocusChanged fired")
@@ -8264,6 +8264,17 @@ int main(int argc, char** argv) {
             RunLua(vm, "batch-h-combo-select",
                    "assert(guiComboBoxGetSelected(_G._hCombo) == 1 and guiGetText(_G._hCombo) == 'Beta' "
                    "and guiComboBoxIsOpen(_G._hCombo) == false and _G._hComboAccepted == 1, 'combobox selected Beta')");
+
+            // 4b. Clicking outside an open combobox collapses its dropdown (CEGUI parity).
+            WorldRPG::Script::ActiveVmQueueCursor(0, 270.f, 50.f);
+            WorldRPG::Script::ActiveVmQueueCursor(1, 270.f, 50.f);
+            WorldRPG::Script::ActiveVmPump(false);
+            RunLua(vm, "batch-h-combo-reopen", "assert(guiComboBoxIsOpen(_G._hCombo) == true, 'combobox reopened')");
+            WorldRPG::Script::ActiveVmQueueCursor(0, 5.f, 5.f);
+            WorldRPG::Script::ActiveVmQueueCursor(1, 5.f, 5.f);
+            WorldRPG::Script::ActiveVmPump(false);
+            RunLua(vm, "batch-h-combo-outside-close",
+                   "assert(guiComboBoxIsOpen(_G._hCombo) == false, 'outside click collapsed combobox')");
 
             // 5. ScrollBar click sets scroll position and fires onClientGUIScroll; queued wheel adjusts it.
             // ScrollBar screen rect: x=20, y=195, w=200, h=18. Click at x=120 -> 50%.

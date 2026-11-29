@@ -64,6 +64,8 @@ bool DxPlainSize(const char* data, size_t size, uint32_t& width, uint32_t& heigh
 uint32_t GuiPick(double x, double y);
 // Applies widget-local mouse-down interactions (e.g. gui-gridlist column header sort and row click).
 void GuiHandleClick(uint32_t id, double x, double y);
+// Collapses any open gui-combobox dropdowns other than exceptId (matching desktop CEGUI outside-click dismiss).
+void GuiCloseOpenComboBoxes(uint32_t exceptId);
 // Forwards cursor hover/drag into interactive GUI hosts (e.g. gui-browser).
 void GuiHandleMouseMove(uint32_t id, double x, double y);
 // Forwards mouse wheel scroll into interactive GUI hosts (e.g. gui-browser).
