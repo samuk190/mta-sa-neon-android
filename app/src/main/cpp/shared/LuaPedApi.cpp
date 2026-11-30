@@ -1890,7 +1890,7 @@ int GetPedClothes(lua_State* L) {
     }
     char texture[40];
     char model[40];
-    if (Game::CopyScriptClothes(ped.id, static_cast<int>(type), texture, 40, model, 40)) {
+    if (Game::CopyPedClothes(ped.id, static_cast<int>(type), texture, 40, model, 40)) {
         lua_pushstring(L, texture);
         lua_pushstring(L, model);
         return 2;
@@ -1905,9 +1905,6 @@ int GetPedClothes(lua_State* L) {
             }
         }
     }
-    static bool once = false;
-    if (Game::ScriptPedAlive(ped.id) && type >= 4)
-        DiagOnce(once, "DIAG getPedClothes: script clothes are stored for slots 0-3");
     lua_pushboolean(L, 0);
     return 1;
 }
@@ -4897,7 +4894,7 @@ void RpcSetPedJetpack(uint32_t id, bool hasJetpack) {
 
 void RpcRemovePedClothes(uint32_t id, uint8_t type) {
     if (!id || type >= 18) return;
-    Game::NoteScriptClothes(id, nullptr, nullptr, type, true);
+    Game::NotePedClothes(id, nullptr, nullptr, type, true);
 }
 
 void RpcSetPedGravity(uint32_t id, float gravity) {

@@ -31,7 +31,7 @@ bool ReadEntityBodyMarker(Net::BitStreamReader& reader, const EntityCommon& comm
     const size_t sizeBit = reader.GetReadOffsetBits();
     if (!reader.ReadBits(rawSize, 32)) ENTITY_BODY_FAIL();
     std::memcpy(&visual.size, rawSize, 4);
-    DIAG("ENTITY_ADD marker raw size id=%u bit=%zu bytes=%02x%02x%02x%02x pos=%.2f,%.2f,%.2f mtype_bits_ok", common.id, sizeBit,
+    ENTITY_DETAIL("ENTITY_ADD marker raw size id=%u bit=%zu bytes=%02x%02x%02x%02x pos=%.2f,%.2f,%.2f mtype_bits_ok", common.id, sizeBit,
          rawSize[0], rawSize[1], rawSize[2], rawSize[3], static_cast<double>(x), static_cast<double>(y), static_cast<double>(z));
     uint8_t color[4] = {};
     if (!reader.ReadBits(color, 32)) ENTITY_BODY_FAIL();
@@ -69,7 +69,7 @@ bool ReadEntityBodyMarker(Net::BitStreamReader& reader, const EntityCommon& comm
     bool ignoreAlphaLimits = false;
     if (!ReadFlag(reader, ignoreAlphaLimits)) ENTITY_BODY_FAIL();
     visual.markerIgnoreAlpha = ignoreAlphaLimits;
-    DIAG("ENTITY_ADD marker id=%u mtype=%u size=%.2f bit=%zu", common.id, static_cast<unsigned>(type), static_cast<double>(visual.size), reader.GetReadOffsetBits());
+    ENTITY_DETAIL("ENTITY_ADD marker id=%u mtype=%u size=%.2f bit=%zu", common.id, static_cast<unsigned>(type), static_cast<double>(visual.size), reader.GetReadOffsetBits());
     return true;
 }
 

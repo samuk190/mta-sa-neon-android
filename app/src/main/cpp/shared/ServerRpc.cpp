@@ -1188,9 +1188,12 @@ Result HandleElementExtended(uint8_t func, uint32_t id, BitStreamReader& reader)
             return Result::Handled;
         }
         case Rpc::RemovePedClothes: {
+            // CPedRPCs::RemovePedClothes (CPedRPCs.cpp:110-125): apply immediately in wire order
+            // with PACKET_ID_PLAYER_CLOTHES so a spawn-time removePedClothes followed by addPedClothes
+            // cannot run out of order via the deferred Lua queue and wipe the new outfit.
             uint8_t type = 0;
             if (!reader.Read(type)) return Result::Malformed;
-            Enqueue([id, type] { Script::RpcRemovePedClothes(id, type); });
+            if (type < 18) WorldRPG::Game::NotePedClothes(id, nullptr, nullptr, type, true);
             return Result::Handled;
         }
         case Rpc::SetPedGravity: {

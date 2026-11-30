@@ -205,9 +205,11 @@ uint32_t NoteScriptPed(int model, float x, float y, float z, float rotationDegre
 bool NoteScriptPedModel(uint32_t id, int model);
 bool ReleaseScriptPed(uint32_t id);
 bool ScriptPedAlive(uint32_t id);
-// addPedClothes / removePedClothes. type is the clothing slot. remove clears it.
+// addPedClothes / removePedClothes across all 18 CJ slots (PLAYER_CLOTHING_SLOTS).
+// Routes script peds, the local player, and remote players/peds.
+bool NotePedClothes(uint32_t id, const char* texture, const char* model, int type, bool remove);
+bool CopyPedClothes(uint32_t id, int type, char* texture, int textureBytes, char* model, int modelBytes);
 void NoteScriptClothes(uint32_t id, const char* texture, const char* model, int type, bool remove);
-// The texture and model NoteScriptClothes stored for this slot. False when the slot is empty.
 bool CopyScriptClothes(uint32_t id, int type, char* texture, int textureBytes, char* model, int modelBytes);
 // setElementRotation for a script ped: Z degrees, default order.
 void NoteScriptRotation(uint32_t id, float rotationDegrees);
@@ -378,7 +380,7 @@ void ForgetPedNativeTaskState(uint32_t id);
 // CClientPed::SetHealth / SetArmor once (Packet_EntityAdd 4057-4058, Packet_PedStartSync 260-261). Written to the
 // body on the next game tick through the existing one-shot fields (ApplySyncedPlayerFields).
 void SetPedVitals(uint32_t id, float health, float armor);
-// PLAYER_CLOTHES (Packet_PlayerClothes): the clothes of a remote CJ, applied on the game thread.
+// PLAYER_CLOTHES (Packet_PlayerClothes): the clothes of a local or remote CJ, applied on the game thread.
 void NoteRemoteClothes(uint32_t id, const std::vector<WorldRPG::Entity::PedClothes>& clothes);
 // Element RPCs (packet 77) applied to peds and players. The game thread writes the body (ApplyRemotePeds).
 void RpcSetPosition(uint32_t id, float x, float y, float z);

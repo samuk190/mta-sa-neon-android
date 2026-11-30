@@ -75,14 +75,14 @@ bool SkipLuaBody(Net::BitStreamReader& reader, uint8_t kind, int depth) {
 bool ReadCustomBlock(Net::BitStreamReader& reader, EntityCommon& common) {
     uint32_t count = 0;
     if (!ReadCompressed(reader, 2, count) || count > kMaxCustomDataItems) CB_FAIL();
-    DIAG("customblock id=%u count=%u bit=%zu", common.id, static_cast<unsigned>(count), reader.GetReadOffsetBits());
+    ENTITY_DETAIL("customblock id=%u count=%u bit=%zu", common.id, static_cast<unsigned>(count), reader.GetReadOffsetBits());
     common.customData.clear();
     for (uint32_t i = 0; i < count; ++i) {
         uint8_t nameLength = 0;
         if (!reader.Read(nameLength) || nameLength > kMaxCustomDataNameLength) CB_FAIL();
         std::vector<uint8_t> name(nameLength);
         if (nameLength && !reader.ReadBits(name.data(), nameLength * 8)) CB_FAIL();
-        DIAG("customblock item %u/%u len=%u name=%.*s bit=%zu", i, static_cast<unsigned>(count), nameLength, static_cast<int>(name.size()), reinterpret_cast<const char*>(name.data()), reader.GetReadOffsetBits());
+        ENTITY_DETAIL("customblock item %u/%u len=%u name=%.*s bit=%zu", i, static_cast<unsigned>(count), nameLength, static_cast<int>(name.size()), reinterpret_cast<const char*>(name.data()), reader.GetReadOffsetBits());
         Datum value;
         if (!ReadLuaValue(reader, value)) CB_FAIL();
         common.customData.emplace_back(std::string(name.begin(), name.end()), std::move(value));
@@ -96,7 +96,7 @@ bool ReadLuaValue(Net::BitStreamReader& reader, Datum& out) {
     uint8_t kind = 0;
     if (!reader.ReadBits(&kind, 4)) LUA_FAIL();
     kind &= 0x0Fu;
-    DIAG("lua value kind=%u bit=%zu", static_cast<unsigned>(kind), reader.GetReadOffsetBits());
+    ENTITY_DETAIL("lua value kind=%u bit=%zu", static_cast<unsigned>(kind), reader.GetReadOffsetBits());
     if (kind == 0) {
         out.number = false;
         out.text.clear();
@@ -164,7 +164,7 @@ bool ReadLuaValue(Net::BitStreamReader& reader, Datum& out) {
     // The type nibble is already consumed. Skipping must not read it again.
     out.number = false;
     out.text.clear();
-    DIAG("lua skip-body kind=%u bit=%zu", static_cast<unsigned>(kind), reader.GetReadOffsetBits());
+    ENTITY_DETAIL("lua skip-body kind=%u bit=%zu", static_cast<unsigned>(kind), reader.GetReadOffsetBits());
     return SkipLuaBody(reader, kind, 0);
 }
 
@@ -185,7 +185,7 @@ bool ReadEntityCommon(Net::BitStreamReader& reader, EntityCommon& out, bool exte
     out.interior = interior;
     out.dimension = dimension;
     out.attached = attached;
-    DIAG("ENTITY_ADD header id=%u type=%u parent=%u interior=%u dim=%u attached=%d bit=%zu", id, static_cast<unsigned>(type), parent, static_cast<unsigned>(interior), dimension, attached ? 1 : 0, reader.GetReadOffsetBits());
+    ENTITY_DETAIL("ENTITY_ADD header id=%u type=%u parent=%u interior=%u dim=%u attached=%d bit=%zu", id, static_cast<unsigned>(type), parent, static_cast<unsigned>(interior), dimension, attached ? 1 : 0, reader.GetReadOffsetBits());
 
     if (attached) {
         // ElementID, SPositionSync(false) (80 bits), SRotationDegreesSync(false) (3 x ushort).
@@ -233,7 +233,7 @@ bool ReadEntityCommon(Net::BitStreamReader& reader, EntityCommon& out, bool exte
         DIAG("ENTITY_ADD fail line=%d stage=synctime id=%u type=%u bit=%zu", __LINE__, id, static_cast<unsigned>(type), reader.GetReadOffsetBits());
         return false;
     }
-    DIAG("ENTITY_ADD common ok id=%u type=%u name=%s custom=%zu bit=%zu", id, static_cast<unsigned>(type), out.name.c_str(), out.customData.size(), reader.GetReadOffsetBits());
+    ENTITY_DETAIL("ENTITY_ADD common ok id=%u type=%u name=%s custom=%zu bit=%zu", id, static_cast<unsigned>(type), out.name.c_str(), out.customData.size(), reader.GetReadOffsetBits());
     return true;
 }
 

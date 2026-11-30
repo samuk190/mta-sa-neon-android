@@ -278,18 +278,56 @@ void BodyPose(float& x, float& y, float& z, float& heading, float& vx, float& vy
     heading = g_foot.heading;
 }
 
+struct HostClothesState {
+    char texture[WorldRPG::Game::PlayerClothesTable::kSlots][40]{};
+    char cloth[WorldRPG::Game::PlayerClothesTable::kSlots][40]{};
+    bool on[WorldRPG::Game::PlayerClothesTable::kSlots]{};
+};
+
 // createPed bookkeeping for the host. The phone creates the body in GameEngine.cpp.
 // Four slots and ids from 0x300001 match that file. No GTA ped is constructed here.
 struct HostScriptPed {
     uint32_t id = 0;
     int model = 0;
     bool used = false;
-    char texture[4][40]{};
-    char cloth[4][40]{};
-    bool on[4]{};
+    HostClothesState clothes{};
 };
 HostScriptPed g_hostPeds[4];
 uint32_t g_hostNextPed = 0x300001u;
+std::unordered_map<uint32_t, HostClothesState> g_hostRemoteClothes;
+
+bool HostSetClothesSlot(HostClothesState& s, int type, const char* texture, const char* model, bool remove) {
+    using namespace WorldRPG::Game::PlayerClothesTable;
+    if (type < 0 || type >= kSlots) return false;
+    if (remove) {
+        s.on[type] = false;
+        s.texture[type][0] = 0;
+        s.cloth[type][0] = 0;
+        return true;
+    }
+    if (!texture || !model || !texture[0] || !model[0]) return false;
+    const auto& choices = kTable[type];
+    bool listed = false;
+    for (int i = 0; i < choices.count; ++i) {
+        if (strcasecmp(texture, choices.items[i].texture) == 0 && strcasecmp(model, choices.items[i].model) == 0) {
+            listed = true;
+            break;
+        }
+    }
+    if (!listed) return false;
+    s.on[type] = true;
+    std::snprintf(s.texture[type], sizeof s.texture[type], "%s", texture);
+    std::snprintf(s.cloth[type], sizeof s.cloth[type], "%s", model);
+    return true;
+}
+
+bool HostCopyClothesSlot(const HostClothesState& s, int type, char* texture, int textureBytes, char* model, int modelBytes) {
+    using namespace WorldRPG::Game::PlayerClothesTable;
+    if (!texture || !model || textureBytes <= 0 || modelBytes <= 0 || type < 0 || type >= kSlots || !s.on[type]) return false;
+    std::snprintf(texture, static_cast<size_t>(textureBytes), "%s", s.texture[type]);
+    std::snprintf(model, static_cast<size_t>(modelBytes), "%s", s.cloth[type]);
+    return texture[0] != 0 && model[0] != 0;
+}
 
 } // namespace
 
@@ -496,38 +534,29 @@ bool ScriptPedAlive(uint32_t id) {
         if (slot.used && slot.id == id) return true;
     return false;
 }
-void NoteScriptClothes(uint32_t id, const char* texture, const char* model, int type, bool remove) {
-    if (type < 0 || type >= 4) return;
-    if (!remove) {
-        if (type >= PlayerClothesTable::kSlots) return;
-        const auto& choices = PlayerClothesTable::kTable[type];
-        bool listed = false;
-        for (int i = 0; texture && model && i < choices.count; ++i)
-            if (strcasecmp(texture, choices.items[i].texture) == 0 && strcasecmp(model, choices.items[i].model) == 0)
-                listed = true;
-        if (!listed) return;
-    }
+bool NotePedClothes(uint32_t id, const char* texture, const char* model, int type, bool remove) {
+    if (id == 0 || id == 0xFFFFFFFFu || type < 0 || type >= PlayerClothesTable::kSlots) return false;
     for (auto& slot : g_hostPeds) {
-        if (!slot.used || slot.id != id) continue;
-        slot.on[type] = !remove && texture && model && texture[0] && model[0];
-        if (slot.on[type]) {
-            std::snprintf(slot.texture[type], sizeof slot.texture[type], "%s", texture);
-            std::snprintf(slot.cloth[type], sizeof slot.cloth[type], "%s", model);
-        }
-        return;
+        if (slot.used && slot.id == id) return HostSetClothesSlot(slot.clothes, type, texture, model, remove);
     }
+    return HostSetClothesSlot(g_hostRemoteClothes[id], type, texture, model, remove);
 }
-bool CopyScriptClothes(uint32_t id, int type, char* texture, int textureBytes, char* model, int modelBytes) {
-    if (!texture || !model || textureBytes <= 0 || modelBytes <= 0 || type < 0 || type >= 4) return false;
+bool CopyPedClothes(uint32_t id, int type, char* texture, int textureBytes, char* model, int modelBytes) {
+    if (!texture || !model || textureBytes <= 0 || modelBytes <= 0 || type < 0 || type >= PlayerClothesTable::kSlots) return false;
     texture[0] = 0;
     model[0] = 0;
     for (const auto& slot : g_hostPeds) {
-        if (!slot.used || slot.id != id || !slot.on[type]) continue;
-        std::snprintf(texture, static_cast<size_t>(textureBytes), "%s", slot.texture[type]);
-        std::snprintf(model, static_cast<size_t>(modelBytes), "%s", slot.cloth[type]);
-        return texture[0] != 0 && model[0] != 0;
+        if (slot.used && slot.id == id) return HostCopyClothesSlot(slot.clothes, type, texture, textureBytes, model, modelBytes);
     }
-    return false;
+    auto it = g_hostRemoteClothes.find(id);
+    if (it == g_hostRemoteClothes.end()) return false;
+    return HostCopyClothesSlot(it->second, type, texture, textureBytes, model, modelBytes);
+}
+void NoteScriptClothes(uint32_t id, const char* texture, const char* model, int type, bool remove) {
+    NotePedClothes(id, texture, model, type, remove);
+}
+bool CopyScriptClothes(uint32_t id, int type, char* texture, int textureBytes, char* model, int modelBytes) {
+    return CopyPedClothes(id, type, texture, textureBytes, model, modelBytes);
 }
 void NoteScriptRotation(uint32_t, float) {}
 void NoteScriptFrozen(uint32_t, bool) {}
@@ -626,8 +655,8 @@ void NoteObservedPedSync(uint32_t id, const float* position, const float* headin
     if (velocity) fields.velocity = VehicleSync::Vec3{velocity[0], velocity[1], velocity[2]};
 }
 void SetPedHost(uint32_t, bool) {}
-void ForgetRemote(uint32_t) {}
-void RequestRemoteReset() {}
+void ForgetRemote(uint32_t id) { g_hostRemoteClothes.erase(id); }
+void RequestRemoteReset() { g_hostRemoteClothes.clear(); }
 
 // Records every vehicle the server names, with a model when one is given (model >= 400, as in
 // GameEngine.cpp). Prints a line the first time an id is seen and when its model is learned.
@@ -833,7 +862,12 @@ void ResolvePedVitalsLockCurrent(uint32_t, float, float) {}
 void UnlockPedVitals(uint32_t) {}
 void ForgetPedNativeTaskState(uint32_t) {}
 void SetPedVitals(uint32_t, float, float) {}
-void NoteRemoteClothes(uint32_t, const std::vector<WorldRPG::Entity::PedClothes>&) {}
+void NoteRemoteClothes(uint32_t id, const std::vector<WorldRPG::Entity::PedClothes>& clothes) {
+    if (id == 0 || id == 0xFFFFFFFFu) return;
+    for (const auto& item : clothes) {
+        NotePedClothes(id, item.texture.c_str(), item.model.c_str(), item.type, false);
+    }
+}
 void RpcSetPosition(uint32_t id, float x, float y, float z) {
     if (id == WorldRPG::ServerWorld::LocalPlayer()) g_foot = {x, y, z, g_foot.heading};
 }

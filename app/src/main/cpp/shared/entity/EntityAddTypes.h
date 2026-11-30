@@ -34,6 +34,12 @@
 
 namespace WorldRPG::Entity {
 
+// Per-entity ENTITY_ADD DIAG logging is disabled for bulk join packets (> 32 entities)
+// so multi-thousand-entity bursts do not stall mta-net on logd writes. Failure logs always run.
+inline thread_local bool g_entityAddVerbose = true;
+
+#define ENTITY_DETAIL(...) do { if (::WorldRPG::Entity::g_entityAddVerbose) DIAG(__VA_ARGS__); } while (0)
+
 // Advertised peer bitstream for the baseline sync fields.
 constexpr uint16_t kServerEntityBitStream = 0x0030;
 

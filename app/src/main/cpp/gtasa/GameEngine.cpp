@@ -303,6 +303,66 @@ static void SampleLocalPose() {
     }
 }
 
+struct PedClothesState {
+    char texture[PlayerClothesTable::kSlots][40]{};
+    char model[PlayerClothesTable::kSlots][40]{};
+    bool slotOn[PlayerClothesTable::kSlots]{};
+};
+
+// Desktop CClientPlayerClothes::DefaultClothes (CClientPlayerClothes.cpp:467-475).
+static PedClothesState DefaultCjClothes() {
+    PedClothesState s{};
+    auto put = [&](int slot, const char* tex, const char* mod) {
+        s.slotOn[slot] = true;
+        std::snprintf(s.texture[slot], sizeof s.texture[slot], "%s", tex);
+        std::snprintf(s.model[slot], sizeof s.model[slot], "%s", mod);
+    };
+    put(0, "vestblack", "vest");
+    put(1, "PLAYER_FACE", "HEAD");
+    put(2, "JEANSDENIM", "JEANS");
+    put(3, "SNEAKERBINCBLK", "SNEAKER");
+    return s;
+}
+
+// Desktop CClientPlayerClothes::GetClothing (CClientPlayerClothes.cpp:524-544):
+// only pairs listed for that slot in PLAYER.IMG are accepted so ConstructGeometryArray
+// never walks a null clump (device 2026-11-14 04:15:06).
+static bool SetClothesSlot(PedClothesState& s, int type, const char* texture, const char* model, bool remove) {
+    if (type < 0 || type >= PlayerClothesTable::kSlots) return false;
+    if (remove) {
+        s.slotOn[type] = false;
+        s.texture[type][0] = 0;
+        s.model[type][0] = 0;
+        return true;
+    }
+    if (!texture || !model || !texture[0] || !model[0]) return false;
+    const auto& choices = PlayerClothesTable::kTable[type];
+    bool listed = false;
+    for (int i = 0; i < choices.count; ++i) {
+        if (strcasecmp(texture, choices.items[i].texture) == 0 &&
+            strcasecmp(model, choices.items[i].model) == 0) {
+            listed = true;
+            break;
+        }
+    }
+    if (!listed) return false;
+    s.slotOn[type] = true;
+    std::snprintf(s.texture[type], sizeof s.texture[type], "%s", texture);
+    std::snprintf(s.model[type], sizeof s.model[type], "%s", model);
+    return true;
+}
+
+static bool CopyClothesSlot(const PedClothesState& s, int type, char* texture, int textureBytes,
+                            char* model, int modelBytes) {
+    if (!texture || !model || textureBytes <= 0 || modelBytes <= 0) return false;
+    texture[0] = 0;
+    model[0] = 0;
+    if (type < 0 || type >= PlayerClothesTable::kSlots || !s.slotOn[type]) return false;
+    std::snprintf(texture, static_cast<size_t>(textureBytes), "%s", s.texture[type]);
+    std::snprintf(model, static_cast<size_t>(modelBytes), "%s", s.model[type]);
+    return texture[0] != 0 && model[0] != 0;
+}
+
 struct RemotePed {
     float x = 0, y = 0, z = 0, heading = 0;
     float vx = 0, vy = 0, vz = 0;
@@ -365,10 +425,11 @@ struct RemotePed {
     int64_t lastObserverPositionMs = 0;
     int64_t lastObserverMotionMs = 0;
     int64_t observerMotionUntilMs = 0;
-    // CClientPlayerClothes from PLAYER_CLOTHES (Packet_PlayerClothes, CPacketHandler.cpp 5160-5195). Empty: the
-    // desktop default outfit (CClientPlayerClothes::DefaultClothes 467-474). Applied when the body is model 0.
-    std::vector<WorldRPG::Entity::PedClothes> clothes;
+    // CClientPlayerClothes from ENTITY_ADD / PLAYER_CLOTHES (CPacketHandler.cpp 4085-4109, 5160-5195)
+    // and REMOVE_PED_CLOTHES (CPedRPCs.cpp 110-125). Starts at desktop DefaultClothes (CClientPed.cpp 742).
+    PedClothesState clothes = DefaultCjClothes();
     bool clothesDirty = true;
+    int clothesWaitFrames = 0;
     // Keysync / puresync button flags (NoteRemoteButtons).
     uint8_t buttons = 0;
     // SET_ELEMENT_POSITION / SET_ELEMENT_INTERIOR with a position: CClientPed::SetPosition with interpolation reset.
@@ -661,6 +722,31 @@ static void* EnsurePlayerData(void* ped, bool createData) {
     return PlayerDataOf(ped);
 }
 
+// Local player's CJ clothes (CClientPed::m_pClothes). Starts at desktop DefaultClothes and is updated
+// by PACKET_ID_PLAYER_CLOTHES (CPacketHandler.cpp:5159-5195), RPC REMOVE_PED_CLOTHES (CPedRPCs.cpp:110-125),
+// and client Lua addPedClothes/removePedClothes. Rebuilt on the game thread in ApplyLocalPlayerClothes.
+static PedClothesState g_localClothes = DefaultCjClothes();
+static bool g_localClothesDirty = false;
+static uint32_t g_localClothesGen = 0;
+static int g_localClothesWaitFrames = 0;
+
+// CClientPlayerClothes::AddAllToModel (CClientPlayerClothes.cpp:425-457):
+// Slots 0-3 have a bare piece at kTable[slot].items[0] (HasEmptyClothing) so removing a shirt/shoes/etc.
+// strips CJ's default clothing instead of leaving it behind; slots 4-17 clear with (nullptr, nullptr).
+static void WriteClothesDesc(const ClothesApi& api, void* desc, const PedClothesState& state) {
+    if (!desc || !api.setTex) return;
+    for (int i = 0; i < PlayerClothesTable::kSlots; ++i) {
+        if (state.slotOn[i] && state.texture[i][0] && state.model[i][0]) {
+            api.setTex(desc, state.texture[i], state.model[i], i);
+        } else if (i < 4) {
+            const auto& bare = PlayerClothesTable::kTable[i].items[0];
+            api.setTex(desc, bare.texture, bare.model, i);
+        } else {
+            api.setTex(desc, nullptr, nullptr, i);
+        }
+    }
+}
+
 static void DressCj(void* ped, bool createData) {
     if (!ped) return;
     auto& api = Clothes();
@@ -674,21 +760,35 @@ static void DressCj(void* ped, bool createData) {
         api.setStat(23, 0.f);
     }
     void* data = EnsurePlayerData(ped, createData);
-    if (data && api.allocData) api.allocData(data);
     void* desc = data ? *reinterpret_cast<void**>(static_cast<unsigned char*>(data) + 8) : nullptr;
+    if (data && !desc && api.allocData) {
+        api.allocData(data);
+        desc = *reinterpret_cast<void**>(static_cast<unsigned char*>(data) + 8);
+    }
     if (!desc) {
         ENGINE_LOGI("CJ clothes desc missing ped=%p", ped);
         return;
     }
-    api.setTex(desc, "vestblack", "vest", 0);
-    api.setTex(desc, "PLAYER_FACE", "HEAD", 1);
-    api.setTex(desc, "JEANSDENIM", "JEANS", 2);
-    api.setTex(desc, "SNEAKERBINCBLK", "SNEAKER", 3);
+    PedClothesState state;
+    uint32_t gen = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_remoteMutex);
+        state = g_localClothes;
+        gen = g_localClothesGen;
+    }
+    WriteClothesDesc(api, desc, state);
     if (g_requestSpecial) g_requestSpecial(0, "player", 26);
     if (g_loadAll) g_loadAll(true);
     api.rebuild(ped, false);
     if (g_loadAll) g_loadAll(true);
-    ENGINE_LOGI("CJ dressed ped=%p desc=%p", ped, desc);
+    {
+        std::lock_guard<std::mutex> lock(g_remoteMutex);
+        if (g_localClothesGen == gen) {
+            g_localClothesDirty = false;
+            g_localClothesWaitFrames = 0;
+        }
+    }
+    ENGINE_LOGI("CJ dressed ped=%p desc=%p gen=%u", ped, desc, gen);
 }
 
 // CClientPed::RebuildModel for a remote CJ (CClientPed.cpp 6584-6626): AddAllToModel writes each slot into the ped's
@@ -703,9 +803,10 @@ static void DressCj(void* ped, bool createData) {
 // CStreaming::LoadAllRequestedModels(true) and then uses the model's clump with no null check. With streaming still busy
 // (login: world, resources and the local player's own rebuild) the clump came back null and BlendGeometry crashed, with
 // all four pieces valid (device 2026-11-14 04:15:06 and 04:26:47, both within 0.3 s of the local "CJ dressed"). Later
-// rebuilds in a session never failed. A remote rebuild therefore waits until streaming is idle:
-// CStreaming::IsVeryBusy (0x392dc4: a channel active or more than 5 requests) is false and
-// CStreaming::ms_numModelsRequested is 0. Desktop's load is effectively synchronous, so it has no such wait.
+// rebuilds in a session never failed. Waiting passively for ms_numModelsRequested == 0 starved wardrobe preview and
+// post-spawn rebuilds whenever ambient map/ped streaming held 1-5 requests, so once streaming is not very busy (or
+// after a brief grace window of 20 frames) we drain non-priority requests with LoadAllRequestedModels(false), request
+// the "player" special model, and verify idle before rebuilding.
 static bool StreamingIdle() {
     static bool (*veryBusy)() = nullptr;
     static const int* requested = nullptr;
@@ -723,58 +824,64 @@ static bool StreamingIdle() {
     return !veryBusy() && *requested == 0;
 }
 
-static bool DressRemoteCj(void* ped, const std::vector<WorldRPG::Entity::PedClothes>& clothes) {
+static bool PrepareStreamingForClothesRebuild(int& waitFrames, const char* who) {
+    static bool (*veryBusy)() = nullptr;
+    static const int* requested = nullptr;
+    static bool looked = false;
+    if (!looked) {
+        looked = true;
+        if (void* handle = dlopen("libGTASA.so", RTLD_NOLOAD | RTLD_GLOBAL)) {
+            veryBusy = reinterpret_cast<bool (*)()>(dlsym(handle, "_ZN10CStreaming10IsVeryBusyEv"));
+            requested = static_cast<const int*>(dlsym(handle, "_ZN10CStreaming21ms_numModelsRequestedE"));
+        }
+        if (!veryBusy || !requested) {
+            ENGINE_LOGE("DIAG %s clothes streaming symbols missing: IsVeryBusy=%p ms_numModelsRequested=%p",
+                who, reinterpret_cast<void*>(veryBusy), static_cast<const void*>(requested));
+        }
+    }
+    if (!veryBusy || !requested) return false;
+    if (veryBusy()) {
+        ++waitFrames;
+        if (waitFrames < 20) return false;
+        // Brief startup burst passed; drain pending requests cleanly so clothes are not starved forever.
+        if (g_loadAll) g_loadAll(false);
+    } else if (*requested > 0) {
+        if (g_loadAll) g_loadAll(false);
+    }
+    if (g_requestSpecial) g_requestSpecial(0, "player", 26);
+    if (g_loadAll) g_loadAll(true);
+    if (veryBusy() || *requested != 0) {
+        if (g_loadAll) g_loadAll(false);
+        if (veryBusy() || *requested != 0) {
+            static int waits = 0;
+            if (waits < 12) {
+                ++waits;
+                ENGINE_LOGI("DIAG %s CJ rebuild waits: veryBusy=%d requested=%d waitFrames=%d",
+                    who, veryBusy() ? 1 : 0, *requested, waitFrames);
+            }
+            return false;
+        }
+    }
+    waitFrames = 0;
+    return true;
+}
+
+static bool DressRemoteCj(void* ped, const PedClothesState& clothes, int& waitFrames) {
     if (!ped || !HasPrivatePlayerData(ped)) return false;
-    // Nothing is requested while streaming is busy, so a waiting rebuild does not keep the queue full.
-    if (!StreamingIdle()) return false;
     auto& api = Clothes();
     if (!api.rebuild || !api.setTex) return false;
     void* data = PlayerDataOf(ped);
     void* desc = data ? *reinterpret_cast<void**>(static_cast<unsigned char*>(data) + 8) : nullptr;
     if (!desc) return false;
-    if (clothes.empty()) {
-        api.setTex(desc, "vestblack", "vest", 0);
-        api.setTex(desc, "PLAYER_FACE", "HEAD", 1);
-        api.setTex(desc, "JEANSDENIM", "JEANS", 2);
-        api.setTex(desc, "SNEAKERBINCBLK", "SNEAKER", 3);
-    } else {
-        // CClientPlayerClothes::AddClothes -> GetClothing (CClientPlayerClothes.cpp 344-360, GetClothing by name):
-        // only a (texture, model) pair listed for that slot in m_DefaultClothes is kept, compared case-insensitively.
-        // CClothesBuilder::ConstructGeometryArray finds each model in PLAYER.IMG with only a VERIFY, so an unlisted name
-        // loads nothing and BlendGeometry walks a null clump (device 2026-11-14 04:15:06, RpClumpForAllAtomics with
-        // x0 = 0 under CClothes::RebuildPlayer). The phone passed PLAYER_CLOTHES through unchecked.
-        for (const auto& item : clothes) {
-            bool listed = false;
-            if (item.type < WorldRPG::Game::PlayerClothesTable::kSlots) {
-                const auto& slot = WorldRPG::Game::PlayerClothesTable::kTable[item.type];
-                for (int i = 0; i < slot.count && !listed; ++i)
-                    listed = strcasecmp(slot.items[i].texture, item.texture.c_str()) == 0 &&
-                             strcasecmp(slot.items[i].model, item.model.c_str()) == 0;
-            }
-            static int itemReports = 0;
-            if (itemReports < 24) {
-                ++itemReports;
-                ENGINE_LOGI("DIAG remote CJ clothes ped=%p type=%u texture=%s model=%s %s", ped,
-                    static_cast<unsigned>(item.type), item.texture.c_str(), item.model.c_str(), listed ? "applied" : "rejected");
-            }
-            if (listed) api.setTex(desc, item.texture.c_str(), item.model.c_str(), item.type);
-        }
-    }
-    if (g_requestSpecial) g_requestSpecial(0, "player", 26);
-    if (g_loadAll) g_loadAll(true);
-    if (!StreamingIdle()) {
-        static int waits = 0;
-        if (waits < 6) {
-            ++waits;
-            ENGINE_LOGI("DIAG remote CJ rebuild ped=%p waits: streaming busy", ped);
-        }
-        return false;  // the caller keeps the clothes dirty and tries again on a later frame
-    }
+    if (!PrepareStreamingForClothesRebuild(waitFrames, "remote")) return false;
+    WriteClothesDesc(api, desc, clothes);
     api.rebuild(ped, true);
     static int noted = 0;
-    if (noted < 4) {
+    if (noted < 8) {
         ++noted;
-        ENGINE_LOGI("DIAG remote CJ rebuilt ped=%p clothes=%zu (default outfit when 0)", ped, clothes.size());
+        int active = 0;
+        for (int i = 0; i < PlayerClothesTable::kSlots; ++i) active += clothes.slotOn[i] ? 1 : 0;
+        ENGINE_LOGI("DIAG remote CJ rebuilt ped=%p activeSlots=%d", ped, active);
     }
     return true;
 }
@@ -782,6 +889,61 @@ static bool DressRemoteCj(void* ped, const std::vector<WorldRPG::Entity::PedClot
 static void DressLocalPlayer() {
     if (!g_findPlayer) return;
     DressCj(g_findPlayer(0), false);
+}
+
+// Applies pending PACKET_ID_PLAYER_CLOTHES / RPC REMOVE_PED_CLOTHES / Lua addPedClothes changes to the
+// local CJ ped on the game thread (CClientPed::RebuildModel / ProcessRebuildPlayer, CClientPed.cpp:6584-6626).
+static void ApplyLocalPlayerClothes(void* ped) {
+    if (!ped) return;
+    PedClothesState state;
+    uint32_t gen = 0;
+    int waitFrames = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_remoteMutex);
+        if (!g_localClothesDirty) return;
+        state = g_localClothes;
+        gen = g_localClothesGen;
+        waitFrames = g_localClothesWaitFrames;
+    }
+    // Only CJ (model 0) uses CClothes::RebuildPlayer; non-CJ skins keep their own model.
+    const int16_t modelIndex = *reinterpret_cast<const int16_t*>(static_cast<const unsigned char*>(ped) + 0x32);
+    if (modelIndex != 0) {
+        std::lock_guard<std::mutex> lock(g_remoteMutex);
+        if (g_localClothesGen == gen) {
+            g_localClothesDirty = false;
+            g_localClothesWaitFrames = 0;
+        }
+        return;
+    }
+    auto& api = Clothes();
+    if (!api.rebuild || !api.setTex) return;
+    void* data = PlayerDataOf(ped);
+    void* desc = data ? *reinterpret_cast<void**>(static_cast<unsigned char*>(data) + 8) : nullptr;
+    if (data && !desc && api.allocData) {
+        api.allocData(data);
+        desc = *reinterpret_cast<void**>(static_cast<unsigned char*>(data) + 8);
+    }
+    if (!desc) return;
+    if (!PrepareStreamingForClothesRebuild(waitFrames, "local")) {
+        std::lock_guard<std::mutex> lock(g_remoteMutex);
+        g_localClothesWaitFrames = waitFrames;
+        return;
+    }
+    WriteClothesDesc(api, desc, state);
+    api.rebuild(ped, false);
+    if (g_loadAll) g_loadAll(true);
+    {
+        std::lock_guard<std::mutex> lock(g_remoteMutex);
+        g_localClothesWaitFrames = 0;
+        if (g_localClothesGen == gen) g_localClothesDirty = false;
+    }
+    static int localRebuilds = 0;
+    if (localRebuilds < 16) {
+        ++localRebuilds;
+        int active = 0;
+        for (int i = 0; i < PlayerClothesTable::kSlots; ++i) active += state.slotOn[i] ? 1 : 0;
+        ENGINE_LOGI("DIAG local CJ clothes rebuilt ped=%p activeSlots=%d gen=%u", ped, active, gen);
+    }
 }
 
 struct TaskFns {
@@ -3051,6 +3213,13 @@ static void ApplyPedSpawnRecord(uint32_t id, RemotePed& live) {
         // SetAlpha (4073) and SetUsesCollision (4148): element state, written to the body by ApplyRemotePeds.
         if (!live.alphaChanged) live.alpha = spawn.alpha;
         if (!live.collisionsChanged) live.collisions = spawn.collisions;
+        // CClientPlayerClothes from ENTITY_ADD case PED (CPacketHandler.cpp 4085-4109).
+        if (!spawn.clothes.empty()) {
+            for (const auto& item : spawn.clothes)
+                SetClothesSlot(live.clothes, item.type, item.texture.c_str(), item.model.c_str(), false);
+            live.clothesDirty = true;
+            live.clothesWaitFrames = 0;
+        }
         auto& queue = g_pedRpcOps[id];
         if (!live.hasAnimCache && spawn.animation.present && !spawn.animation.block.empty() && !spawn.animation.name.empty()) {
             PedRpcOp anim;
@@ -4117,6 +4286,7 @@ static void ApplyLocalPedRpcs() {
         const float radians = g_pendingLocalRotation.load();
         if (std::isfinite(radians)) SetRemotePedHeading(ped, radians);
     }
+    ApplyLocalPlayerClothes(ped);
     RunPedRpcOps(local, ped, true, nullptr);
     PendingLocalWasted localKill;
     {
@@ -4519,14 +4689,20 @@ static void ApplyRemotePeds() {
             static int rebuiltFrame = -1;
             if (rebuiltFrame != g_gameFrame) {
                 rebuiltFrame = g_gameFrame;
-                std::vector<WorldRPG::Entity::PedClothes> clothes;
+                PedClothesState clothes;
+                int waitFrames = 0;
                 {
                     std::lock_guard<std::mutex> lock(g_remoteMutex);
                     clothes = live->clothes;
+                    waitFrames = live->clothesWaitFrames;
                 }
-                if (DressRemoteCj(body, clothes)) {
+                if (DressRemoteCj(body, clothes, waitFrames)) {
                     std::lock_guard<std::mutex> lock(g_remoteMutex);
                     live->clothesDirty = false;
+                    live->clothesWaitFrames = 0;
+                } else {
+                    std::lock_guard<std::mutex> lock(g_remoteMutex);
+                    live->clothesWaitFrames = waitFrames;
                 }
             }
         }
@@ -5156,7 +5332,6 @@ static void ApplyRemotePeds() {
 // clothes run here on the game thread. One new ped body per call (skill cap).
 namespace {
 constexpr int kScriptPedSlots = 4;
-constexpr int kClothesSlots = 4;
 constexpr uint32_t kFirstScriptPed = 0x300001u;
 
 struct ScriptPedSlot {
@@ -5170,9 +5345,8 @@ struct ScriptPedSlot {
     bool clothes = false;
     bool frozen = false;
     void* body = nullptr;
-    char texture[kClothesSlots][40]{};
-    char cloth[kClothesSlots][40]{};
-    bool slotOn[kClothesSlots]{};
+    PedClothesState clothesState{};
+    int clothesWaitFrames = 0;
 };
 
 std::mutex g_scriptMu;
@@ -5265,8 +5439,7 @@ WorldFns& WorldApi() {
     return api;
 }
 
-bool ApplyScriptClothes(void* ped, const ScriptPedSlot& slot) {
-    if (!StreamingIdle()) return false;
+bool ApplyScriptClothes(void* ped, ScriptPedSlot& slot) {
     auto& api = Clothes();
     if (!api.rebuild || !api.setTex) {
         ENGINE_LOGI("DIAG addPedClothes: rebuild=%p set=%p",
@@ -5274,27 +5447,27 @@ bool ApplyScriptClothes(void* ped, const ScriptPedSlot& slot) {
         return false;
     }
     void* data = EnsurePlayerData(ped, true);
-    if (data && api.allocData) api.allocData(data);
     void* desc = data ? *reinterpret_cast<void**>(static_cast<unsigned char*>(data) + 8) : nullptr;
+    if (data && !desc && api.allocData) {
+        api.allocData(data);
+        desc = *reinterpret_cast<void**>(static_cast<unsigned char*>(data) + 8);
+    }
     if (!desc) {
         ENGINE_LOGI("DIAG addPedClothes: clothes desc missing");
         return false;
     }
-    for (int i = 0; i < kClothesSlots; ++i) {
-        // CClientPlayerClothes::RemoveClothes / AddAllToModel (384-452)
-        // uses the first clothing in slots 0-3 for bare torso/face/legs/feet.
-        // Clearing them to null produces texture key 0: S25 2026-11-16
-        // 04:37:25, GetClothesTexture+268 -> strlen(nullptr) in the preview.
-        const auto& bare = PlayerClothesTable::kTable[i].items[0];
-        if (!slot.slotOn[i]) api.setTex(desc, bare.texture, bare.model, i);
-        else api.setTex(desc, slot.texture[i], slot.cloth[i], i);
-    }
-    api.rebuild(ped, false);
-    ENGINE_LOGI("WARDROBE clothes rebuilt id=%u (bare slots preserved)", slot.id);
+    if (!PrepareStreamingForClothesRebuild(slot.clothesWaitFrames, "wardrobe")) return false;
+    WriteClothesDesc(api, desc, slot.clothesState);
+    api.rebuild(ped, true);
+    // CPed::Dress removes and re-adds the ped to CWorld, so re-apply the frozen state.
+    SetPhysicalFrozen(ped, slot.frozen);
+    int active = 0;
+    for (int i = 0; i < PlayerClothesTable::kSlots; ++i) active += slot.clothesState.slotOn[i] ? 1 : 0;
+    ENGINE_LOGI("WARDROBE clothes rebuilt id=%u activeSlots=%d", slot.id, active);
     return true;
 }
 
-void ServiceScriptStage() {
+void ServiceScriptStage(bool playerReady) {
     ScriptPedSlot spawn{};
     bool doSpawn = false;
     void* drop = nullptr;
@@ -5328,7 +5501,8 @@ void ServiceScriptStage() {
                 slot.used = false;
                 break;
             }
-            if (slot.spawn && !slot.body && !doSpawn) {
+            // Wait until g_setupPlayer(0) has run so AttachPrivatePlayerData can seed private CPlayerPedData.
+            if (playerReady && slot.spawn && !slot.body && !doSpawn) {
                 spawn = slot;
                 slot.spawn = false;
                 doSpawn = true;
@@ -5359,7 +5533,7 @@ void ServiceScriptStage() {
         }
         if (body && !kept) ReleasePlayerPed(body);
     }
-    {
+    if (playerReady) {
         std::lock_guard<std::mutex> lock(g_scriptMu);
         for (auto& slot : g_scriptPeds) {
             if (!slot.used || !slot.body) continue;
@@ -5379,11 +5553,20 @@ void ServiceScriptStage() {
         PlaceRemotePlayerPed(pose.body, pose.x, pose.y, pose.z, pose.heading);
         SetPhysicalFrozen(pose.body, pose.frozen);
     }
-    if (doDress && dress.body && !ApplyScriptClothes(dress.body, dress)) {
+    if (doDress && dress.body) {
+        const bool rebuilt = ApplyScriptClothes(dress.body, dress);
         std::lock_guard<std::mutex> lock(g_scriptMu);
-        for (auto& slot : g_scriptPeds)
-            if (slot.used && !slot.drop && slot.id == dress.id && slot.body == dress.body)
-                slot.clothes = true;
+        for (auto& slot : g_scriptPeds) {
+            if (slot.used && !slot.drop && slot.id == dress.id && slot.body == dress.body) {
+                if (!rebuilt) {
+                    slot.clothes = true;
+                    slot.clothesWaitFrames = dress.clothesWaitFrames;
+                } else {
+                    slot.clothesWaitFrames = 0;
+                }
+                break;
+            }
+        }
     }
     if (timeOn) {
         auto& api = WorldApi();
@@ -5472,43 +5655,63 @@ bool ScriptPedAlive(uint32_t id) {
     return false;
 }
 
-void NoteScriptClothes(uint32_t id, const char* texture, const char* model, int type, bool remove) {
-    if (type < 0 || type >= kClothesSlots) return;
-    if (!remove) {
-        // Desktop CClientPlayerClothes::GetClothing (524-544) ignores
-        // unlisted pairs instead of passing unknown names into PLAYER.IMG.
-        const auto& choices = PlayerClothesTable::kTable[type];
-        bool listed = false;
-        for (int i = 0; texture && model && i < choices.count; ++i)
-            if (strcasecmp(texture, choices.items[i].texture) == 0 && strcasecmp(model, choices.items[i].model) == 0)
-                listed = true;
-        if (!listed) return;
-    }
-    std::lock_guard<std::mutex> lock(g_scriptMu);
-    for (auto& slot : g_scriptPeds) {
-        if (!slot.used || slot.id != id) continue;
-        slot.slotOn[type] = !remove && texture && model && texture[0] && model[0];
-        if (slot.slotOn[type]) {
-            std::snprintf(slot.texture[type], sizeof slot.texture[type], "%s", texture);
-            std::snprintf(slot.cloth[type], sizeof slot.cloth[type], "%s", model);
+bool NotePedClothes(uint32_t id, const char* texture, const char* model, int type, bool remove) {
+    if (id == 0 || id == 0xFFFFFFFFu || type < 0 || type >= PlayerClothesTable::kSlots) return false;
+    {
+        std::lock_guard<std::mutex> lock(g_scriptMu);
+        for (auto& slot : g_scriptPeds) {
+            if (!slot.used || slot.drop || slot.id != id) continue;
+            if (!SetClothesSlot(slot.clothesState, type, texture, model, remove)) return false;
+            slot.clothes = true;
+            slot.clothesWaitFrames = 0;
+            return true;
         }
-        slot.clothes = true;
-        return;
     }
+    if (id == ServerWorld::LocalPlayer()) {
+        std::lock_guard<std::mutex> lock(g_remoteMutex);
+        if (!SetClothesSlot(g_localClothes, type, texture, model, remove)) return false;
+        g_localClothesDirty = true;
+        ++g_localClothesGen;
+        g_localClothesWaitFrames = 0;
+        return true;
+    }
+    std::lock_guard<std::mutex> lock(g_remoteMutex);
+    RemotePed& ped = g_remotePeds[id];
+    if (!SetClothesSlot(ped.clothes, type, texture, model, remove)) return false;
+    ped.clothesDirty = true;
+    ped.clothesWaitFrames = 0;
+    return true;
+}
+
+bool CopyPedClothes(uint32_t id, int type, char* texture, int textureBytes, char* model, int modelBytes) {
+    if (!texture || !model || textureBytes <= 0 || modelBytes <= 0 || type < 0 || type >= PlayerClothesTable::kSlots)
+        return false;
+    texture[0] = 0;
+    model[0] = 0;
+    if (id == 0 || id == 0xFFFFFFFFu) return false;
+    {
+        std::lock_guard<std::mutex> lock(g_scriptMu);
+        for (const auto& slot : g_scriptPeds) {
+            if (!slot.used || slot.drop || slot.id != id) continue;
+            return CopyClothesSlot(slot.clothesState, type, texture, textureBytes, model, modelBytes);
+        }
+    }
+    if (id == ServerWorld::LocalPlayer()) {
+        std::lock_guard<std::mutex> lock(g_remoteMutex);
+        return CopyClothesSlot(g_localClothes, type, texture, textureBytes, model, modelBytes);
+    }
+    std::lock_guard<std::mutex> lock(g_remoteMutex);
+    const auto it = g_remotePeds.find(id);
+    if (it == g_remotePeds.end()) return false;
+    return CopyClothesSlot(it->second.clothes, type, texture, textureBytes, model, modelBytes);
+}
+
+void NoteScriptClothes(uint32_t id, const char* texture, const char* model, int type, bool remove) {
+    NotePedClothes(id, texture, model, type, remove);
 }
 
 bool CopyScriptClothes(uint32_t id, int type, char* texture, int textureBytes, char* model, int modelBytes) {
-    if (!texture || !model || textureBytes <= 0 || modelBytes <= 0 || type < 0 || type >= kClothesSlots) return false;
-    texture[0] = 0;
-    model[0] = 0;
-    std::lock_guard<std::mutex> lock(g_scriptMu);
-    for (const auto& slot : g_scriptPeds) {
-        if (!slot.used || slot.drop || slot.id != id || !slot.slotOn[type]) continue;
-        std::snprintf(texture, static_cast<size_t>(textureBytes), "%s", slot.texture[type]);
-        std::snprintf(model, static_cast<size_t>(modelBytes), "%s", slot.cloth[type]);
-        return texture[0] != 0 && model[0] != 0;
-    }
-    return false;
+    return CopyPedClothes(id, type, texture, textureBytes, model, modelBytes);
 }
 
 void NoteScriptRotation(uint32_t id, float rotationDegrees) {
@@ -6060,9 +6263,9 @@ bool KillNativePedTask(uint32_t id, bool primary, int slot, bool gracefully) {
 static void SyncLocalWantedLevel();
 
 extern "C" void WorldRPG_NoStoryScript(void*) {
-    ServiceScriptStage();
     static int depth = 0;
     static bool ready = false;
+    ServiceScriptStage(ready);
     if (depth > 0) return;
     if (ready) {
         ++depth;
@@ -7295,21 +7498,49 @@ void RpcSetCollisions(uint32_t id, bool enabled) {
 
 
 void NoteRemoteClothes(uint32_t id, const std::vector<WorldRPG::Entity::PedClothes>& clothes) {
-    if (id == 0 || id == 0xFFFFFFFFu || id == ServerWorld::LocalPlayer()) return;
+    if (id == 0 || id == 0xFFFFFFFFu) return;
+    // Packet_PlayerClothes (CPacketHandler.cpp:5159-5195) applies to BOTH localPlayer and remote peds/players.
+    auto applyBatch = [&](PedClothesState& state, const char* who) {
+        bool changed = false;
+        for (const auto& item : clothes) {
+            const bool ok = SetClothesSlot(state, item.type, item.texture.c_str(), item.model.c_str(), false);
+            static int itemReports = 0;
+            if (itemReports < 24) {
+                ++itemReports;
+                ENGINE_LOGI("DIAG %s CJ clothes id=%u type=%u texture=%s model=%s %s", who, id,
+                    static_cast<unsigned>(item.type), item.texture.c_str(), item.model.c_str(),
+                    ok ? "applied" : "rejected");
+            }
+            changed = changed || ok;
+        }
+        return changed;
+    };
+    if (id == ServerWorld::LocalPlayer()) {
+        std::lock_guard<std::mutex> lock(g_remoteMutex);
+        if (applyBatch(g_localClothes, "local")) {
+            g_localClothesDirty = true;
+            ++g_localClothesGen;
+            g_localClothesWaitFrames = 0;
+        }
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_scriptMu);
+        for (auto& slot : g_scriptPeds) {
+            if (!slot.used || slot.drop || slot.id != id) continue;
+            if (applyBatch(slot.clothesState, "script")) {
+                slot.clothes = true;
+                slot.clothesWaitFrames = 0;
+            }
+            return;
+        }
+    }
     std::lock_guard<std::mutex> lock(g_remoteMutex);
     RemotePed& ped = g_remotePeds[id];
-    // AddClothes per item replaces that slot (CClientPlayerClothes::AddClothes); a packet can carry a subset.
-    for (const auto& item : clothes) {
-        bool replaced = false;
-        for (auto& have : ped.clothes) {
-            if (have.type == item.type) {
-                have = item;
-                replaced = true;
-            }
-        }
-        if (!replaced) ped.clothes.push_back(item);
+    if (applyBatch(ped.clothes, "remote")) {
+        ped.clothesDirty = true;
+        ped.clothesWaitFrames = 0;
     }
-    ped.clothesDirty = true;
 }
 
 void SetPedVitals(uint32_t id, float health, float armor) {
@@ -7342,6 +7573,10 @@ void RequestRemoteReset() {
         g_forget.clear();
         g_streamedActors.clear();
         g_pendingLocalWasted = {};
+        g_localClothes = DefaultCjClothes();
+        g_localClothesDirty = true;
+        ++g_localClothesGen;
+        g_localClothesWaitFrames = 0;
         g_remoteResetPending = true;
     }
 }
@@ -7851,6 +8086,8 @@ void UnlockPedVitals(uint32_t) {}
 void ForgetPedNativeTaskState(uint32_t) {}
 void SetPedVitals(uint32_t, float, float) {}
 void NoteRemoteClothes(uint32_t, const std::vector<WorldRPG::Entity::PedClothes>&) {}
+bool NotePedClothes(uint32_t, const char*, const char*, int, bool) { return false; }
+bool CopyPedClothes(uint32_t, int, char*, int, char*, int) { return false; }
 void RpcSetPosition(uint32_t, float, float, float) {}
 void RpcSetFrozen(uint32_t, bool) {}
 void NoteRemoteWasted(uint32_t, int, int, int) {}

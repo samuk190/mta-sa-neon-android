@@ -2116,28 +2116,38 @@ static int l_createPed(lua_State* L) {
     return 1;
 }
 
+static bool IsClothesTargetPed(uint32_t id) {
+    if (id == 0 || id == 0xFFFFFFFFu) return false;
+    if (Game::ScriptPedAlive(id)) return true;
+    if (id == ServerWorld::LocalPlayer()) return true;
+    const char* kind = ServerWorld::ElementKindName(id);
+    return kind && (std::strcmp(kind, "player") == 0 || std::strcmp(kind, "ped") == 0);
+}
+
+// Desktop CStaticFunctionDefinitions::AddPedClothes (CStaticFunctionDefinitions.cpp:2466-2482).
 static int l_addPedClothes(lua_State* L) {
     const uint32_t id = ElementIdOf(L, 1);
     const char* texture = lua_tostring(L, 2);
     const char* model = lua_tostring(L, 3);
     const int type = static_cast<int>(lua_tointeger(L, 4));
-    if (!Game::ScriptPedAlive(id) || !texture || !model || type < 0 || type >= 18) {
+    if (!IsClothesTargetPed(id) || !texture || !model || type < 0 || type >= 18) {
         lua_pushboolean(L, 0);
         return 1;
     }
-    Game::NoteScriptClothes(id, texture, model, type, false);
+    Game::NotePedClothes(id, texture, model, type, false);
     lua_pushboolean(L, 1);
     return 1;
 }
 
+// Desktop CStaticFunctionDefinitions::RemovePedClothes (CStaticFunctionDefinitions.cpp:2485-2501).
 static int l_removePedClothes(lua_State* L) {
     const uint32_t id = ElementIdOf(L, 1);
     const int type = static_cast<int>(lua_tointeger(L, 2));
-    if (!Game::ScriptPedAlive(id) || type < 0 || type >= 18) {
+    if (!IsClothesTargetPed(id) || type < 0 || type >= 18) {
         lua_pushboolean(L, 0);
         return 1;
     }
-    Game::NoteScriptClothes(id, nullptr, nullptr, type, true);
+    Game::NotePedClothes(id, nullptr, nullptr, type, true);
     lua_pushboolean(L, 1);
     return 1;
 }

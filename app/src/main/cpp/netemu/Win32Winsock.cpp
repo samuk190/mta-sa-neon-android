@@ -468,6 +468,13 @@ void InstallWinsock(Win32State& s) {
             fail(c, WsaError(errno));
             return;
         }
+        if (type == SOCK_DGRAM) {
+            // Raise the UDP receive buffer so multi-megabyte ENTITY_ADD bursts (~2,200 datagrams in
+            // ~2.5s on World RPG) do not overflow the default kernel rmem while x86 emulation drains.
+            for (const int bytes : {4 * 1024 * 1024, 2 * 1024 * 1024, 1 * 1024 * 1024}) {
+                if (::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &bytes, sizeof(bytes)) == 0) break;
+            }
+        }
         SockInfo si;
         si.type = type;
         st->winsock->sockets[fd] = si;
@@ -629,6 +636,9 @@ void InstallWinsock(Win32State& s) {
             int v = 0;
             std::memcpy(&v, buf, std::min<uint32_t>(n, 4));
             if (n == 1) v = buf[0];
+            if (si->type == SOCK_DGRAM && hl == SOL_SOCKET && hn == SO_RCVBUF && v < 2 * 1024 * 1024) {
+                v = 2 * 1024 * 1024;
+            }
             if (::setsockopt(static_cast<int>(c.Arg(0)), hl, hn, &v, sizeof(v)) != 0) {
                 fail(c, WsaError(errno));
                 return;

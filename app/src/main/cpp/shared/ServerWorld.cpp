@@ -1169,35 +1169,53 @@ void OnEntityAdd(const uint8_t* body, size_t length, size_t bits) {
         for (size_t i = 0; i < dumpBytes; ++i) std::snprintf(hex + i * 2, 3, "%02x", static_cast<unsigned>(body[i]));
         DIAG("ENTITY_ADD body hex count=%u bytes=%zu %s", static_cast<unsigned>(count), dumpBytes, hex);
     }
-    if (count == 0 || count > 512) { DIAG("ENTITY_ADD bad count=%u", static_cast<unsigned>(count)); return; }
+    // Desktop CPacketHandler::Packet_EntityAdd (CPacketHandler.cpp:2983-2987) only rejects
+    // NumEntities == 0; MTA's element ID space is MAX_SERVER_ELEMENTS (131072 / 17-bit IDs).
+    // World RPG sends ~7,842 entities in its initial ENTITY_ADD (~2.0 MB).
+    constexpr uint32_t kMaxEntityAddCount = 131072u;
+    if (count == 0 || count > kMaxEntityAddCount) { DIAG("ENTITY_ADD bad count=%u", static_cast<unsigned>(count)); return; }
     // Desktop CPacketHandler::Packet_EntityAdd (CPacketHandler.cpp:2989-2995): status, then the entity
     // percentage through CCore::UpdateDummyProgress(index * 100 / count, "%").
     ConnectionLoading::Update(ConnectionLoading::Phase::World, "Preparing world", 0.0f);
     std::unique_lock<std::mutex> lock(g_lock);
     struct IncomingEntity { EntityCommon common; Visual visual; };
     struct Batch { std::vector<IncomingEntity> entities; bool complete = false; };
+    struct VerboseGuard {
+        bool prev;
+        explicit VerboseGuard(bool v) : prev(WorldRPG::Entity::g_entityAddVerbose) {
+            WorldRPG::Entity::g_entityAddVerbose = v;
+        }
+        ~VerboseGuard() { WorldRPG::Entity::g_entityAddVerbose = prev; }
+    } verboseGuard(count <= 32u);
     const auto readBatch = [&](bool extendedHeader) {
         Net::BitStreamReader reader(body, length, bits);
         uint32_t parsedCount = 0;
         ReadCompressed(reader, 4, parsedCount); // Count already validated above.
         Batch batch;
-        batch.entities.reserve(count);
+        batch.entities.reserve(std::min<uint32_t>(count, 16384u));
+        std::unordered_map<uint32_t, uint8_t> batchKinds;
+        batchKinds.reserve(std::min<uint32_t>(count, 16384u));
         const ElementKindResolver resolveKind = [&](uint32_t id) -> int {
             // OnEntityAdd already holds g_lock: do not call ElementKindName here.
             if (id == 0 || id == 0xFFFFFFFFu) return -1;
             if (id == g_local || g_nicks.find(id) != g_nicks.end()) return kTypePlayer;
-            for (auto it = batch.entities.rbegin(); it != batch.entities.rend(); ++it)
-                if (it->common.id == id) return it->common.type;
+            if (auto inBatch = batchKinds.find(id); inBatch != batchKinds.end()) return inBatch->second;
             auto found = g_visuals.find(id);
             return found == g_visuals.end() ? -1 : found->second.kind;
         };
+        uint32_t lastPercent = 0;
         for (uint32_t index = 0; index < count; ++index) {
-            ConnectionLoading::UpdateProgress(static_cast<float>(index * 100 / count) / 100.0f);
+            const uint32_t percent = static_cast<uint32_t>((static_cast<uint64_t>(index) * 100u) / count);
+            if (percent != lastPercent) {
+                lastPercent = percent;
+                ConnectionLoading::UpdateProgress(static_cast<float>(percent) / 100.0f);
+            }
             IncomingEntity entity;
             auto& [common, visual] = entity;
             if (!ReadEntityCommon(reader, common, extendedHeader)) break;
             visual.kind = common.type;
             if (!ReadEntityBody(reader, common, visual, resolveKind, g_currentWaterFlags)) break;
+            batchKinds[common.id] = common.type;
             batch.entities.push_back(std::move(entity));
         }
         batch.complete = batch.entities.size() == count && reader.GetRemainingBits() < 8;
@@ -1238,8 +1256,10 @@ void OnEntityAdd(const uint8_t* body, size_t length, size_t bits) {
             attachment.rotation[0] = common.attachedRotX; attachment.rotation[1] = common.attachedRotY; attachment.rotation[2] = common.attachedRotZ;
             attachments.emplace_back(common.id, common.attachedTo);
         }
+        if (auto prev = g_attachments.find(common.id); prev != g_attachments.end() && prev->second.parent != 0) {
+            g_attachmentOrder.erase(std::remove(g_attachmentOrder.begin(), g_attachmentOrder.end(), common.id), g_attachmentOrder.end());
+        }
         g_attachments[common.id] = attachment;
-        g_attachmentOrder.erase(std::remove(g_attachmentOrder.begin(), g_attachmentOrder.end(), common.id), g_attachmentOrder.end());
     }
     // CPacketHandler.cpp:4443-4467 links attachments after all entities in the
     // batch exist. Forward references must not disappear during parsing.

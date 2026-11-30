@@ -266,7 +266,7 @@ bool ReadEntityBodyVehicle(Net::BitStreamReader& reader, const EntityCommon& com
     visual.nitroUpgrade = nitroUpgrade;
     visual.vehicle = std::move(spawn);
 
-    DIAG("vehicle stored id=%u model=%u pos=%.2f,%.2f,%.2f health=%.1f blow=%u paint=%u rot=%.1f",
+    ENTITY_DETAIL("vehicle stored id=%u model=%u pos=%.2f,%.2f,%.2f health=%.1f blow=%u paint=%u rot=%.1f",
          common.id, static_cast<unsigned>(model), x, y, z, health, static_cast<unsigned>(blowState),
          static_cast<unsigned>(paintjob), rotZ);
     return true;

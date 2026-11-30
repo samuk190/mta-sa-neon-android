@@ -197,9 +197,9 @@ bool ReadEntityBodyObject(Net::BitStreamReader& reader, const EntityCommon& comm
     visual.heading = rotZ;  // already radians
 
     if (isWeapon) {
-        DIAG("weapon stored id=%u model=%u pos=%.2f,%.2f,%.2f", common.id, static_cast<unsigned>(objectId), x, y, z);
+        ENTITY_DETAIL("weapon stored id=%u model=%u pos=%.2f,%.2f,%.2f", common.id, static_cast<unsigned>(objectId), x, y, z);
     } else {
-        DIAG("object stored id=%u model=%u pos=%.2f,%.2f,%.2f health=%.1f", common.id, static_cast<unsigned>(objectId), x, y, z, health);
+        ENTITY_DETAIL("object stored id=%u model=%u pos=%.2f,%.2f,%.2f health=%.1f", common.id, static_cast<unsigned>(objectId), x, y, z, health);
     }
     // Objects keep the full rotation (radians) for the world streamer (WorldObjectFeed).
     visual.rotX = rotX;

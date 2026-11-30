@@ -8,6 +8,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed — Large `ENTITY_ADD` join drop, UDP burst stability & CJ clothes wardrobe/spawn sync (2026-11-29)
+
+- **`CPacketHandler::Packet_EntityAdd` (`CPacketHandler.cpp:2983-2995`) large world batch & `netemu` UDP burst handling** (`shared/ServerWorld.cpp`, `shared/entity/EntityAdd*`, `netemu/Win32Winsock.cpp`):
+  - Raised `ServerWorld::OnEntityAdd` batch cap from `512` to `131072` (`MAX_SERVER_ELEMENTS`, matching desktop `Packet_EntityAdd`) so servers with thousands of world entities (e.g., World RPG Brasil's 7,842-entity join packet) are no longer dropped.
+  - Replaced `O(N^2)` parent-kind scans with an `unordered_map`, throttled progress updates, avoided linear attachment-order scans on unattached entities, and muted per-entity `DIAG` logcat spam when `count > 32` so bulk `ENTITY_ADD` parsing does not stall `mta-net` heartbeats.
+  - Raised default and minimum `SO_RCVBUF` to 2-4 MB for `SOCK_DGRAM` sockets in `netemu/Win32Winsock.cpp` to absorb multi-megabyte RakNet UDP join bursts without kernel drops (`PC network error 20` / `CD16`).
+- **`CClientPlayerClothes` / `CPacketHandler::Packet_PlayerClothes` (`CPacketHandler.cpp:5159-5195`), `CPedRPCs::RemovePedClothes` (`CPedRPCs.cpp:110-125`), and `CStaticFunctionDefinitions::AddPedClothes` / `RemovePedClothes` (`CStaticFunctionDefinitions.cpp:2466-2501`)** (`gtasa/GameEngine.{h,cpp}`, `shared/LuaVMStub.cpp`, `shared/LuaPedApi.cpp`, `shared/ServerRpc.cpp`, `tools/headless/game_script.cpp`):
+  - Fixed registration wardrobe preview (`ApplyScriptClothes`) not changing CJ's outfit: added `PrepareStreamingForClothesRebuild` to cleanly drain ambient streaming requests instead of silently skipping whenever `ms_numModelsRequested > 0`, stopped unconditionally calling `CPlayerPedData::AllocateData` on a preview ped that already had private `CPedClothesDesc`, gated ped spawn/dress on `ready == true` (after `SetupPlayer`), re-applied frozen state after `CClothes::RebuildPlayer`, and expanded slots from 0-3 to all 18 `PLAYER_CLOTHING_SLOTS`.
+  - Fixed local player spawning with default CJ clothes: `NoteRemoteClothes` (`PACKET_ID_PLAYER_CLOTHES`) now applies to `ServerWorld::LocalPlayer()` as well as remote peds and script peds, `Rpc::RemovePedClothes` (RPC 29) applies synchronously in wire arrival order with `PACKET_ID_PLAYER_CLOTHES` (preventing deferred Lua queue ordering from wiping newly added spawn clothes), and `ApplyLocalPlayerClothes` rebuilds the local CJ model on the game thread whenever `g_localClothesDirty` is set.
+  - Wired `addPedClothes` / `removePedClothes` / `getPedClothes` for all 18 slots across script peds, `localPlayer`, and remote peds/players, and applied `ENTITY_ADD` case `PED` clothes (`CPacketHandler.cpp:4085-4109`) in `ApplyPedSpawnRecord`.
+
 ### Fixed — Code review fixes across multiplayer sync, Lua/GUI/CEF & Android UI (2026-11-29)
 
 - **Local player `getElementHealth(localPlayer)` shadowing live/server health** (`shared/LuaFieldApi.cpp`, `shared/PacketHandler.cpp`, `tools/headless/game_script.cpp`):

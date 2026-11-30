@@ -22,7 +22,7 @@ bool ReadEntityBodyDummy(Net::BitStreamReader& reader, const EntityCommon& commo
         visual.y = y;
         visual.z = z;
     }
-    DIAG("ENTITY_ADD dummy id=%u type=%s hasPos=%d bit=%zu", common.id, typeName.c_str(), hasPosition ? 1 : 0, reader.GetReadOffsetBits());
+    ENTITY_DETAIL("ENTITY_ADD dummy id=%u type=%s hasPos=%d bit=%zu", common.id, typeName.c_str(), hasPosition ? 1 : 0, reader.GetReadOffsetBits());
     return true;
 }
 

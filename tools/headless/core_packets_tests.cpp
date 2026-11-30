@@ -2630,6 +2630,91 @@ void TestPcNetworkDisconnectMessages() {
     }
 }
 
+void TestLargeEntityAddAndCjClothes() {
+    Fixture f;
+    ServerWorld::SetLocalPlayer(700);
+
+    // 1. ENTITY_ADD with count > 512 (old cap dropped World RPG's 7842-entity join packet).
+    {
+        constexpr uint32_t kCount = 640;
+        Pkt batch(PktId::EntityAdd);
+        batch.Compressed(kCount, 4);
+        for (uint32_t i = 0; i < kCount; ++i) {
+            WriteEntityCommon(batch, 4000u + i, Entity::kTypeDummy);
+            batch.Compressed(5, 2);  // typeName = "dummy"
+            batch.Bytes(reinterpret_cast<const uint8_t*>("dummy"), 5);
+            batch.Bit(false);        // hasPosition = false
+        }
+        Check(f.Send(batch), "ENTITY_ADD batch > 512 entities accepted");
+        f.Lua("local ds = getElementsByType('dummy')\n"
+              "assert(#ds == 640, 'expected 640 dummies, got ' .. tostring(#ds))\n"
+              "assert(getElementType(ds[1]) == 'dummy' and getElementType(ds[640]) == 'dummy', 'batch dummies typed')\n");
+    }
+
+    // 2. Spawn-time CJ clothes flow: RPC REMOVE_PED_CLOTHES (29) + PACKET_ID_PLAYER_CLOTHES (30)
+    //    must apply to localPlayer in strict wire order (RemovePedClothes must NOT run after PlayerClothes).
+    auto sendClothesPacket = [&](uint32_t elemId, std::initializer_list<std::tuple<const char*, const char*, uint8_t>> items) {
+        Pkt p(30);  // PACKET_ID_PLAYER_CLOTHES
+        p.Id(elemId).U16(static_cast<uint16_t>(items.size()));
+        for (const auto& [tex, mod, slot] : items) {
+            const uint8_t tLen = static_cast<uint8_t>(std::strlen(tex));
+            const uint8_t mLen = static_cast<uint8_t>(std::strlen(mod));
+            p.U8(tLen).Bytes(reinterpret_cast<const uint8_t*>(tex), tLen)
+             .U8(mLen).Bytes(reinterpret_cast<const uint8_t*>(mod), mLen)
+             .U8(slot);
+        }
+        Check(f.Send(p), "PACKET_ID_PLAYER_CLOTHES");
+    };
+    auto sendRemoveClothesRpc = [&](uint32_t elemId, uint8_t slot) {
+        Pkt p(77);  // PACKET_ID_LUA_ELEMENT_RPC
+        p.U8(MtaIds::Rpc::RemovePedClothes).Id(elemId).U8(slot);
+        Check(f.Send(p), "RPC REMOVE_PED_CLOTHES");
+    };
+
+    // Server strips default slot 0 & 3, then equips custom shirt/hair/pants/shoes + hat (slot 16) on localPlayer.
+    sendRemoveClothesRpc(700, 0);
+    sendRemoveClothesRpc(700, 3);
+    sendClothesPacket(700, {
+        {"hoodyablack", "hoodya", 0},
+        {"hairblue", "head", 1},
+        {"jeansdenim", "jeans", 2},
+        {"captruck", "captruck", 16},
+    });
+    // Pump deferred Lua RPC queue AFTER PlayerClothes: slot 0 must stay "hoodyablack", slot 3 must stay cleared.
+    ServerRpc::Pump();
+
+    f.Lua(
+        "local t0, m0 = getPedClothes(localPlayer, 0)\n"
+        "assert(t0 == 'hoodyablack' and m0 == 'hoodya', 'localPlayer shirt applied')\n"
+        "local t1, m1 = getPedClothes(localPlayer, 1)\n"
+        "assert(t1 == 'hairblue' and m1 == 'head', 'localPlayer hair applied')\n"
+        "local t2, m2 = getPedClothes(localPlayer, 2)\n"
+        "assert(t2 == 'jeansdenim' and m2 == 'jeans', 'localPlayer legs applied')\n"
+        "assert(getPedClothes(localPlayer, 3) == false, 'localPlayer shoes cleared by RPC 29')\n"
+        "local t16, m16 = getPedClothes(localPlayer, 16)\n"
+        "assert(t16 == 'captruck' and m16 == 'captruck', 'localPlayer slot 16 hat applied')\n"
+    );
+
+    // 3. Wardrobe preview script ped: slots 0-17 add/remove/readback + localPlayer Lua add/remove.
+    f.Lua(
+        "local preview = createPed(0, 0, 0, 10, 0)\n"
+        "assert(preview, 'wardrobe preview ped created')\n"
+        "assert(addPedClothes(preview, 'tshirtwhite', 'tshirt', 0) == true, 'preview add slot 0')\n"
+        "assert(addPedClothes(preview, 'captruck', 'captruck', 16) == true, 'preview add slot 16')\n"
+        "local pt0, pm0 = getPedClothes(preview, 0)\n"
+        "assert(pt0 == 'tshirtwhite' and pm0 == 'tshirt', 'preview read slot 0')\n"
+        "local pt16, pm16 = getPedClothes(preview, 16)\n"
+        "assert(pt16 == 'captruck' and pm16 == 'captruck', 'preview read slot 16')\n"
+        "assert(removePedClothes(preview, 0) == true and getPedClothes(preview, 0) == false, 'preview remove slot 0')\n"
+        "assert(removePedClothes(preview, 16) == true and getPedClothes(preview, 16) == false, 'preview remove slot 16')\n"
+        "assert(destroyElement(preview) == true, 'preview ped destroyed')\n"
+        "assert(addPedClothes(localPlayer, 'vest', 'vest', 0) == true, 'localPlayer Lua addPedClothes')\n"
+        "local lt0, lm0 = getPedClothes(localPlayer, 0)\n"
+        "assert(lt0 == 'vest' and lm0 == 'vest', 'localPlayer Lua readback')\n"
+        "assert(removePedClothes(localPlayer, 0) == true and getPedClothes(localPlayer, 0) == false, 'localPlayer Lua remove')\n"
+    );
+}
+
 }  // namespace
 
 int main() {
@@ -2653,6 +2738,7 @@ int main() {
     TestRound3ElementRpcAndJetpackFixes();
     TestRound4CursorSyncIntervalsAndSpawnFixes();
     TestPcNetworkDisconnectMessages();
+    TestLargeEntityAddAndCjClothes();
     std::printf("core_packets_tests: %u checks passed\n", checks);
     return 0;
 }

@@ -154,13 +154,13 @@ bool ReadEntityBodyPed(Net::BitStreamReader& reader, const EntityCommon& common,
     }
     visual.ped = std::move(spawn);
 
-    DIAG("ped stored id=%u model=%u pos=%.2f %.2f %.2f heading=%.3f", common.id, model, x, y, z, heading);
-    DIAG("ped detail id=%u health=%.1f armor=%.1f vehicle=%u seat=%u jetpack=%d synced=%d headless=%d frozen=%d alpha=%u move=%u clothes=%u weapons=%u slot=%u anim=%d bit=%zu",
+    ENTITY_DETAIL("ped stored id=%u model=%u pos=%.2f %.2f %.2f heading=%.3f", common.id, model, x, y, z, heading);
+    ENTITY_DETAIL("ped detail id=%u health=%.1f armor=%.1f vehicle=%u seat=%u jetpack=%d synced=%d headless=%d frozen=%d alpha=%u move=%u clothes=%u weapons=%u slot=%u anim=%d bit=%zu",
          common.id, health, armor, vehicleId, static_cast<unsigned>(seat), hasJetpack ? 1 : 0, synced ? 1 : 0, headless ? 1 : 0, frozen ? 1 : 0,
          static_cast<unsigned>(alpha), static_cast<unsigned>(moveAnim), static_cast<unsigned>(clothesCount), weaponCount,
          static_cast<unsigned>(currentSlot), hasAnim ? 1 : 0, reader.GetReadOffsetBits());
     if (hasAnim) {
-        DIAG("ped anim id=%u block=%s anim=%s time=%d blend=%d loop=%d update=%d interrupt=%d freeze=%d restore=%d elapsed=%.1f speed=%.3f",
+        ENTITY_DETAIL("ped anim id=%u block=%s anim=%s time=%d blend=%d loop=%d update=%d interrupt=%d freeze=%d restore=%d elapsed=%.1f speed=%.3f",
              common.id, blockName.c_str(), animName.c_str(), animTime, blendTime, looped ? 1 : 0, updatePosition ? 1 : 0, interruptable ? 1 : 0,
              freezeLastFrame ? 1 : 0, taskRestore ? 1 : 0, elapsedTime, speed);
     }
