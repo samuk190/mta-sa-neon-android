@@ -130,6 +130,14 @@ int g_heat[8] = {0, 0, 12, 18, 75, 80, 80, 85};
 bool g_heatInside = false;
 int g_filter[8] = {};
 bool g_garage[50] = {};
+bool g_glitches[12] = {};
+bool g_jetpackWeapons[47] = {
+    false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false,
+    false, false, true,  false, false, false, false, false, true,  false,
+    false, false, true,  false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false,
+};
 struct PropValue { bool color = false; float v[3] = {}; };
 std::unordered_map<std::string, PropValue> g_props;
 
@@ -2202,8 +2210,9 @@ void RpcSetWorldSpecialProperty(int propertyIndex, bool enabled) {
 }
 
 void RpcSetGlitchEnabled(uint8_t glitchId, bool enabled) {
-    (void)glitchId;
-    (void)enabled;
+    if (glitchId < sizeof(g_glitches) / sizeof(g_glitches[0])) {
+        g_glitches[glitchId] = enabled;
+    }
 }
 
 void RpcSetTrafficLightState(uint8_t state, bool forced) {
@@ -2257,6 +2266,10 @@ void RpcResetMapInfo() {
     g_farSet = false;
     g_fogSet = false;
     g_waterSet = false;
+    for (bool& g : g_glitches) g = false;
+    for (size_t i = 0; i < sizeof(g_jetpackWeapons) / sizeof(g_jetpackWeapons[0]); ++i) {
+        g_jetpackWeapons[i] = (i == 22 || i == 28 || i == 32);
+    }
     WorldNative::SetGameSpeed(1.f);
     WorldNative::SetWaveHeight(0.f);
     WorldNative::SetSkyGradient(0, 0, 0, 0, 0, 0, true);
@@ -2317,8 +2330,17 @@ void RpcResetWorldProperties(bool resetSpecial, bool resetWorld, bool resetWeath
 }
 
 void RpcSetJetpackWeaponEnabled(uint8_t weaponId, bool enabled) {
-    (void)weaponId;
-    (void)enabled;
+    if (weaponId < sizeof(g_jetpackWeapons) / sizeof(g_jetpackWeapons[0])) {
+        g_jetpackWeapons[weaponId] = enabled;
+    }
+}
+
+bool IsGlitchEnabled(uint8_t glitchId) {
+    return glitchId < sizeof(g_glitches) / sizeof(g_glitches[0]) ? g_glitches[glitchId] : false;
+}
+
+bool IsJetpackWeaponEnabled(uint8_t weaponId) {
+    return weaponId < sizeof(g_jetpackWeapons) / sizeof(g_jetpackWeapons[0]) ? g_jetpackWeapons[weaponId] : false;
 }
 
 }  // namespace WorldRPG::Script

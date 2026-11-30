@@ -132,7 +132,7 @@ final class BrowserEngine {
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final Map<Integer, Slot> slots = new HashMap<>();
     private boolean tickerRunning = false;
-    private boolean released = false;
+    private volatile boolean released = false;
 
     private final Runnable captureTick = new Runnable() {
         @Override
@@ -547,18 +547,43 @@ final class BrowserEngine {
         }
     }
 
-    private static String unquoteJsString(String raw) {
+    static String unquoteJsString(String raw) {
         if (raw == null || "null".equals(raw)) return "";
-        if (raw.length() >= 2 && raw.startsWith("\"") && raw.endsWith("\"")) {
-            String inner = raw.substring(1, raw.length() - 1);
-            return inner.replace("\\u003C", "<")
-                    .replace("\\u003E", ">")
-                    .replace("\\n", "\n")
-                    .replace("\\r", "\r")
-                    .replace("\\t", "\t")
-                    .replace("\\\"", "\"")
-                    .replace("\\\\", "\\");
+        if (raw.length() < 2 || raw.charAt(0) != '"' || raw.charAt(raw.length() - 1) != '"') return raw;
+        StringBuilder out = new StringBuilder(raw.length() - 2);
+        int end = raw.length() - 1;
+        for (int i = 1; i < end; i++) {
+            char ch = raw.charAt(i);
+            if (ch == '\\' && i + 1 < end) {
+                char next = raw.charAt(++i);
+                switch (next) {
+                    case '"': out.append('"'); break;
+                    case '\\': out.append('\\'); break;
+                    case '/': out.append('/'); break;
+                    case 'b': out.append('\b'); break;
+                    case 'f': out.append('\f'); break;
+                    case 'n': out.append('\n'); break;
+                    case 'r': out.append('\r'); break;
+                    case 't': out.append('\t'); break;
+                    case 'u':
+                        if (i + 4 < end) {
+                            try {
+                                out.append((char) Integer.parseInt(raw.substring(i + 1, i + 5), 16));
+                                i += 4;
+                                break;
+                            } catch (NumberFormatException ignored) {
+                            }
+                        }
+                        out.append('\\').append('u');
+                        break;
+                    default:
+                        out.append('\\').append(next);
+                        break;
+                }
+            } else {
+                out.append(ch);
+            }
         }
-        return raw;
+        return out.toString();
     }
 }

@@ -6,7 +6,9 @@
 #include "LuaFieldApi.h"
 #include "LuaVMStub.h"
 #include "LuaWaterApi.h"
+#include "LuaWeaponApi.h"
 #include "LuaWorldObjectApi.h"
+#include "LuaWorldQueryApi.h"
 #include "MtaIds.h"
 #include "ServerRpc.h"
 #include "ServerWorld.h"
@@ -258,6 +260,10 @@ bool IsVehicle(uint32_t id) {
 
 bool IsObject(uint32_t id) {
     return id != 0 && id != kInvalidElementId && std::strcmp(ServerWorld::ElementKindName(id), "object") == 0;
+}
+
+bool IsPickup(uint32_t id) {
+    return id != 0 && id != kInvalidElementId && std::strcmp(ServerWorld::ElementKindName(id), "pickup") == 0;
 }
 
 bool IsPedOrPlayer(uint32_t id) {
@@ -528,14 +534,17 @@ bool HandleFire(const uint8_t* body, size_t length, size_t bits) {
     (void)creatorId;
     (void)latency;
 
-    if (!WorldNative::CreateFire(pos[0], pos[1], pos[2], size)) {
-        static int diagCount = 0;
-        if (diagCount < 4) {
-            ++diagCount;
-            LUA_LOGI("DIAG FIRE pos=(%.1f,%.1f,%.1f) size=%.2f: CFireManager::StartFire is not hooked",
-                     pos[0], pos[1], pos[2], size);
+    const float fx = pos[0], fy = pos[1], fz = pos[2];
+    ServerRpc::Enqueue([fx, fy, fz, size]() {
+        if (!WorldNative::CreateFire(fx, fy, fz, size)) {
+            static int diagCount = 0;
+            if (diagCount < 4) {
+                ++diagCount;
+                LUA_LOGI("DIAG FIRE pos=(%.1f,%.1f,%.1f) size=%.2f: CFireManager::StartFire is not hooked",
+                         fx, fy, fz, size);
+            }
         }
-    }
+    });
     return true;
 }
 
@@ -686,10 +695,13 @@ bool HandlePickupHitConfirm(const uint8_t* body, size_t length, size_t bits) {
     bool playSound = false;
     if (!ReadElementId(reader, pickupId) || !ReadFlag(reader, hide) || !ReadFlag(reader, playSound)) return false;
 
+    // Desktop CPacketHandler.cpp:4638-4642: ignore hit confirms for non-pickup or unknown element IDs.
+    if (!IsPickup(pickupId)) return true;
+
     // Desktop CPacketHandler.cpp:4633 literally passes bHide to pPickup->SetVisible(bHide).
     ServerWorld::NotePickupVisible(pickupId, hide);
     if (playSound) {
-        Script::AudioPlayFrontEndSound(40);
+        ServerRpc::Enqueue([] { Script::AudioPlayFrontEndSound(40); });
     }
     return true;
 }
@@ -1241,12 +1253,36 @@ bool HandleVoiceEnd(const uint8_t* body, size_t length, size_t bits) {
     return true;
 }
 
-// CPacketHandler::Packet_TextItem (CPacketHandler.cpp:5266-5325).
+std::string EscapeServerTextForDx(const std::string& raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (size_t i = 0; i < raw.size(); ++i) {
+        const char ch = raw[i];
+        if (ch == '\0') continue;
+        if (ch == '\r') {
+            if (i + 1 < raw.size() && raw[i + 1] == '\n') ++i;
+            out += "\\n";
+        } else if (ch == '\n') {
+            out += "\\n";
+        } else if (ch == '\t') {
+            out += "\\t";
+        } else if (ch == '\\') {
+            out += "\\\\";
+        } else {
+            out.push_back(ch);
+        }
+    }
+    return out;
+}
+
+// CPacketHandler::Packet_TextItem (CPacketHandler.cpp:4664-4767).
 bool HandleTextItem(const uint8_t* body, size_t length, size_t bits) {
     BitStreamReader reader(body, length, bits);
     uint32_t id = 0;
     bool del = false;
     if (!ReadCompressed(reader, 4, id) || !ReadFlag(reader, del)) return false;
+    // Desktop CPacketHandler.cpp:4694: ignore invalid text item ID 0xFFFFFFFF.
+    if (id == 0xFFFFFFFFu) return true;
     if (del) {
         std::lock_guard<std::mutex> lock(g_textMutex);
         g_textItems.erase(id);
@@ -1263,7 +1299,17 @@ bool HandleTextItem(const uint8_t* body, size_t length, size_t bits) {
     if (len > 0) {
         std::string raw(len, '\0');
         if (!reader.ReadBytes(reinterpret_cast<uint8_t*>(raw.data()), len)) return false;
-        item.text = SanitizeSingleLine(raw);
+        item.text.reserve(len);
+        for (size_t i = 0; i < raw.size(); ++i) {
+            const char ch = raw[i];
+            if (ch == '\0') continue;
+            if (ch == '\r') {
+                if (i + 1 < raw.size() && raw[i + 1] == '\n') ++i;
+                item.text.push_back('\n');
+            } else {
+                item.text.push_back(ch);
+            }
+        }
     }
     std::lock_guard<std::mutex> lock(g_textMutex);
     g_textItems[id] = std::move(item);
@@ -1292,54 +1338,47 @@ bool HandleServerInfoSync(const uint8_t* body, size_t length, size_t bits) {
     return true;
 }
 
+// CClientTextDisplay::Render (CClientTextDisplay.cpp:38-59):
+// Draws unclipped text at (x*W, y*H) using DX 'X' command so DT_CENTER/DT_RIGHT/DT_VCENTER/DT_BOTTOM,
+// multi-line captions, shadow alpha scaling (a * shadowAlpha / 255), and shadow offset max(1, (int)scale) match desktop.
 void AppendServerTextItems(std::string& frame, int screenW, int screenH) {
     if (screenW <= 0 || screenH <= 0) return;
     std::lock_guard<std::mutex> lock(g_textMutex);
     if (g_textItems.empty()) return;
-    char hdr[160];
+    char hdr[256];
     for (const auto& [id, item] : g_textItems) {
         (void)id;
-        if (item.text.empty() || item.a == 0) continue;
-        const float px = item.x * static_cast<float>(screenW);
-        const float py = item.y * static_cast<float>(screenH);
+        if (item.text.empty() || item.a == 0 || !(item.scale > 0.f)) continue;
+        const float px = std::floor(item.x * static_cast<float>(screenW));
+        const float py = std::floor(item.y * static_cast<float>(screenH));
+        if (!std::isfinite(px) || !std::isfinite(py)) continue;
         const float scale = std::clamp(item.scale, 0.25f, 10.f);
-        const float boxH = std::max(24.f, 24.f * scale);
-        float left = px;
-        float right = static_cast<float>(screenW);
-        if (item.format & 1u) {  // DT_CENTER
-            const float halfW = std::min(px, static_cast<float>(screenW) - px);
-            left = std::max(0.f, px - std::max(halfW, 120.f));
-            right = std::min(static_cast<float>(screenW), px + std::max(halfW, 120.f));
-        } else if (item.format & 2u) {  // DT_RIGHT
-            left = 0.f;
-            right = std::max(1.f, px);
-        }
-        float top = py;
-        float bottom = std::min(static_cast<float>(screenH), py + boxH * 3.f);
-        if (item.format & 4u) {  // DT_VCENTER
-            top = std::max(0.f, py - boxH * 0.5f);
-            bottom = std::min(static_cast<float>(screenH), py + boxH * 0.5f);
-        } else if (item.format & 8u) {  // DT_BOTTOM
-            top = std::max(0.f, py - boxH);
-            bottom = std::max(top + 1.f, py);
-        }
-        if (right <= left || bottom <= top) continue;
-        if (item.shadowAlpha > 0) {
-            const uint32_t shadowArgb = static_cast<uint32_t>(item.shadowAlpha) << 24;
-            std::snprintf(hdr, sizeof(hdr), "T %.1f %.1f %.1f %.1f %.3f %u 0 ",
-                          left + 1.f, top + 1.f, right + 1.f, bottom + 1.f, scale, shadowArgb);
+        const int alignX = (item.format & 1u) ? 1 : ((item.format & 2u) ? 2 : 0);
+        const int alignY = (item.format & 4u) ? 1 : ((item.format & 8u) ? 2 : 0);
+        const std::string encoded = EscapeServerTextForDx(item.text);
+        if (encoded.empty()) continue;
+
+        const uint32_t shadowA = (static_cast<uint32_t>(item.a) * static_cast<uint32_t>(item.shadowAlpha)) / 255u;
+        if (shadowA > 0) {
+            const float shadowOffset = static_cast<float>(std::max(1, static_cast<int>(scale)));
+            const uint32_t shadowArgb = shadowA << 24;
+            std::snprintf(hdr, sizeof(hdr),
+                          "X %.3f %.3f %.3f %.3f %.4f %.4f %u 0 %d %d 0 0 0 0.000 0.000 0.000 0.000 ",
+                          px + shadowOffset, py + shadowOffset, px + shadowOffset, py + shadowOffset,
+                          scale, scale, shadowArgb, alignX, alignY);
             frame += hdr;
-            frame += item.text;
+            frame += encoded;
             frame.push_back('\n');
         }
         const uint32_t argb = (static_cast<uint32_t>(item.a) << 24) |
                               (static_cast<uint32_t>(item.r) << 16) |
                               (static_cast<uint32_t>(item.g) << 8) |
                               static_cast<uint32_t>(item.b);
-        std::snprintf(hdr, sizeof(hdr), "T %.1f %.1f %.1f %.1f %.3f %u 0 ",
-                      left, top, right, bottom, scale, argb);
+        std::snprintf(hdr, sizeof(hdr),
+                      "X %.3f %.3f %.3f %.3f %.4f %.4f %u 0 %d %d 0 0 0 0.000 0.000 0.000 0.000 ",
+                      px, py, px, py, scale, scale, argb, alignX, alignY);
         frame += hdr;
-        frame += item.text;
+        frame += encoded;
         frame.push_back('\n');
     }
 }
@@ -1572,7 +1611,133 @@ bool HandleMapInfo(const uint8_t* body, size_t length, size_t bits) {
     if (!reader.Read(aircraftMaxHeight) || !reader.Read(aircraftMaxVelocity) ||
         !std::isfinite(aircraftMaxHeight) || !std::isfinite(aircraftMaxVelocity)) return false;
 
-    ServerRpc::Enqueue([=]() {
+    // Desktop CPacketHandler::Packet_MapInfo tail (CPacketHandler.cpp:2712-2817, CMapInfoPacket.cpp:271-360):
+    // jetpack weapon enable bits, weapon properties (std 22..42, poor/std/pro 22..32), world building removals,
+    // and world occlusions flag.
+    struct MapWeaponPropEntry {
+        uint8_t weaponId = 0;
+        uint8_t skill = 1;
+        Script::WeaponPropertySyncData data{};
+    };
+    struct MapBuildingRemoval {
+        uint16_t model = 0;
+        float radius = 0.f;
+        float x = 0.f;
+        float y = 0.f;
+        float z = 0.f;
+        int8_t interior = -1;
+    };
+
+    auto readWeaponPropSync = [&](Script::WeaponPropertySyncData& out) -> bool {
+        uint16_t rawAmmo = 0, rawDamage = 0;
+        if (!reader.Read(out.weaponType) || !reader.Read(out.targetRange) || !reader.Read(out.weaponRange) ||
+            !reader.Read(out.flags) || !reader.Read(rawAmmo) || !reader.Read(rawDamage) ||
+            !reader.Read(out.accuracy) || !reader.Read(out.moveSpeed) || !reader.Read(out.animLoopStart) ||
+            !reader.Read(out.animLoopStop) || !reader.Read(out.animLoopBulletFire) ||
+            !reader.Read(out.anim2LoopStart) || !reader.Read(out.anim2LoopStop) ||
+            !reader.Read(out.anim2LoopBulletFire) || !reader.Read(out.animBreakoutTime)) {
+            return false;
+        }
+        out.ammo = static_cast<int16_t>(rawAmmo);
+        out.damage = static_cast<int16_t>(rawDamage);
+        return std::isfinite(out.targetRange) && std::isfinite(out.weaponRange) && std::isfinite(out.accuracy) &&
+               std::isfinite(out.moveSpeed) && std::isfinite(out.animLoopStart) && std::isfinite(out.animLoopStop) &&
+               std::isfinite(out.animLoopBulletFire) && std::isfinite(out.anim2LoopStart) &&
+               std::isfinite(out.anim2LoopStop) && std::isfinite(out.anim2LoopBulletFire) &&
+               std::isfinite(out.animBreakoutTime);
+    };
+
+    std::array<bool, 47> jetpackWeapons{};
+    jetpackWeapons[22] = true;  // WEAPONTYPE_PISTOL
+    jetpackWeapons[28] = true;  // WEAPONTYPE_MICRO_UZI
+    jetpackWeapons[32] = true;  // WEAPONTYPE_TEC9
+
+    std::vector<MapWeaponPropEntry> weaponProps;
+    std::vector<MapBuildingRemoval> buildingRemovals;
+    bool occlusionsEnabled = true;
+
+    for (int w = 1; w < 22; ++w) {
+        bool enabled = false;
+        if (!ReadFlag(reader, enabled)) return false;
+        jetpackWeapons[static_cast<size_t>(w)] = enabled;
+    }
+    for (int w = 22; w <= 42; ++w) {
+        bool hasInfo = false;
+        if (!ReadFlag(reader, hasInfo)) return false;
+        Script::WeaponPropertySyncData prop{};
+        if (hasInfo) {
+            if (!readWeaponPropSync(prop)) return false;
+            weaponProps.push_back(MapWeaponPropEntry{static_cast<uint8_t>(w), 1, prop});
+        }
+        bool enabled = false;
+        if (!ReadFlag(reader, enabled)) return false;
+        const int targetWeapon = hasInfo ? prop.weaponType : w;
+        if (targetWeapon >= 0 && targetWeapon < 47) {
+            jetpackWeapons[static_cast<size_t>(targetWeapon)] = enabled;
+        }
+    }
+    for (int w = 22; w <= 32; ++w) {
+        bool hasInfo = false;
+        if (!ReadFlag(reader, hasInfo)) return false;
+        Script::WeaponPropertySyncData lastProp{};
+        if (hasInfo) {
+            for (int skill = 0; skill <= 2; ++skill) {
+                if (!readWeaponPropSync(lastProp)) return false;
+                if (lastProp.weaponType >= 22 && lastProp.weaponType <= 42) {
+                    weaponProps.push_back(MapWeaponPropEntry{
+                        static_cast<uint8_t>(lastProp.weaponType), static_cast<uint8_t>(skill), lastProp});
+                }
+            }
+        }
+        bool enabled = false;
+        if (!ReadFlag(reader, enabled)) return false;
+        const int targetWeapon = hasInfo ? lastProp.weaponType : w;
+        if (targetWeapon >= 0 && targetWeapon < 47) {
+            jetpackWeapons[static_cast<size_t>(targetWeapon)] = enabled;
+        }
+    }
+    for (int w = 43; w <= 46; ++w) {
+        bool enabled = false;
+        if (!ReadFlag(reader, enabled)) return false;
+        jetpackWeapons[static_cast<size_t>(w)] = enabled;
+    }
+
+    constexpr size_t kMaxMapBuildingRemovals = 16384;
+    while (true) {
+        bool hasRemoval = false;
+        if (!ReadFlag(reader, hasRemoval)) return false;
+        if (!hasRemoval) break;
+        if (buildingRemovals.size() >= kMaxMapBuildingRemovals) return false;
+        MapBuildingRemoval rem{};
+        uint8_t rawInterior = 0;
+        if (!reader.Read(rem.model) || !reader.Read(rem.radius) || !reader.Read(rem.x) || !reader.Read(rem.y) ||
+            !reader.Read(rem.z) || !reader.Read(rawInterior)) {
+            return false;
+        }
+        rem.interior = static_cast<int8_t>(rawInterior);
+        if (!std::isfinite(rem.radius) || !std::isfinite(rem.x) || !std::isfinite(rem.y) || !std::isfinite(rem.z)) {
+            return false;
+        }
+        buildingRemovals.push_back(rem);
+    }
+
+    if (!ReadFlag(reader, occlusionsEnabled)) return false;
+
+    // SyncStructures.h:2308-2318 (SFunBugsStateSync::data bit order) -> CClientGame::eGlitchType (CClientGame.h:210-221).
+    static constexpr uint8_t kFunBugGlitchIds[10] = {
+        4,   // bit 0: bCloseRangeDamage -> GLITCH_CLOSEDAMAGE
+        0,   // bit 1: bQuickReload -> GLITCH_QUICKRELOAD
+        1,   // bit 2: bFastFire -> GLITCH_FASTFIRE
+        2,   // bit 3: bFastMove -> GLITCH_FASTMOVE
+        3,   // bit 4: bCrouchBug -> GLITCH_CROUCHBUG
+        5,   // bit 5: bHitAnim -> GLITCH_HITANIM
+        6,   // bit 6: bFastSprint -> GLITCH_FASTSPRINT
+        7,   // bit 7: bBadDrivebyHitboxes -> GLITCH_BADDRIVEBYHITBOX
+        8,   // bit 8: bQuickStand -> GLITCH_QUICKSTAND
+        10,  // bit 9: vehicleRapidStop -> GLITCH_VEHICLE_RAPID_STOP
+    };
+
+    ServerRpc::Enqueue([=, weaponProps = std::move(weaponProps), buildingRemovals = std::move(buildingRemovals)]() {
         if (blendedHour != 0xFF) {
             const uint8_t startHour = (blendedHour == 0) ? 23 : static_cast<uint8_t>(blendedHour - 1);
             Script::RpcSetWeather(weather);
@@ -1601,7 +1766,9 @@ bool HandleMapInfo(const uint8_t* body, size_t length, size_t bits) {
 
         Script::RpcSetFpsLimit(fpsLimit);
         for (uint8_t i = 0; i < 50; ++i) Script::RpcSetGarageOpen(i, garages[i]);
-        for (uint8_t g = 0; g < 10; ++g) Script::RpcSetGlitchEnabled(g, ((funBugs >> g) & 1u) != 0);
+        for (uint8_t bit = 0; bit < 10; ++bit) {
+            Script::RpcSetGlitchEnabled(kFunBugGlitchIds[bit], ((funBugs >> bit) & 1u) != 0);
+        }
         for (int p = 0; p < 20; ++p) Script::RpcSetWorldSpecialProperty(p, ((wsBits >> p) & 1u) != 0);
 
         Script::RpcSetJetpackMaxHeight(jetpackMaxHeight);
@@ -1616,6 +1783,17 @@ bool HandleMapInfo(const uint8_t* body, size_t length, size_t bits) {
         if (overrideFog) Script::RpcSetFogDistance(fogDist);
         Script::RpcSetAircraftMaxHeight(aircraftMaxHeight);
         Script::RpcSetAircraftMaxVelocity(aircraftMaxVelocity);
+
+        for (size_t w = 1; w < jetpackWeapons.size(); ++w) {
+            Script::RpcSetJetpackWeaponEnabled(static_cast<uint8_t>(w), jetpackWeapons[w]);
+        }
+        for (const auto& entry : weaponProps) {
+            Script::RpcApplyWeaponPropertySync(entry.weaponId, entry.skill, entry.data);
+        }
+        for (const auto& rem : buildingRemovals) {
+            Script::RpcRemoveWorldModel(rem.model, rem.radius, rem.x, rem.y, rem.z, rem.interior);
+        }
+        Script::RpcSetOcclusionsEnabled(occlusionsEnabled);
     });
     return true;
 }

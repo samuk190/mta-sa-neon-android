@@ -8,6 +8,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed — Weapon property RPC & MapInfo tail parity, vehicle blow/fix state, server text display, pickup/fire threading, and DX/Browser polish (2026-11-30)
+
+- **Weapon property RPC wire enum & native forwarding (`shared/ServerRpc.cpp`, `shared/LuaWeaponApi.{h,cpp}`)**:
+  - Fixed off-by-one wire enum mappings in `Rpc::SetWeaponProperty` (`CWorldRPCs.cpp:417-566`, `Shared/sdk/enums/WeaponProperty.h:15-83`): `WEAPON_ANIM_LOOP_START..WEAPON_ANIM_BREAKOUT_TIME` are `20..26` (not `21..27`) and `WEAPON_FLAG_AIM_NO_AUTO..WEAPON_FLAG_SHOT_EXPANDS` are `32..51` skipping `38, 39` with `1 << (prop - 32)` (not `33..52` / `prop - 33`).
+  - Changed `WEAPON_FLAGS` (`prop == 10`) to XOR-toggle flag bits via `Script::RpcToggleWeaponPropertyFlags` (`CWorldRPCs.cpp:526`: `ToggleFlagBits`), forwarded `RpcSetWeaponPropertyScalar`/`RpcSetWeaponPropertyFlag`/`RpcToggleWeaponPropertyFlags` to `WorldNative::SetWeaponProperty`, and cleared `g_overrides` in `WeaponsReset()` so overrides do not leak across reconnects.
+- **Vehicle `FIX_VEHICLE` & `BLOW_VEHICLE` Lua state sync (`shared/ServerRpc.cpp`)**:
+  - Wired `Script::VehicleApplyFixState(id, false)` into `Rpc::FixVehicle` (`CVehicleRPCs.cpp:64-79`, `CClientVehicle.cpp:911-1006`) and `Script::VehicleApplyBlownState(id, true)` into `Rpc::BlowVehicle` (`CVehicleRPCs.cpp:81-104`, `CClientVehicle.cpp:1008-1055`) so `isVehicleBlown` and door/wheel/panel/light damage stay in sync with server RPCs.
+- **`PACKET_ID_MAP_INFO` glitches & desktop tail parity (`shared/CorePackets.cpp`, `shared/LuaFieldApi.{h,cpp}`, `shared/LuaWeaponApi.{h,cpp}`)**:
+  - Mapped `SFunBugsStateSync` bits `0..9` to desktop `CClientGame::eGlitchType` IDs (`SyncStructures.h:2308-2318`, `CClientGame.h:210-221`) instead of identity `0..9`, and persisted glitch and jetpack weapon flags in `LuaFieldApi`.
+  - Parsed the remaining `CPacketHandler::Packet_MapInfo` tail (`CPacketHandler.cpp:2712-2817`, `CMapInfoPacket.cpp:271-360`): jetpack weapon bits (`1..46`), `sWeaponPropertySync` (`22..42` std + `22..32` poor/std/pro via `RpcApplyWeaponPropertySync`), `RemoveBuilding` records (`RpcRemoveWorldModel`), and `bOcclusionsEnabled` (`RpcSetOcclusionsEnabled`), with NaN/truncation rejection.
+- **Server text items, pickup hit confirm, and fire sync (`shared/CorePackets.cpp`)**:
+  - Updated `HandleTextItem` (`CPacketHandler.cpp:4664-4767`) to ignore `0xFFFFFFFF` and preserve multiline `\n` captions; updated `AppendServerTextItems` (`CClientTextDisplay.cpp:38-59`) to render unclipped DX `X` text commands with `DT_CENTER`/`DT_RIGHT`/`DT_VCENTER`/`DT_BOTTOM` alignment, `(a * shadowAlpha) / 255` shadow alpha, and `max(1, (int)scale)` shadow offset.
+  - Updated `HandlePickupHitConfirm` (`CPacketHandler.cpp:4617-4655`) to guard with `IsPickup(pickupId)` and enqueue `Script::AudioPlayFrontEndSound(40)` on the VM queue; updated `HandleFire` (`CPacketHandler.cpp:4960-4981`) to enqueue `WorldNative::CreateFire` off the network thread.
+- **Android DX & Browser polish (`game/MtaDxView.java`, `game/BrowserEngine.java`)**:
+  - Guarded `MtaDxView.drawText` against non-positive/non-finite scales (`!(scale > 0f) || !Float.isFinite(textBase * scale)`), matching `drawDxText`.
+  - Made `BrowserEngine.released` `volatile` for cross-thread reads from `@JavascriptInterface`, and replaced chained `.replace()` calls in `BrowserEngine.unquoteJsString` with a single-pass JSON string unescaper handling `\\n`, `\\uXXXX`, and escaped backslashes.
+- Added Pass 6 regression tests in `tools/headless/server_rpc_tests.cpp`, `tools/headless/core_packets_tests.cpp`, and `tools/headless/java/DxViewRegressionTest.java`. Not yet run on a device.
+
 ### Fixed — Vehicle handling/train/nitro RPC & sync parity, object all-dimensions/scale streaming, and PlayerMapView projection (2026-11-30)
 
 - **Vehicle handling RPCs, spawn hydration, and Lua API (`shared/entity/EntityAddTypes.h`, `shared/entity/EntityAddVehicle.cpp`, `shared/LuaApiExtra.h`, `shared/ServerRpc.cpp`, `shared/LuaVehicleApi.cpp`)**:

@@ -922,6 +922,7 @@ void WeaponsPulse() {
 void WeaponsReset() {
     g_localWeapons.clear();
     g_serverWeapons.clear();
+    g_overrides.clear();
 }
 
 void InstallWeaponLua(lua_State* L) {
@@ -1051,14 +1052,18 @@ void RpcSetWeaponOwner(uint32_t id, uint32_t ownerId) {
 }
 
 void RpcSetWeaponPropertyScalar(uint8_t weaponId, uint8_t skill, const char* property, double value) {
-    if (!property || weaponId < 22 || weaponId > 42) return;
+    if (!property || weaponId < 22 || weaponId > 42 || skill > 2) return;
     Override next{static_cast<int>(weaponId), static_cast<int>(skill), property, value, 0, 0, false};
     if (Override* cur = FindOverride(next.id, next.skill, property)) *cur = next;
     else g_overrides.push_back(next);
+    if (!WorldNative::SetWeaponProperty(weaponId, skill, property, value, 0.0, 0.0) && !g_diagWeapon) {
+        g_diagWeapon = true;
+        LUA_LOGE("DIAG setWeaponProperty: CWeaponStat is not written; the value is stored");
+    }
 }
 
 void RpcSetWeaponPropertyFlag(uint8_t weaponId, uint8_t skill, int flagBit, bool enable) {
-    if (weaponId < 22 || weaponId > 42 || flagBit == 0) return;
+    if (weaponId < 22 || weaponId > 42 || skill > 2 || flagBit == 0) return;
     const WStat* stat = FindStat(static_cast<int>(weaponId), static_cast<int>(skill));
     int flags = stat ? stat->flags : 0;
     if (Override* cur = FindOverride(static_cast<int>(weaponId), static_cast<int>(skill), "flags")) {
@@ -1069,6 +1074,57 @@ void RpcSetWeaponPropertyFlag(uint8_t weaponId, uint8_t skill, int flagBit, bool
     Override next{static_cast<int>(weaponId), static_cast<int>(skill), "flags", static_cast<double>(flags), 0, 0, false};
     if (Override* cur = FindOverride(next.id, next.skill, "flags")) *cur = next;
     else g_overrides.push_back(next);
+    if (!WorldNative::SetWeaponProperty(weaponId, skill, "flags", static_cast<double>(flags), 0.0, 0.0) && !g_diagWeapon) {
+        g_diagWeapon = true;
+        LUA_LOGE("DIAG setWeaponProperty: CWeaponStat is not written; the value is stored");
+    }
+}
+
+void RpcToggleWeaponPropertyFlags(uint8_t weaponId, uint8_t skill, int flagMask) {
+    // Desktop CWorldRPCs::SetWeaponProperty case WEAPON_FLAGS (CWorldRPCs.cpp:526): ToggleFlagBits(iData).
+    if (weaponId < 22 || weaponId > 42 || skill > 2 || flagMask == 0) return;
+    const WStat* stat = FindStat(static_cast<int>(weaponId), static_cast<int>(skill));
+    int flags = stat ? stat->flags : 0;
+    if (Override* cur = FindOverride(static_cast<int>(weaponId), static_cast<int>(skill), "flags")) {
+        flags = static_cast<int>(cur->a);
+    }
+    flags ^= flagMask;
+    Override next{static_cast<int>(weaponId), static_cast<int>(skill), "flags", static_cast<double>(flags), 0, 0, false};
+    if (Override* cur = FindOverride(next.id, next.skill, "flags")) *cur = next;
+    else g_overrides.push_back(next);
+    if (!WorldNative::SetWeaponProperty(weaponId, skill, "flags", static_cast<double>(flags), 0.0, 0.0) && !g_diagWeapon) {
+        g_diagWeapon = true;
+        LUA_LOGE("DIAG setWeaponProperty: CWeaponStat is not written; the value is stored");
+    }
+}
+
+void RpcApplyWeaponPropertySync(uint8_t weaponId, uint8_t skill, const WeaponPropertySyncData& data) {
+    if (weaponId < 22 || weaponId > 42 || skill > 2) return;
+    const WStat* base = FindStat(static_cast<int>(weaponId), static_cast<int>(skill));
+    auto applyFloat = [&](const char* prop, float val, float baseVal) {
+        if (!base || FindOverride(weaponId, skill, prop) != nullptr || std::fabs(val - baseVal) > 1e-5f) {
+            RpcSetWeaponPropertyScalar(weaponId, skill, prop, static_cast<double>(val));
+        }
+    };
+    auto applyInt = [&](const char* prop, int val, int baseVal) {
+        if (!base || FindOverride(weaponId, skill, prop) != nullptr || val != baseVal) {
+            RpcSetWeaponPropertyScalar(weaponId, skill, prop, static_cast<double>(val));
+        }
+    };
+    applyFloat("accuracy", data.accuracy, base ? base->accuracy : 0.f);
+    applyFloat("move_speed", data.moveSpeed, base ? base->move_speed : 0.f);
+    applyFloat("target_range", data.targetRange, base ? base->target_range : 0.f);
+    applyFloat("weapon_range", data.weaponRange, base ? base->weapon_range : 0.f);
+    applyInt("maximum_clip_ammo", data.ammo, base ? base->maximum_clip_ammo : 0);
+    applyInt("damage", data.damage, base ? base->damage : 0);
+    applyInt("flags", data.flags, base ? base->flags : 0);
+    applyFloat("anim_loop_start", data.animLoopStart, base ? base->anim_loop_start : 0.f);
+    applyFloat("anim_loop_stop", data.animLoopStop, base ? base->anim_loop_stop : 0.f);
+    applyFloat("anim_loop_bullet_fire", data.animLoopBulletFire, base ? base->anim_loop_bullet_fire : 0.f);
+    applyFloat("anim2_loop_start", data.anim2LoopStart, base ? base->anim2_loop_start : 0.f);
+    applyFloat("anim2_loop_stop", data.anim2LoopStop, base ? base->anim2_loop_stop : 0.f);
+    applyFloat("anim2_loop_bullet_fire", data.anim2LoopBulletFire, base ? base->anim2_loop_bullet_fire : 0.f);
+    applyFloat("anim_breakout_time", data.animBreakoutTime, base ? base->anim_breakout_time : 0.f);
 }
 
 }  // namespace WorldRPG::Script

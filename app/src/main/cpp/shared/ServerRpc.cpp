@@ -718,15 +718,23 @@ Result HandleVehicleState(uint8_t func, uint32_t id, BitStreamReader& reader) {
     if (func == Rpc::BlowVehicle && !ReadBit(reader, withExplosion)) return Result::Malformed;
     if (!IsKind(id, "vehicle")) return Result::Handled;
     if (func == Rpc::FixVehicle) {
-        // CClientVehicle::Fix (CClientVehicle.cpp:911-1006): CVehicle::Fix vtable[51] + SetHealth(1000) on game thread.
+        // CClientVehicle::Fix (CClientVehicle.cpp:911-1006): CVehicle::Fix vtable[51] + SetHealth(1000) on game thread
+        // plus reset blown/damage/door/wheel/panel/light state in LuaVehicleApi.
         ServerWorld::NoteVehiclePose(id, false, nullptr, false, nullptr, true, 1000.f);
         Game::RpcFixVehicle(id);
-        Enqueue([id] { Script::NoteClientElementHealth(id, 1000.f); });
+        Enqueue([id] {
+            Script::NoteClientElementHealth(id, 1000.f);
+            Script::VehicleApplyFixState(id, false);
+        });
     } else {
-        // CClientVehicle::Blow (CClientVehicle.cpp:1008-1055): SetHealth(0) + CVehicle::BlowUpCar vtable[42] on game thread.
+        // CClientVehicle::Blow (CClientVehicle.cpp:1008-1055): SetHealth(0) + CVehicle::BlowUpCar vtable[42] on game thread
+        // plus blown state in LuaVehicleApi.
         ServerWorld::NoteVehiclePose(id, false, nullptr, false, nullptr, true, 0.f);
         Game::RpcBlowVehicle(id, withExplosion);
-        Enqueue([id] { Script::NoteClientElementHealth(id, 0.f); });
+        Enqueue([id] {
+            Script::NoteClientElementHealth(id, 0.f);
+            Script::VehicleApplyBlownState(id, true);
+        });
     }
     ServerWorld::SetSyncTimeContext(id, context);
     return Result::Handled;
@@ -1032,6 +1040,7 @@ Result HandleGlobalExtended(uint8_t func, BitStreamReader& reader) {
             return Result::Handled;
         }
         case Rpc::SetWeaponProperty: {
+            // Desktop CWorldRPCs::SetWeaponProperty (CWorldRPCs.cpp:417-566) + Shared/sdk/enums/WeaponProperty.h:15-83.
             uint8_t weapon = 0, prop = 0, skill = 0;
             if (!reader.Read(weapon) || !reader.Read(prop) || !reader.Read(skill)) return Result::Malformed;
             const char* propName = nullptr;
@@ -1042,13 +1051,13 @@ Result HandleGlobalExtended(uint8_t func, BitStreamReader& reader) {
                 case 5: propName = "life_span"; break;
                 case 6: propName = "firing_speed"; break;
                 case 9: propName = "move_speed"; break;
-                case 21: propName = "anim_loop_start"; break;
-                case 22: propName = "anim_loop_stop"; break;
-                case 23: propName = "anim_loop_bullet_fire"; break;
-                case 24: propName = "anim2_loop_start"; break;
-                case 25: propName = "anim2_loop_stop"; break;
-                case 26: propName = "anim2_loop_bullet_fire"; break;
-                case 27: propName = "anim_breakout_time"; break;
+                case 20: propName = "anim_loop_start"; break;
+                case 21: propName = "anim_loop_stop"; break;
+                case 22: propName = "anim_loop_bullet_fire"; break;
+                case 23: propName = "anim2_loop_start"; break;
+                case 24: propName = "anim2_loop_stop"; break;
+                case 25: propName = "anim2_loop_bullet_fire"; break;
+                case 26: propName = "anim_breakout_time"; break;
                 default: break;
             }
             if (propName) {
@@ -1068,13 +1077,13 @@ Result HandleGlobalExtended(uint8_t func, BitStreamReader& reader) {
             if (prop == 10) {
                 int32_t v = 0;
                 if (!reader.Read(v)) return Result::Malformed;
-                Enqueue([weapon, skill, v] { Script::RpcSetWeaponPropertyScalar(weapon, skill, "flags", v); });
+                Enqueue([weapon, skill, v] { Script::RpcToggleWeaponPropertyFlags(weapon, skill, v); });
                 return Result::Handled;
             }
-            if (prop >= 33 && prop <= 52 && prop != 39 && prop != 40) {
+            if (prop >= 32 && prop <= 51 && prop != 38 && prop != 39) {
                 bool enable = false;
                 if (!ReadBit(reader, enable)) return Result::Malformed;
-                const int flagBit = 1 << (prop - 33);
+                const int flagBit = 1 << (prop - 32);
                 Enqueue([weapon, skill, flagBit, enable] { Script::RpcSetWeaponPropertyFlag(weapon, skill, flagBit, enable); });
                 return Result::Handled;
             }

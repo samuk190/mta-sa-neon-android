@@ -28,6 +28,26 @@ void RpcSetCustomWeaponFlags(uint32_t id, bool disableModel, bool instantReload,
 void RpcSetCustomWeaponFiringRate(uint32_t id, int32_t rateMs);
 void RpcResetCustomWeaponFiringRate(uint32_t id);
 void RpcSetWeaponOwner(uint32_t id, uint32_t ownerId);
+struct WeaponPropertySyncData {
+    int32_t weaponType = 0;
+    float targetRange = 0.f;
+    float weaponRange = 0.f;
+    int32_t flags = 0;
+    int16_t ammo = 0;
+    int16_t damage = 0;
+    float accuracy = 0.f;
+    float moveSpeed = 0.f;
+    float animLoopStart = 0.f;
+    float animLoopStop = 0.f;
+    float animLoopBulletFire = 0.f;
+    float anim2LoopStart = 0.f;
+    float anim2LoopStop = 0.f;
+    float anim2LoopBulletFire = 0.f;
+    float animBreakoutTime = 0.f;
+};
+
 void RpcSetWeaponPropertyScalar(uint8_t weaponId, uint8_t skill, const char* property, double value);
 void RpcSetWeaponPropertyFlag(uint8_t weaponId, uint8_t skill, int flagBit, bool enable);
+void RpcToggleWeaponPropertyFlags(uint8_t weaponId, uint8_t skill, int flagMask);
+void RpcApplyWeaponPropertySync(uint8_t weaponId, uint8_t skill, const WeaponPropertySyncData& data);
 }

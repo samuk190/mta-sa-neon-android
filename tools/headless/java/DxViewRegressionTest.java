@@ -222,6 +222,12 @@ public final class DxViewRegressionTest {
         check(Float.isFinite(sanitizedRect.left) && Float.isFinite(sanitizedRect.top)
                 && Float.isFinite(sanitizedRect.right) && Float.isFinite(sanitizedRect.bottom));
 
+        // Legacy T command must ignore non-positive / non-finite scales cleanly.
+        Canvas badScale = new Canvas();
+        view.setFrame("T 10 10 200 60 0 4294967295 0 hidden\nT 10 10 200 60 -2 4294967295 0 hidden2\nT 10 10 200 60 NaN 4294967295 0 hidden3\n");
+        view.onDraw(badScale);
+        check(badScale.textY.isEmpty());
+
         System.out.println("DxViewRegressionTest: " + checks + " checks, 0 failures");
     }
 }

@@ -790,6 +790,7 @@ public final class MtaDxView extends View {
         float bottom = (float) Math.floor(f(p[3]));
         if (!(right > x && bottom > y)) return;
         float scale = f(p[4]);
+        if (!(scale > 0f) || !Float.isFinite(textBase * scale)) return;
         int color = (int) l(p[5]);
         text.setColor(color);
         // Text measurement and drawing share logical pixels; the screen canvas applies DPI.

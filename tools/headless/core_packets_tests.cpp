@@ -22,6 +22,7 @@
 #include "shared/LuaApiExtra.h"
 #include "shared/LuaAudioApi.h"
 #include "shared/LuaBrowserApi.h"
+#include "shared/LuaFieldApi.h"
 #include "shared/LuaFireApi.h"
 #include "shared/LuaGuiApi.h"
 #include "shared/LuaNativeUiApi.h"
@@ -993,6 +994,14 @@ void TestPostJoinInboundAndOutboundPackets() {
         .Bit(true).F32(1200.0f)      // far clip
         .Bit(true).F32(450.0f)       // fog distance
         .F32(950.0f).F32(2.2f);      // aircraft max height & velocity
+    // Desktop CPacketHandler.cpp:2712-2817 tail: jetpack weapons (1..21, 22..42, 22..32, 43..46),
+    // no weapon property blocks, no building removals, occlusions=true.
+    for (int w = 1; w < 22; ++w) mi.Bit(false);
+    for (int w = 22; w <= 42; ++w) mi.Bit(false).Bit(w == 22 || w == 28 || w == 32);
+    for (int w = 22; w <= 32; ++w) mi.Bit(false).Bit(w == 22 || w == 28 || w == 32);
+    for (int w = 43; w <= 46; ++w) mi.Bit(false);
+    mi.Bit(false)                    // no building removals
+        .Bit(true);                  // occlusions enabled
     Check(f.Send(mi), "MAP_INFO (0x0030) decoded");
     f.Pump();
     f.Lua("assert(getWeather() == 7, 'map info weather')\n"
@@ -3803,6 +3812,153 @@ void TestPass3EntityBlipPickupObjectAndNanParity() {
     }
 }
 
+void TestPass6MapInfoTextPickupAndFireParity() {
+    // 1. MAP_INFO: SFunBugsStateSync bit order, weapon property sync, jetpack weapons, building removals, occlusions.
+    {
+        Fixture f;
+        auto writeWeaponProp = [](Pkt& p, int32_t wType, float targetRange, float weaponRange, int32_t flags,
+                                  int16_t ammo, int16_t damage, float accuracy, float moveSpeed) {
+            p.U32(static_cast<uint32_t>(wType))
+                .F32(targetRange).F32(weaponRange)
+                .U32(static_cast<uint32_t>(flags))
+                .U16(static_cast<uint16_t>(ammo)).U16(static_cast<uint16_t>(damage))
+                .F32(accuracy).F32(moveSpeed)
+                .F32(0.1f).F32(0.5f).F32(0.2f)
+                .F32(0.15f).F32(0.55f).F32(0.25f)
+                .F32(0.9f);
+        };
+
+        Pkt mi(PktId::MapInfo);
+        mi.U8(3).U8(3).U8(0xFF)          // weather 3, no blend
+            .Bit(false).Bit(false)        // no sky, no heat
+            .U8(10).U8(15)                // clock 10:15
+            .Compressed32(1000)           // minute duration
+            .Bits(0x07u, 3)               // flags
+            .F32(0.008f)                  // gravity
+            .Bit(true)                    // default gameSpeed 1.0
+            .F32(0.0f)                    // wave height
+            .F32(0.0f).Bit(false).Bit(false)
+            .Compressed16(60);
+        for (int i = 0; i < 50; ++i) mi.Bit(false);
+        // SFunBugsStateSync: bit 0 (GLITCH_CLOSEDAMAGE=4), bit 1 (GLITCH_QUICKRELOAD=0),
+        // bit 9 (GLITCH_VEHICLE_RAPID_STOP=10). All other bits 0.
+        mi.Bits((1u << 0) | (1u << 1) | (1u << 9), 10)
+            .Bits(0u, 20)
+            .F32(100.0f)
+            .Bit(false)                   // water color
+            .Bit(true)                    // interior sounds
+            .Bit(false).Bit(false).Bit(false).Bit(false).Bit(false).Bit(false).Bit(false)
+            .F32(800.0f).F32(1.5f);
+
+        // Jetpack weapons 1..21: enable brassknuckle (1) and knife (4).
+        for (int w = 1; w < 22; ++w) mi.Bit(w == 1 || w == 4);
+        // Weapons 22..42 (std): send custom property block for Deagle (24) with damage=77,
+        // and disable jetpack for pistol (22).
+        for (int w = 22; w <= 42; ++w) {
+            if (w == 24) {
+                mi.Bit(true);
+                writeWeaponProp(mi, 24, 35.f, 40.f, 0x0010, 7, 77, 1.25f, 1.0f);
+                mi.Bit(false);
+            } else {
+                mi.Bit(false).Bit(w == 28 || w == 32);
+            }
+        }
+        // Skill weapons 22..32 (poor/std/pro): send 3 skill blocks for M4 (31) with pro damage=88.
+        for (int w = 22; w <= 32; ++w) {
+            if (w == 31) {
+                mi.Bit(true);
+                writeWeaponProp(mi, 31, 45.f, 90.f, 0x0030, 50, 30, 0.8f, 1.0f);
+                writeWeaponProp(mi, 31, 45.f, 90.f, 0x0030, 50, 40, 0.9f, 1.0f);
+                writeWeaponProp(mi, 31, 45.f, 90.f, 0x0030, 50, 88, 1.0f, 1.0f);
+                mi.Bit(false);
+            } else {
+                mi.Bit(false).Bit(w == 28 || w == 32);
+            }
+        }
+        // Weapons 43..46: enable parachute (46).
+        for (int w = 43; w <= 46; ++w) mi.Bit(w == 46);
+        // One RemoveBuilding entry + terminator bit(false).
+        mi.Bit(true).U16(1234).F32(50.f).F32(10.f).F32(20.f).F32(30.f).U8(0)
+            .Bit(false)
+            // Occlusions disabled.
+            .Bit(false);
+
+        Check(f.Send(mi), "Pass6 MAP_INFO with full desktop tail decoded");
+        f.Pump();
+
+        Check(Script::IsGlitchEnabled(4) && Script::IsGlitchEnabled(0) && Script::IsGlitchEnabled(10),
+              "MAP_INFO maps SFunBugsStateSync bits 0,1,9 -> glitches 4,0,10");
+        Check(!Script::IsGlitchEnabled(1) && !Script::IsGlitchEnabled(9),
+              "MAP_INFO does not scramble glitch 1 or 9");
+        Check(Script::IsJetpackWeaponEnabled(1) && Script::IsJetpackWeaponEnabled(4) &&
+                  Script::IsJetpackWeaponEnabled(46) && !Script::IsJetpackWeaponEnabled(22),
+              "MAP_INFO applies jetpack weapon bits");
+        f.Lua("assert(getWeaponProperty(24, 'std', 'damage') == 77, 'MAP_INFO std weapon property applied')\n"
+              "assert(getWeaponProperty(31, 'pro', 'damage') == 88, 'MAP_INFO pro weapon property applied')\n"
+              "assert(getOcclusionsEnabled() == false, 'MAP_INFO occlusions=false applied')\n");
+
+        // Truncated MAP_INFO tail must be rejected cleanly.
+        Pkt miTrunc(PktId::MapInfo);
+        miTrunc.U8(3).U8(3).U8(0xFF).Bit(false).Bit(false).U8(10).U8(15).Compressed32(1000).Bits(0x07u, 3)
+            .F32(0.008f).Bit(true).F32(0.f).F32(0.f).Bit(false).Bit(false).Compressed16(60);
+        for (int i = 0; i < 50; ++i) miTrunc.Bit(false);
+        miTrunc.Bits(0u, 10).Bits(0u, 20).F32(100.f).Bit(false).Bit(true)
+            .Bit(false).Bit(false).Bit(false).Bit(false).Bit(false).Bit(false).Bit(false)
+            .F32(800.f).F32(1.5f);
+        Check(!f.Send(miTrunc), "MAP_INFO rejects truncated packet missing desktop tail");
+    }
+
+    // 2. TEXT_ITEM: invalid ID 0xFFFFFFFF ignored, multiline preserved, DX 'X' alignment + scaled shadow emitted.
+    {
+        Fixture f;
+        Pkt bad(PktId::TextItem);
+        bad.Compressed32(0xFFFFFFFFu).Bit(false);
+        Check(f.Send(bad), "TEXT_ITEM ignores 0xFFFFFFFF without error");
+        Check(CorePackets::ServerTextItemCount() == 0, "TEXT_ITEM did not store 0xFFFFFFFF");
+
+        const std::string caption = "LINE1\nLINE2";
+        Pkt ti(PktId::TextItem);
+        // x=0.5, y=0.5, scale=2.5, rgba=(255,100,50,128), format=DT_CENTER|DT_BOTTOM (1|8=9), shadowAlpha=200
+        ti.Compressed32(99).Bit(false)
+            .F32(0.5f).F32(0.5f).F32(2.5f)
+            .U8(255).U8(100).U8(50).U8(128)
+            .U8(9).U8(200)
+            .Compressed16(static_cast<uint16_t>(caption.size()))
+            .Bytes(reinterpret_cast<const uint8_t*>(caption.data()), caption.size());
+        Check(f.Send(ti), "TEXT_ITEM multiline create accepted");
+        const std::string frame = Script::ActiveVmPump(true);
+        // Expect 'X ' opcode (not legacy 'T '), alignX=1, alignY=2, escaped \n,
+        // and shadow alpha = (128 * 200) / 255 = 100 -> 100 << 24 = 1677721600.
+        Check(frame.find("X ") != std::string::npos, "TEXT_ITEM emits DX 'X' command");
+        Check(frame.find("1677721600 0 1 2 0 0 0") != std::string::npos,
+              "TEXT_ITEM scales shadowAlpha by text alpha and preserves DT_CENTER|DT_BOTTOM");
+        Check(frame.find("LINE1\\nLINE2") != std::string::npos, "TEXT_ITEM preserves multiline caption");
+
+        Pkt del(PktId::TextItem);
+        del.Compressed32(99).Bit(true);
+        Check(f.Send(del), "TEXT_ITEM cleanup");
+    }
+
+    // 3. PICKUP_HIT_CONFIRM ignores non-pickup element IDs (CPacketHandler.cpp:4638-4642) and enqueues sound on VM.
+    {
+        Fixture f;
+        ServerWorld::NoteVehicle(620, 411);
+        Pkt badHit(PktId::PickupHitConfirm);
+        badHit.Id(620).Bit(false).Bit(true);
+        Check(f.Send(badHit), "PICKUP_HIT_CONFIRM consumes non-pickup element safely");
+        bool vis = false;
+        int mod = 0;
+        Check(!ServerWorld::CopyPickupState(620, vis, mod), "non-pickup not created as pickup");
+
+        AddServerPickup(f.handler, 621, 1240, true, 1.f, 2.f, 3.f);
+        Pkt okHit(PktId::PickupHitConfirm);
+        okHit.Id(621).Bit(false).Bit(true);
+        Check(f.Send(okHit), "PICKUP_HIT_CONFIRM valid pickup accepted");
+        f.Pump();
+        Check(ServerWorld::CopyPickupState(621, vis, mod) && !vis, "valid pickup visibility updated");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -3834,6 +3990,7 @@ int main() {
     TestProjectileOccupantsDisconnectAndNanGuards();
     TestHealthSpawnSirenRotorAndNanParity();
     TestPass3EntityBlipPickupObjectAndNanParity();
+    TestPass6MapInfoTextPickupAndFireParity();
     std::printf("core_packets_tests: %u checks passed\n", checks);
     return 0;
 }

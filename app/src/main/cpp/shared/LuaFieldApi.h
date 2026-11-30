@@ -61,4 +61,6 @@ void RpcCopySunCorona(uint8_t& r, uint8_t& g, uint8_t& b);
 void RpcResetMapInfo();
 void RpcResetWorldProperties(bool resetSpecial, bool resetWorld, bool resetWeather, bool resetLods, bool resetSounds);
 void RpcSetJetpackWeaponEnabled(uint8_t weaponId, bool enabled);
+bool IsGlitchEnabled(uint8_t glitchId);
+bool IsJetpackWeaponEnabled(uint8_t weaponId);
 }

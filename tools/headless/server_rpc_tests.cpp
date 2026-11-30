@@ -1363,6 +1363,57 @@ void Pass5HandlingTrainObjectParity() {
     Check(ServerWorld::CopyObjectFields(objId, of) && !of.allDimensions, "ServerWorld allDimensions cleared");
     Check(ServerWorld::DimensionOf(objId) == 9, "restored object dimension to newDimension=9");
 }
+
+void Pass6WeaponPropertyAndVehicleBlowFixParity() {
+    Fixture f;
+    const uint32_t carId = 860;
+    ServerWorld::NoteVehicle(carId, 411);
+    SetGlobalElement("car", carId);
+
+    // 1. CWorldRPCs::SetWeaponProperty (CWorldRPCs.cpp:417-566, WeaponProperty.h:15-83):
+    //    - anim_loop_start is 20, anim_breakout_time is 26 (not 21..27).
+    //    - flag_aim_no_auto is 32 (0x1), flag_move_and_aim is 36 (0x10), flag_type_throw is 40 (0x100),
+    //      flag_shot_expands is 51 (0x80000).
+    //    - WEAPON_FLAGS (10) XOR-toggles flag bits rather than overwriting the full word.
+    Check(f.Send(Pkt(Rpc::SetWeaponProperty).U8(24).U8(20).U8(1).F(0.22f).w), "SET_WEAPON_PROPERTY anim_loop_start=20");
+    Check(f.Send(Pkt(Rpc::SetWeaponProperty).U8(24).U8(26).U8(1).F(0.88f).w), "SET_WEAPON_PROPERTY anim_breakout_time=26");
+    Check(f.Send(Pkt(Rpc::SetWeaponProperty).U8(24).U8(32).U8(1).Bit(true).w), "SET_WEAPON_PROPERTY flag_aim_no_auto=32");
+    Check(f.Send(Pkt(Rpc::SetWeaponProperty).U8(24).U8(36).U8(1).Bit(true).w), "SET_WEAPON_PROPERTY flag_move_and_aim=36");
+    Check(f.Send(Pkt(Rpc::SetWeaponProperty).U8(24).U8(40).U8(1).Bit(true).w), "SET_WEAPON_PROPERTY flag_type_throw=40");
+    Check(f.Send(Pkt(Rpc::SetWeaponProperty).U8(24).U8(51).U8(1).Bit(true).w), "SET_WEAPON_PROPERTY flag_shot_expands=51");
+    f.Pump();
+    f.Lua("assert(math.abs(getWeaponProperty(24, 'std', 'anim_loop_start') - 0.22) < 0.001, 'anim_loop_start=20')\n"
+          "assert(math.abs(getWeaponProperty(24, 'std', 'anim_breakout_time') - 0.88) < 0.001, 'anim_breakout_time=26')\n"
+          "assert(getWeaponProperty(24, 'std', 'flag_aim_no_auto') == true, 'flag_aim_no_auto=32')\n"
+          "assert(getWeaponProperty(24, 'std', 'flag_move_and_aim') == true, 'flag_move_and_aim=36')\n"
+          "assert(getWeaponProperty(24, 'std', 'flag_type_throw') == true, 'flag_type_throw=40')\n"
+          "assert(getWeaponProperty(24, 'std', 'flag_shot_expands') == true, 'flag_shot_expands=51')\n"
+          "g_flagsBefore = getWeaponProperty(24, 'std', 'flags')\n");
+    // Toggle bit 0x20 (flag_move_and_shoot) on then off via WEAPON_FLAGS (10).
+    Check(f.Send(Pkt(Rpc::SetWeaponProperty).U8(24).U8(10).U8(1).U32(0x20u).w), "SET_WEAPON_PROPERTY WEAPON_FLAGS toggle 1");
+    f.Pump();
+    f.Lua("assert(getWeaponProperty(24, 'std', 'flags') ~= g_flagsBefore, 'WEAPON_FLAGS toggled bit')\n"
+          "assert(getWeaponProperty(24, 'std', 'flag_shot_expands') == true, 'WEAPON_FLAGS preserved other bits')\n");
+    Check(f.Send(Pkt(Rpc::SetWeaponProperty).U8(24).U8(10).U8(1).U32(0x20u).w), "SET_WEAPON_PROPERTY WEAPON_FLAGS toggle 2");
+    f.Pump();
+    f.Lua("assert(getWeaponProperty(24, 'std', 'flags') == g_flagsBefore, 'WEAPON_FLAGS second toggle restores original')\n");
+
+    // 2. CVehicleRPCs::BlowVehicle / FixVehicle sync LuaVehicleApi blown + damage state.
+    f.Lua("setVehicleDoorState(car, 0, 4)\n"
+          "setVehicleWheelStates(car, 1, 2, 1, 2)\n"
+          "assert(isVehicleBlown(car) == false, 'initial not blown')\n");
+    Check(f.Send(EPkt(Rpc::BlowVehicle, carId).U8(5).Bit(false).w), "pass6 BLOW_VEHICLE");
+    f.Pump();
+    f.Lua("assert(isVehicleBlown(car) == true, 'BLOW_VEHICLE marks vehicle blown')\n"
+          "assert(getElementHealth(car) == 0, 'BLOW_VEHICLE sets health 0')\n");
+    Check(f.Send(EPkt(Rpc::FixVehicle, carId).U8(6).w), "pass6 FIX_VEHICLE");
+    f.Pump();
+    f.Lua("assert(isVehicleBlown(car) == false, 'FIX_VEHICLE clears blown state')\n"
+          "assert(getElementHealth(car) == 1000, 'FIX_VEHICLE sets health 1000')\n"
+          "assert(getVehicleDoorState(car, 0) == 0, 'FIX_VEHICLE restores doors')\n"
+          "local fl, rl, fr, rr = getVehicleWheelStates(car)\n"
+          "assert(fl == 0 and rl == 0 and fr == 0 and rr == 0, 'FIX_VEHICLE restores wheels')\n");
+}
 }  // namespace
 
 int main() {
@@ -1377,6 +1428,7 @@ int main() {
     ExtendedGlobalAndElementRpcs();
     AllRemaining84Rpcs();
     Pass5HandlingTrainObjectParity();
+    Pass6WeaponPropertyAndVehicleBlowFixParity();
     std::printf("server RPC tests passed (%u checks)\n", checks);
     return 0;
 }
