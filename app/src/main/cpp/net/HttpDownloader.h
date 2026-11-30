@@ -51,9 +51,21 @@ struct Stats {
 void SetResourceCacheRoot(const std::string& root);
 std::string GetResourceCacheRoot();
 
-// Base URL of the HTTP file service, "http://host:port" (no trailing slash).
+// Base URL of the HTTP/HTTPS file service, "http[s]://host[:port][/prefix]" (no trailing slash).
 // Empty disables downloads. Build it with BuildServerBase after SERVER_JOINEDGAME.
 void SetServerBase(const std::string& baseUrl);
+
+// Reports bytes streamed by a platform HTTPS download callback on the current worker thread.
+void NoteTransferProgress(uint64_t deltaBytes);
+
+// Platform HTTPS download hook. Strong definition in jni/JNI_OnLoad.cpp on Android;
+// weak fallback returns false with "https not supported" for host builds.
+bool PlatformHttpDownloadToFile(
+    const std::string& url,
+    const std::string& partPath,
+    int timeoutMs,
+    int& statusOut,
+    std::string& errorOut);
 
 // Desktop CPacketHandler::Packet_ServerJoined: download type 1 means
 // http://<host>:<httpPort>, type 2 means the external URL, type 0 means none.

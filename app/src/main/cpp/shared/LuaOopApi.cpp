@@ -1744,6 +1744,32 @@ local XML = makeHandleClass("XML", "xmlCreateFile", {
 })
 )LUA";
 
+// Desktop MTA represents elements and resources as Lua userdata; Android wraps them as
+// tables carrying kElementMt / kResourceMt. Scripts (such as official MTA race) check
+// `type(x) == 'table'` vs `isElement(x)` and `type(res) == 'userdata'`, so report
+// "userdata" for real element and resource handles while leaving plain tables untouched.
+int l_mtaType(lua_State* L) {
+    luaL_checkany(L, 1);
+    const int t = lua_type(L, 1);
+    if (t == LUA_TTABLE && lua_getmetatable(L, 1)) {
+        luaL_getmetatable(L, kElementMt);
+        bool isMtaHandle = lua_rawequal(L, -1, -2) != 0;
+        lua_pop(L, 1);
+        if (!isMtaHandle) {
+            luaL_getmetatable(L, kResourceMt);
+            isMtaHandle = lua_rawequal(L, -1, -2) != 0;
+            lua_pop(L, 1);
+        }
+        lua_pop(L, 1);
+        if (isMtaHandle) {
+            lua_pushliteral(L, "userdata");
+            return 1;
+        }
+    }
+    lua_pushstring(L, lua_typename(L, t));
+    return 1;
+}
+
 }  // namespace
 
 void AttachElementOopMetatable(lua_State* L) {
@@ -1773,6 +1799,8 @@ void InstallOopLua(lua_State* L) {
         const char* err = lua_tostring(L, -1);
         LUA_LOGE("LuaOopApi: init failed: %s", err ? err : "unknown");
     }
+    lua_pushcfunction(L, l_mtaType);
+    lua_setglobal(L, "type");
     lua_settop(L, top);
 }
 

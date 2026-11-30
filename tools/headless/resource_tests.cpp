@@ -247,7 +247,7 @@ void CheckJson(WorldRPG::Script::LuaVMStub& vm, const char* catalogPath) {
 
     RunLua(vm, "json-elements", R"LUA(
         local e = fromJSON('[ "^E^777" ]')
-        assert(type(e) == "table" and e.element == true and e.id == 777, "known element id")
+        assert(type(e) == "userdata" and isElement(e) and e.id == 777, "known element id")
         assert(fromJSON('[ "^E^1" ]') == nil, "unknown element is nil")
         assert(fromJSON('[ "^Q^1" ]') == "^Q^1", "other ^x^ text stays a string")
     )LUA");
@@ -1856,7 +1856,7 @@ void CheckPedBodyState(WorldRPG::Script::LuaVMStub& vm) {
         assert(getPedWeaponAccuracy(me) == -1 and setPedWeaponAccuracy(me, 10) == false, 'unstreamed accuracy')
         assert(getPedWeaponShootingRate(me) == -1 and setPedWeaponShootingRate(me, 10) == false, 'unstreamed rate')
         local ped = createPed(7, 0, 0, 3)
-        assert(type(ped) == 'table', 'script ped')
+        assert(type(ped) == 'userdata' and isElement(ped), 'script ped')
         _G.bodyPed = ped
         assert(setPedFightingStyle(ped, 4) == true and getPedFightingStyle(ped) == 4, 'style stored')
         assert(setPedFightingStyle(ped, 4) == false, 'same style is false')
@@ -2093,7 +2093,10 @@ void CheckLowRiskLuaQueries(WorldRPG::Script::LuaVMStub& vm) {
         assert(getBoundKeys('queryCommand').j == 'down', 'remaining state is visible')
         assert(bindKey('m', 'down', 'fire'), 'command named like a GTA control')
         assert(bindKey('fire', 'down', callback), 'script callback for a control')
-        assert(getBoundKeys('FIRE') == false, 'control lookup precedes commands; no physical control mappings')
+        local fireKeys = getBoundKeys('FIRE')
+        assert(type(fireKeys) == 'table' and fireKeys.mouse1 == 'down' and fireKeys.m == nil, 'control lookup precedes commands and returns default GTA keys')
+        local enterExit = getBoundKeys('enter_exit')
+        assert(type(enterExit) == 'table' and next(enterExit) ~= nil, 'enter_exit resolves to default GTA control keys')
         assert(bindKey('n', 'down', '123'), 'numeric command name')
         assert(getBoundKeys(123).n == 'down', 'ReadString accepts a number')
         assert(unbindKey('j', 'down', 'queryCommand') and unbindKey('j', 'down', callback), 'cleanup j')
@@ -2144,7 +2147,7 @@ void CheckHelpers(WorldRPG::Script::LuaVMStub& vm) {
         assert(getVehicleType(481) == "BMX" and getVehicleType(520) == "Plane", "more types")
         assert(getVehicleType(700) == "" and getVehicleType("nope") == false, "bad vehicle type")
         local sound = playSound("http://example/login.mp3", false)
-        assert(type(sound) == "table" and isElement(sound) == true, "playSound stays an element")
+        assert(type(sound) == "userdata" and isElement(sound) == true, "playSound stays an element")
         assert(getElementType(sound) == "sound", "sound type")
         assert(setSoundVolume(sound, 0.65) == true, "setSoundVolume")
         local volume = getSoundVolume(sound)
@@ -2228,7 +2231,8 @@ void CheckHelpers(WorldRPG::Script::LuaVMStub& vm) {
         assert(cr == 255 and cg == 0 and cb == 0, "color")
         assert(utfLen("é") == 1 and utfSub("éx", 2) == "x", "utf")
         assert(utfChar(65) == "A" and utfCode("A") == 65 and utfSeek("A", 1) == 1, "utf code")
-        assert(getVersion().os == "Android", "version")
+        local ver = getVersion()
+        assert(ver.os == "Android" and type(ver.number) == "number" and ver.number >= 0x160 and type(ver.sortable) == "string" and #ver.sortable > 0, "version")
         assert(getWeaponNameFromID(22) == "Colt 45", "weapon name")
         assert(getWeaponIDFromName("AK-47") == 30 and getSlotFromWeapon(31) == 5, "weapon id")
         assert(setElementCollisionsEnabled(me, false) == true and getElementCollisionsEnabled(me) == false, "collisions")
@@ -3383,7 +3387,18 @@ void CheckStopLifecycle(WorldRPG::Script::LuaVMStub& vm) {
         assert(n == 42 and empty == nil and owner == "demo" and caller == "other")
         assert(file == "demo" and callerRoot == 0x2222 and getResourceName(getThisResource()) == "other")
         assert(call(demo, "hidden") == false and call(demo, "missing") == false)
+        assert(type(exports) == "table", "global exports proxy table")
+        local en, eempty, eowner, ecaller = exports.demo:ping(99)
+        assert(en == 100 and eempty == nil and eowner == "demo" and ecaller == "other", "exports.res:fn")
+        local bn = exports["demo"]:ping(7)
+        assert(bn == 8, "exports['res']:fn")
+        local rn = exports[demo]:ping(10)
+        assert(rn == 11, "exports[resource]:fn")
+        assert(exports.nonexistent_resource:ping(1) == nil, "exports on non-running resource returns nil")
         _G.exportChecksRan = true
+        addEventHandler("onClientPreRender", root, function(timeSlice)
+            _G.lastPreRenderSlice = timeSlice
+        end)
         _G.otherSound = playSound("http://example/other.ogg")
         local otherText = createNativeUI("text", {name = "otherText", content = "Other"})
         assert(otherText)
@@ -3441,6 +3456,7 @@ void CheckStopLifecycle(WorldRPG::Script::LuaVMStub& vm) {
     WorldRPG::Script::ActiveVmPump();
     RunLua(vm, "before-stop",
            "assert(_G.demoRenders == 3 and _G.otherRenders == 3, 'both resources render')\n"
+           "assert(type(_G.lastPreRenderSlice) == 'number' and _G.lastPreRenderSlice >= 0, 'onClientPreRender passes timeSlice')\n"
            "assert(_G.demoTicks and _G.demoTicks >= 1, 'demo timer fired')\n"
            "assert(_G.demoSelf == _G.demoRes, 'handler stays on the old resource')\n"
            "assert(getResourceFromName('demo') ~= _G.demoRes, 'name finds the new start')\n"
@@ -7926,7 +7942,7 @@ int main(int argc, char** argv) {
                 local remotePlr = { id = 0x5299, element = true }
                 assert(setCameraTarget(remotePlr) == true, "spectate remote player")
                 local ct = getCameraTarget()
-                assert(type(ct) == "table" and ct.id == 0x5299, "getCameraTarget returns remote player")
+                assert(type(ct) == "userdata" and ct.id == 0x5299, "getCameraTarget returns remote player")
                 assert(setCameraFieldOfView("player", 85) == true, "set player FOV")
 
                 -- Vehicle damage hooks + isVehicleOnAllWheels across types (mock contactWheels=3)

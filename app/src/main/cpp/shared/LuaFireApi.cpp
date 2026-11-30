@@ -415,11 +415,7 @@ bool FireNoteDamage(uint32_t fireId, uint32_t targetId, float damage) {
     lua_State* L = ActiveVmState();
     if (!L || !fireId) return true;
     if (targetId != 0) {
-        lua_newtable(L);
-        lua_pushinteger(L, static_cast<lua_Integer>(targetId));
-        lua_setfield(L, -2, "id");
-        lua_pushboolean(L, 1);
-        lua_setfield(L, -2, "element");
+        PushElement(L, targetId);
     } else {
         lua_pushnil(L);
     }

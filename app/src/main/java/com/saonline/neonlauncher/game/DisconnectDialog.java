@@ -59,6 +59,9 @@ final class DisconnectDialog {
     private Dialog dialog;
     private FrameLayout content;
     private WebView web;
+    private LinearLayout nativePanel;
+    private Insets cutoutInsets = Insets.NONE;
+    private boolean pageReady = false;
     private boolean fellBack = false;
 
     DisconnectDialog(Activity activity, String title, String message, String gameDirectory, Actions actions) {
@@ -71,12 +74,12 @@ final class DisconnectDialog {
 
     void show() {
         content = new FrameLayout(activity);
-        content.setBackgroundColor(Color.BLACK);
+        content.setBackgroundColor(Color.TRANSPARENT);
         ViewCompat.setOnApplyWindowInsetsListener(content, (view, insets) -> {
-            // The backdrop covers the cutout. Keep the page and buttons in the cutout safe area
-            // while remaining true edge-to-edge (system bars are hidden in immersive fullscreen).
-            Insets safe = insets.getInsets(WindowInsetsCompat.Type.displayCutout());
-            view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+            // Keep the root edge-to-edge so the WebView backdrop fills behind the display cutout
+            // without a solid black bar; forward cutout insets to CSS or the native fallback panel.
+            cutoutInsets = insets.getInsets(WindowInsetsCompat.Type.displayCutout());
+            applyCutoutInsets();
             return WindowInsetsCompat.CONSUMED;
         });
         dialog = new Dialog(activity, R.style.Theme_WorldRPGNeon_Disconnect);
@@ -143,6 +146,8 @@ final class DisconnectDialog {
                 }
                 view.evaluateJavascript("if (window.setDialog) window.setDialog(" + args
                         + "); else if (window.setMessage) window.setMessage(" + quote(message) + ");", null);
+                pageReady = true;
+                applyCutoutInsets();
             }
         });
 
@@ -150,6 +155,31 @@ final class DisconnectDialog {
         fellBack = url == null || url.isBlank() || BUNDLED.equals(url);
         content.addView(web, new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
         web.loadUrl(fellBack ? BUNDLED : url);
+    }
+
+    private void applyCutoutInsets() {
+        if (web != null && pageReady) {
+            float density = Math.max(1f, activity.getResources().getDisplayMetrics().density);
+            int l = Math.round(cutoutInsets.left / density);
+            int t = Math.round(cutoutInsets.top / density);
+            int r = Math.round(cutoutInsets.right / density);
+            int b = Math.round(cutoutInsets.bottom / density);
+            web.evaluateJavascript(
+                    "var s=document.documentElement&&document.documentElement.style;"
+                            + "if(s){s.setProperty('--safe-left','" + l + "px');"
+                            + "s.setProperty('--safe-top','" + t + "px');"
+                            + "s.setProperty('--safe-right','" + r + "px');"
+                            + "s.setProperty('--safe-bottom','" + b + "px');}",
+                    null);
+        }
+        if (nativePanel != null) {
+            int pad = Math.round(24 * activity.getResources().getDisplayMetrics().density);
+            nativePanel.setPadding(
+                    pad + cutoutInsets.left,
+                    pad + cutoutInsets.top,
+                    pad + cutoutInsets.right,
+                    pad + cutoutInsets.bottom);
+        }
     }
 
     private void handlePageFailure(WebView view) {
@@ -172,10 +202,11 @@ final class DisconnectDialog {
 
     private void showNativeActions() {
         releaseWebView();
+        content.setBackgroundColor(0xE60B0F12);
         LinearLayout panel = new LinearLayout(activity);
         panel.setOrientation(LinearLayout.VERTICAL);
-        int pad = Math.round(24 * activity.getResources().getDisplayMetrics().density);
-        panel.setPadding(pad, pad, pad, pad);
+        nativePanel = panel;
+        applyCutoutInsets();
         TextView heading = new TextView(activity);
         heading.setText(title);
         heading.setTextSize(24);
@@ -207,6 +238,8 @@ final class DisconnectDialog {
         dialog = null;
         releaseWebView();
         old.dismiss();
+        nativePanel = null;
+        pageReady = false;
         content = null;
     }
 

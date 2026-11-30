@@ -47,6 +47,7 @@ constexpr size_t kMaxHeaderLine = 8192;
 constexpr size_t kMaxHeaderLines = 128;
 
 struct HttpTarget {
+    bool https = false;
     std::string host;
     std::string port;
     std::string pathPrefix;  // from the external URL form, "" for the port form
@@ -178,30 +179,70 @@ std::string EncodePath(const std::string& value) {
     return out;
 }
 
-// Accepts "http://host[:port][/prefix]". https is not supported (port 22005 is plain HTTP).
+// Accepts "http://host[:port][/prefix]" and "https://host[:port][/prefix]".
 bool ParseBaseUrl(const std::string& base, HttpTarget& target, std::string& error) {
-    constexpr std::string_view kScheme = "http://";
-    if (base.rfind(kScheme, 0) != 0) {
-        error = base.rfind("https://", 0) == 0 ? "https not supported" : "base URL is not http://";
+    target = HttpTarget{};
+    std::string lowerPrefix;
+    const size_t prefixLen = std::min<size_t>(base.size(), 8);
+    lowerPrefix.reserve(prefixLen);
+    for (size_t i = 0; i < prefixLen; ++i) {
+        lowerPrefix.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(base[i]))));
+    }
+    size_t schemeLen = 0;
+    if (lowerPrefix.rfind("http://", 0) == 0) {
+        target.https = false;
+        schemeLen = 7;
+    } else if (lowerPrefix.rfind("https://", 0) == 0) {
+        target.https = true;
+        schemeLen = 8;
+    } else {
+        error = "base URL is not http:// or https://";
         return false;
     }
-    const std::string rest = base.substr(kScheme.size());
+    const std::string rest = base.substr(schemeLen);
     const size_t slash = rest.find('/');
     const std::string hostPort = rest.substr(0, slash);
     target.pathPrefix = slash == std::string::npos ? std::string() : TrimTrailingSlashes(rest.substr(slash));
-    const size_t colon = hostPort.rfind(':');
-    if (colon == std::string::npos) {
-        target.host = hostPort;
-        target.port = "80";
+    const char* defaultPort = target.https ? "443" : "80";
+    if (!hostPort.empty() && hostPort[0] == '[') {
+        const size_t end = hostPort.find(']');
+        if (end == std::string::npos) {
+            error = "base URL has invalid IPv6 host";
+            return false;
+        }
+        target.host = hostPort.substr(1, end - 1);
+        if (end + 1 < hostPort.size()) {
+            if (hostPort[end + 1] != ':') {
+                error = "base URL has invalid port";
+                return false;
+            }
+            target.port = hostPort.substr(end + 2);
+        } else {
+            target.port = defaultPort;
+        }
     } else {
-        target.host = hostPort.substr(0, colon);
-        target.port = hostPort.substr(colon + 1);
+        const size_t colon = hostPort.rfind(':');
+        if (colon == std::string::npos) {
+            target.host = hostPort;
+            target.port = defaultPort;
+        } else {
+            target.host = hostPort.substr(0, colon);
+            target.port = hostPort.substr(colon + 1);
+        }
     }
     if (target.host.empty() || target.port.empty()) {
         error = "base URL has no host";
         return false;
     }
     return true;
+}
+
+std::string FormatOrigin(const HttpTarget& target) {
+    const bool ipv6 = target.host.find(':') != std::string::npos;
+    std::string host = ipv6 ? ("[" + target.host + "]") : target.host;
+    const char* defaultPort = target.https ? "443" : "80";
+    if (target.port != defaultPort) host += ":" + target.port;
+    return std::string(target.https ? "https://" : "http://") + host;
 }
 
 // Buffered reader over one TCP socket. Owns the descriptor.
@@ -330,6 +371,17 @@ struct ResourceConnection {
 bool FetchToFile(ResourceConnection& pool, const HttpTarget& target, const std::string& requestPath,
                  const std::string& path, FileHasher& hasher, int& status, std::string& error) {
     status = 0;
+    if (target.https) {
+        const std::string fullUrl = FormatOrigin(target) + requestPath;
+        if (!PlatformHttpDownloadToFile(fullUrl, path, kSocketTimeoutSec * 1000, status, error)) {
+            return false;
+        }
+        if (!HashExistingFile(path, hasher)) {
+            error = "hash read failed";
+            return false;
+        }
+        return true;
+    }
     const std::string request = "GET " + requestPath + " HTTP/1.1\r\nHost: " + target.host + ":" + target.port +
                                 "\r\nUser-Agent: MTAMobile/1.0\r\nAccept: */*\r\n\r\n";
     std::unique_ptr<HttpConnection> socket = std::move(pool.idle);
@@ -394,6 +446,36 @@ bool FetchToFile(ResourceConnection& pool, const HttpTarget& target, const std::
         }
     }
     if (status != 200) {
+        const bool isRedirect = (status == 301 || status == 302 || status == 303 || status == 307 || status == 308);
+        if (isRedirect && !location.empty()) {
+            std::string redirectUrl;
+            if (location.rfind("http://", 0) == 0 || location.rfind("https://", 0) == 0) {
+                redirectUrl = location;
+            } else if (location.rfind("//", 0) == 0) {
+                redirectUrl = "http:" + location;
+            } else if (location[0] == '/') {
+                redirectUrl = FormatOrigin(target) + location;
+            } else {
+                const size_t slash = requestPath.rfind('/');
+                const std::string dir = slash == std::string::npos ? "/" : requestPath.substr(0, slash + 1);
+                redirectUrl = FormatOrigin(target) + dir + location;
+            }
+            int redirectStatus = 0;
+            std::string redirectError;
+            if (PlatformHttpDownloadToFile(redirectUrl, path, kSocketTimeoutSec * 1000, redirectStatus, redirectError)) {
+                status = redirectStatus;
+                if (!HashExistingFile(path, hasher)) {
+                    error = "hash read failed";
+                    return false;
+                }
+                return true;
+            }
+            if (redirectError != "https not supported") {
+                status = redirectStatus;
+                error = redirectError.empty() ? ("HTTP " + std::to_string(redirectStatus)) : redirectError;
+                return false;
+            }
+        }
         error = "HTTP " + std::to_string(status) + (location.empty() ? std::string() : " (Location: " + location + ")");
         return false;
     }
@@ -671,6 +753,22 @@ std::string GetResourceCacheRoot() {
     State& state = GetState();
     std::lock_guard<std::mutex> lock(state.mutex);
     return state.cacheRoot;
+}
+
+void NoteTransferProgress(uint64_t deltaBytes) {
+    g_transferDone += deltaBytes;
+    t_transferReceived += deltaBytes;
+}
+
+__attribute__((weak)) bool PlatformHttpDownloadToFile(
+    const std::string& /*url*/,
+    const std::string& /*partPath*/,
+    int /*timeoutMs*/,
+    int& statusOut,
+    std::string& errorOut) {
+    statusOut = 0;
+    errorOut = "https not supported";
+    return false;
 }
 
 void SetServerBase(const std::string& baseUrl) {

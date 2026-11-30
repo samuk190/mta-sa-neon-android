@@ -6226,6 +6226,60 @@ static void DisableForbiddenTerritoryWanted() {
     ENGINE_LOGI("Disabled CGameLogic::SetPlayerWantedLevelForForbiddenTerritories (desktop CMultiplayerSA.cpp:1167)");
 }
 
+static void* AllocExecutableNear(std::uintptr_t site) {
+    const long pageSizeLong = sysconf(_SC_PAGESIZE);
+    if (pageSizeLong <= 0) return nullptr;
+    const auto pageSize = static_cast<std::uintptr_t>(pageSizeLong);
+    constexpr std::uintptr_t kSearchSpan = 120u * 1024u * 1024u;
+    constexpr std::int64_t kBlImm = 1LL << 25;
+
+    const std::uintptr_t minAddr = (site > kSearchSpan) ? ((site - kSearchSpan) & ~(pageSize - 1)) : pageSize;
+    const std::uintptr_t maxAddr = (site + kSearchSpan) & ~(pageSize - 1);
+
+    std::vector<std::pair<std::uintptr_t, std::uintptr_t>> ranges;
+    if (std::FILE* maps = std::fopen("/proc/self/maps", "r")) {
+        char line[512];
+        while (std::fgets(line, sizeof(line), maps)) {
+            unsigned long long start = 0, end = 0;
+            if (std::sscanf(line, "%llx-%llx", &start, &end) == 2) {
+                const auto s = static_cast<std::uintptr_t>(start);
+                const auto e = static_cast<std::uintptr_t>(end);
+                if (e > minAddr && s < maxAddr) {
+                    ranges.emplace_back(s, e);
+                }
+            }
+        }
+        std::fclose(maps);
+    }
+    std::sort(ranges.begin(), ranges.end());
+
+    auto tryHint = [&](std::uintptr_t hint) -> void* {
+        hint &= ~(pageSize - 1);
+        if (hint < minAddr || hint + pageSize > maxAddr) return nullptr;
+        void* mem = mmap(reinterpret_cast<void*>(hint), pageSize,
+                         PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (mem == MAP_FAILED) return nullptr;
+        const auto addr = reinterpret_cast<std::uintptr_t>(mem);
+        const std::int64_t imm = (static_cast<std::int64_t>(addr) - static_cast<std::int64_t>(site)) >> 2;
+        if (imm >= -kBlImm && imm < kBlImm) return mem;
+        munmap(mem, pageSize);
+        return nullptr;
+    };
+
+    std::uintptr_t cursor = minAddr;
+    for (const auto& [s, e] : ranges) {
+        if (s > cursor && s - cursor >= pageSize) {
+            if (void* mem = tryHint(s - pageSize)) return mem;
+            if (void* mem = tryHint(cursor)) return mem;
+        }
+        if (e > cursor) cursor = (e + pageSize - 1) & ~(pageSize - 1);
+    }
+    if (maxAddr > cursor && maxAddr - cursor >= pageSize) {
+        if (void* mem = tryHint(cursor)) return mem;
+    }
+    return nullptr;
+}
+
 static void InstallGangRegionUpdateSkip() {
     // Update+0x9c .. +0xa8. The last word is the crashing store.
     constexpr std::uint32_t kLoadSlot = 0xf9427e88u;    // ldr x8, [x20, #0x4f8]
@@ -6258,13 +6312,30 @@ static void InstallGangRegionUpdateSkip() {
         return;
     }
 
-    const auto stub = reinterpret_cast<std::uintptr_t>(&GangReplaySlotStore);
+    std::uintptr_t stub = reinterpret_cast<std::uintptr_t>(&GangReplaySlotStore);
     const auto at = reinterpret_cast<std::uintptr_t>(site);
-    const std::int64_t imm = (static_cast<std::int64_t>(stub) - static_cast<std::int64_t>(at)) >> 2;
     constexpr std::int64_t kBlImm = 1LL << 25;
+    std::int64_t imm = (static_cast<std::int64_t>(stub) - static_cast<std::int64_t>(at)) >> 2;
     if (imm < -kBlImm || imm >= kBlImm) {
-        ENGINE_LOGE("CWidgetRegionGang::Update: stub out of bl range");
-        return;
+        void* nearMem = AllocExecutableNear(at);
+        if (!nearMem) {
+            ENGINE_LOGE("CWidgetRegionGang::Update: stub out of bl range (no near page)");
+            return;
+        }
+        // cbz x8, +8; strb w9, [x8, #0xb1]; ret
+        const std::uint32_t stubCode[3] = {0xb4000048u, kStoreByte, 0xd65f03c0u};
+        std::memcpy(nearMem, stubCode, sizeof(stubCode));
+        __builtin___clear_cache(static_cast<char*>(nearMem),
+            static_cast<char*>(nearMem) + sizeof(stubCode));
+        const long pageSizeLong = sysconf(_SC_PAGESIZE);
+        if (pageSizeLong <= 0 ||
+            mprotect(nearMem, static_cast<size_t>(pageSizeLong), PROT_READ | PROT_EXEC) != 0) {
+            munmap(nearMem, pageSizeLong > 0 ? static_cast<size_t>(pageSizeLong) : 4096u);
+            ENGINE_LOGE("CWidgetRegionGang::Update: near stub mprotect failed");
+            return;
+        }
+        stub = reinterpret_cast<std::uintptr_t>(nearMem);
+        imm = (static_cast<std::int64_t>(stub) - static_cast<std::int64_t>(at)) >> 2;
     }
     const std::uint32_t branch = 0x94000000u | (static_cast<std::uint32_t>(imm) & 0x03ffffffu);
     if (!WriteExecutable(site, &branch, sizeof(branch))) {

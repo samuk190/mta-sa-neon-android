@@ -50,6 +50,22 @@ __attribute__((weak)) std::string QueryConnectedServer(bool includePort) {
 }
 
 namespace RemoteCalls {
+
+__attribute__((weak)) bool PlatformHttpsAvailable() {
+    return false;
+}
+
+__attribute__((weak)) HttpsHopResult PlatformHttpsFetchHop(
+    const std::string& /*url*/,
+    const std::string& /*method*/,
+    const std::vector<std::pair<std::string, std::string>>& /*headers*/,
+    const std::string& /*body*/,
+    int /*timeoutMs*/) {
+    HttpsHopResult out;
+    out.transportCode = 1;  // kErrUnsupportedProtocol
+    return out;
+}
+
 namespace {
 
 // Desktop Client/sdk/net/CNet.h:19. Queue names map into this many slots.
@@ -133,6 +149,7 @@ std::string Base64(const std::string& input) {
 }
 
 struct Url {
+    bool https = false;
     std::string host;
     std::string port = "80";
     std::string path = "/";
@@ -140,19 +157,26 @@ struct Url {
     std::string password;
 };
 
-// http:// only. https and any other scheme fail before a socket is opened.
+// Accepts http:// always, and https:// when PlatformHttpsAvailable() is true.
 // Returns false and sets `code` to the curl-style error.
 bool ParseUrl(const std::string& raw, Url& url, int& code) {
+    url = Url{};
     code = kErrUrlMalformat;
     if (raw.empty() || HasCrlf(raw) || raw.size() > 8192) return false;
     const size_t scheme = raw.find("://");
     if (scheme == std::string::npos || scheme == 0) return false;
     const std::string kind = Lower(raw.substr(0, scheme));
     if (kind == "https") {
-        code = kErrUnsupportedProtocol;
-        return false;
-    }
-    if (kind != "http") {
+        if (!PlatformHttpsAvailable()) {
+            code = kErrUnsupportedProtocol;
+            return false;
+        }
+        url.https = true;
+        url.port = "443";
+    } else if (kind == "http") {
+        url.https = false;
+        url.port = "80";
+    } else {
         code = kErrUnsupportedProtocol;
         return false;
     }
@@ -214,7 +238,8 @@ bool ParseUrl(const std::string& raw, Url& url, int& code) {
 std::string HostHeader(const Url& url) {
     const bool v6 = url.host.find(':') != std::string::npos;
     std::string host = v6 ? "[" + url.host + "]" : url.host;
-    if (url.port != "80") host += ":" + url.port;
+    const char* defaultPort = url.https ? "443" : "80";
+    if (url.port != defaultPort) host += ":" + url.port;
     return host;
 }
 
@@ -761,6 +786,50 @@ std::string BuildRequest(const std::string& method, const Url& url, const std::s
 Hop OneHop(Call& call, const Url& url, const std::string& method, const std::string& body, bool allowAuth) {
     Hop hop;
     const int timeoutMs = EffectiveTimeout(call.options.timeoutMs);
+    if (url.https) {
+        std::vector<std::pair<std::string, std::string>> headers;
+        bool hasType = false;
+        bool hasAuth = false;
+        for (const auto& header : call.options.headers) {
+            if (HasCrlf(header.first) || HasCrlf(header.second) || header.first.empty()) {
+                hop.transport = true;
+                hop.code = kErrUrlMalformat;
+                return hop;
+            }
+            const std::string lower = Lower(header.first);
+            if (lower == "content-length" || lower == "connection" || lower == "transfer-encoding") continue;
+            if (lower == "content-type") hasType = true;
+            if (lower == "authorization") hasAuth = true;
+            headers.push_back(header);
+        }
+        if (!body.empty() && !hasType && !call.contentType.empty()) {
+            headers.emplace_back("Content-Type", call.contentType);
+        }
+        if (allowAuth && !hasAuth && (!url.user.empty() || !url.password.empty())) {
+            headers.emplace_back("Authorization", "Basic " + Base64(url.user + ":" + url.password));
+        }
+        const std::string fullUrl = "https://" + HostHeader(url) + url.path;
+        HttpsHopResult res = PlatformHttpsFetchHop(fullUrl, method, headers, body, timeoutMs);
+        if (call.cancelled.load()) {
+            hop.transport = true;
+            hop.code = kErrAborted;
+            return hop;
+        }
+        if (res.transportCode != 0) {
+            hop.transport = true;
+            hop.code = res.transportCode;
+            hop.retry = res.transportCode == kErrCouldntResolve || res.transportCode == kErrCouldntConnect ||
+                        res.transportCode == kErrTimeout || res.transportCode == kErrRecvError;
+            return hop;
+        }
+        hop.transport = false;
+        hop.status = res.httpStatus;
+        hop.location = std::move(res.location);
+        hop.headers = std::move(res.headers);
+        hop.body = std::move(res.body);
+        call.bytesReceived.store(static_cast<uint32_t>(std::min<size_t>(hop.body.size(), kMaxBody)));
+        return hop;
+    }
     int code = 0;
     Fd sock(Dial(url, timeoutMs, call.cancelled, code));
     if (sock.fd < 0) {
@@ -858,17 +927,26 @@ std::string Resolve(const Url& base, const std::string& location, int& code) {
     const std::string loc = Trim(location);
     if (loc.empty() || HasCrlf(loc)) return {};
     const std::string lower = Lower(loc.substr(0, std::min<size_t>(loc.size(), 8)));
+    if (lower.rfind("https://", 0) == 0) {
+        if (!PlatformHttpsAvailable()) {
+            code = kErrUnsupportedProtocol;
+            return {};
+        }
+        code = 0;
+        return loc;
+    }
     if (lower.rfind("https:", 0) == 0) {
-        code = kErrUnsupportedProtocol;
+        code = PlatformHttpsAvailable() ? kErrUrlMalformat : kErrUnsupportedProtocol;
         return {};
     }
     if (lower.rfind("http://", 0) == 0) {
         code = 0;
         return loc;
     }
+    const char* scheme = base.https ? "https:" : "http:";
     if (lower.rfind("//", 0) == 0) {
         code = 0;
-        return "http:" + loc;
+        return std::string(scheme) + loc;
     }
     std::string path;
     if (!loc.empty() && loc[0] == '/') path = loc;
@@ -881,7 +959,8 @@ std::string Resolve(const Url& base, const std::string& location, int& code) {
         path = dir + loc;
     }
     code = 0;
-    return "http://" + (base.user.empty() && base.password.empty() ? std::string() : base.user + ":" + base.password + "@") +
+    return std::string(scheme) + "//" +
+           (base.user.empty() && base.password.empty() ? std::string() : base.user + ":" + base.password + "@") +
            HostHeader(base) + path;
 }
 

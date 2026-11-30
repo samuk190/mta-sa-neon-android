@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <mutex>
 #include <strings.h>
 #include <unordered_set>
@@ -349,16 +350,78 @@ int GetKeyState(lua_State* L) {
     return 1;
 }
 
-// CLuaFunctionDefs.Input.cpp:363-418 and CKeyBinds.cpp:1030-1046, 1388-1405.
+// Default GTA SA PC control-to-key mappings (CKeyBinds::LoadControlsFromGTA, CKeyBinds.cpp:2367-2416).
+// Desktop scripts (e.g. MTA race: next(getBoundKeys("enter_exit"))) rely on standard GTA controls
+// resolving to a non-empty { [key] = "down" } table rather than false.
+struct DefaultControlKeys {
+    const char* control;
+    const char* keys[3];
+};
+
+constexpr DefaultControlKeys kDefaultControlKeys[] = {
+    {"fire", {"mouse1", "lctrl", nullptr}},
+    {"next_weapon", {"mouse_wheel_up", "e", nullptr}},
+    {"previous_weapon", {"mouse_wheel_down", "q", nullptr}},
+    {"forwards", {"w", "arrow_u", nullptr}},
+    {"backwards", {"s", "arrow_d", nullptr}},
+    {"left", {"a", "arrow_l", nullptr}},
+    {"right", {"d", "arrow_r", nullptr}},
+    {"zoom_in", {"mouse_wheel_up", "x", nullptr}},
+    {"zoom_out", {"mouse_wheel_down", "z", nullptr}},
+    {"enter_exit", {"f", "enter", nullptr}},
+    {"change_camera", {"v", "home", nullptr}},
+    {"jump", {"lshift", "rctrl", nullptr}},
+    {"sprint", {"space", nullptr, nullptr}},
+    {"look_behind", {"mouse3", "num_1", nullptr}},
+    {"crouch", {"c", nullptr, nullptr}},
+    {"action", {"tab", nullptr, nullptr}},
+    {"walk", {"lalt", nullptr, nullptr}},
+    {"vehicle_fire", {"lalt", "lctrl", "mouse1"}},
+    {"vehicle_secondary_fire", {"lctrl", "num_0", nullptr}},
+    {"vehicle_left", {"a", "arrow_l", nullptr}},
+    {"vehicle_right", {"d", "arrow_r", nullptr}},
+    {"steer_forward", {"arrow_u", nullptr, nullptr}},
+    {"steer_back", {"arrow_d", nullptr, nullptr}},
+    {"accelerate", {"w", nullptr, nullptr}},
+    {"brake_reverse", {"s", nullptr, nullptr}},
+    {"radio_next", {"r", "mouse_wheel_up", nullptr}},
+    {"radio_previous", {"mouse_wheel_down", nullptr, nullptr}},
+    {"radio_user_track_skip", {"F5", nullptr, nullptr}},
+    {"horn", {"h", "capslock", nullptr}},
+    {"sub_mission", {"2", "num_add", nullptr}},
+    {"handbrake", {"space", "rctrl", nullptr}},
+    {"vehicle_look_left", {"q", nullptr, nullptr}},
+    {"vehicle_look_right", {"e", nullptr, nullptr}},
+    {"vehicle_look_behind", {"mouse3", nullptr, nullptr}},
+    {"special_control_left", {"num_4", nullptr, nullptr}},
+    {"special_control_right", {"num_6", nullptr, nullptr}},
+    {"special_control_down", {"num_2", nullptr, nullptr}},
+    {"special_control_up", {"num_8", nullptr, nullptr}},
+    {"aim_weapon", {"mouse2", "delete", nullptr}},
+    {"conversation_yes", {"y", nullptr, nullptr}},
+    {"conversation_no", {"n", nullptr, nullptr}},
+    {"group_control_forwards", {"g", nullptr, nullptr}},
+    {"group_control_back", {"h", nullptr, nullptr}},
+};
+
+// CLuaFunctionDefs.Input.cpp:363-418 and CKeyBinds.cpp:1030-1046, 1388-1405, 2367-2416.
 int GetBoundKeys(lua_State* L) {
     ApplyPendingServerCommandReset();
     if (!IsStringArg(L, 1)) return Fail(L, "getBoundKeys", "string", 1);
     const char* name = lua_tostring(L, 1);
-    // GTA_CONTROL binds map physical keys to controls; FunctionBind entries for
-    // "fire" etc. are script callbacks, not such mappings. The phone currently
-    // has no GTA_CONTROL keyboard mappings. A control name takes precedence over
-    // a command of the same name, as on desktop, so never fall through here.
-    if (Find(kControls, name)) {
+    // A control name takes precedence over a command of the same name, as on desktop.
+    if (const char* control = Find(kControls, name)) {
+        for (const DefaultControlKeys& entry : kDefaultControlKeys) {
+            if (strcmp(entry.control, control) != 0) continue;
+            lua_newtable(L);
+            for (const char* key : entry.keys) {
+                if (!key) break;
+                lua_pushstring(L, key);
+                lua_pushstring(L, "down");
+                lua_settable(L, -3);
+            }
+            return 1;
+        }
         lua_pushboolean(L, 0);
         return 1;
     }

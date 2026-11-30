@@ -1349,11 +1349,7 @@ bool WorldObjectNoteDamage(uint32_t proxyId, float loss, uint32_t attackerId) {
     if (!L || !proxyId) return true;
     lua_pushnumber(L, loss);
     if (attackerId != 0) {
-        lua_newtable(L);
-        lua_pushinteger(L, static_cast<lua_Integer>(attackerId));
-        lua_setfield(L, -2, "id");
-        lua_pushboolean(L, 1);
-        lua_setfield(L, -2, "element");
+        PushElement(L, attackerId);
     } else {
         lua_pushnil(L);
     }
@@ -1364,11 +1360,7 @@ bool WorldObjectNoteBreak(uint32_t proxyId, uint32_t attackerId) {
     lua_State* L = ActiveVmState();
     if (!L || !proxyId) return true;
     if (attackerId != 0) {
-        lua_newtable(L);
-        lua_pushinteger(L, static_cast<lua_Integer>(attackerId));
-        lua_setfield(L, -2, "id");
-        lua_pushboolean(L, 1);
-        lua_setfield(L, -2, "element");
+        PushElement(L, attackerId);
     } else {
         lua_pushnil(L);
     }

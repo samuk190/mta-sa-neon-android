@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <string_view>
 
 namespace WorldRPG::Net::DisconnectMessages {
 namespace {
@@ -84,6 +85,23 @@ Box ServerDisconnected(uint8_t type, const std::string& message, const std::stri
     return Box{std::string("Disconnected") + (code ? Code(code) : std::string()), text};
 }
 
+Transport ClassifyRakNetError(uint8_t code) {
+    // Desktop Shared/sdk/net/packetenums.h eRakNetPackets enum values.
+    switch (code) {
+        case 15: return Transport::AttemptFailed;         // RID_CONNECTION_ATTEMPT_FAILED
+        case 18: return Transport::ServerFull;            // RID_NO_FREE_INCOMING_CONNECTIONS
+        case 19: return Transport::Disconnected;          // RID_DISCONNECTION_NOTIFICATION
+        case 20: return Transport::Lost;                  // RID_CONNECTION_LOST
+        case 21: return Transport::ProtocolMismatch;      // RID_RSA_PUBLIC_KEY_MISMATCH
+        case 22: return Transport::Banned;                // RID_CONNECTION_BANNED
+        case 23: return Transport::InvalidPassword;       // RID_INVALID_PASSWORD
+        case 28: return Transport::RemoteDisconnected;    // RID_REMOTE_DISCONNECTION_NOTIFICATION
+        case 29: return Transport::RemoteLost;            // RID_REMOTE_CONNECTION_LOST
+        case 95: return Transport::IncompatibleProtocol;  // RID_INCOMPATIBLE_PROTOCOL_VERSION
+        default: return Transport::Other;
+    }
+}
+
 Transport ClassifyTransport(const std::string& reason) {
     // Strings set by RakNetWrapper::DoPulse for the RakNet ids.
     if (reason == "Connection attempt failed") return Transport::AttemptFailed;
@@ -91,17 +109,41 @@ Transport ClassifyTransport(const std::string& reason) {
     if (reason == "Connection lost") return Transport::Lost;
     if (reason == "Banned from server") return Transport::Banned;
     if (reason == "Invalid password") return Transport::InvalidPassword;
+    if (reason == "Server is full") return Transport::ServerFull;
+    if (reason == "Protocol mismatch") return Transport::ProtocolMismatch;
+    if (reason == "Incompatible protocol version") return Transport::IncompatibleProtocol;
+    if (reason == "Disconnected remotely") return Transport::RemoteDisconnected;
+    if (reason == "Connection lost remotely") return Transport::RemoteLost;
+    constexpr std::string_view kPcPrefix = "Connection failed (PC network error ";
+    if (reason.size() > kPcPrefix.size() && reason.compare(0, kPcPrefix.size(), kPcPrefix) == 0) {
+        char* end = nullptr;
+        const unsigned long code = std::strtoul(reason.c_str() + kPcPrefix.size(), &end, 10);
+        if (end && *end == ')' && code <= 255) {
+            return ClassifyRakNetError(static_cast<uint8_t>(code));
+        }
+    }
     return Transport::Other;
 }
 
 Box TransportFailure(Transport cause, bool joined) {
     switch (cause) {
+        case Transport::ProtocolMismatch:
+            return {"Error" + Code(joined ? "CD10" : "CC24"), "Disconnected: unknown protocol error"};
+        case Transport::IncompatibleProtocol:
+            if (!joined) return {"Error" + Code("CC34"), "Disconnected: unknown protocol error"};
+            return {"Error" + Code("CD18"), "Disconnected: connection was refused"};
+        case Transport::RemoteDisconnected:
+            return {"Error" + Code(joined ? "CD11" : "CC25"), "Disconnected: disconnected remotely"};
+        case Transport::RemoteLost:
+            return {"Error" + Code(joined ? "CD12" : "CC26"), "Disconnected: connection lost remotely"};
+        case Transport::Banned:
+            return {"Error" + Code(joined ? "CD13" : "CC27"), "Disconnected: you are banned from this server"};
+        case Transport::ServerFull:
+            return {"Error" + Code("CD14"), "Disconnected: the server is currently full"};
         case Transport::Disconnected:
             return {"Error" + Code(joined ? "CD15" : "CC28"), "Disconnected: disconnected from the server"};
         case Transport::Lost:
             return {"Error" + Code(joined ? "CD16" : "CC29"), "Disconnected: connection to the server was lost"};
-        case Transport::Banned:
-            return {"Error" + Code(joined ? "CD13" : "CC27"), "Disconnected: you are banned from this server"};
         case Transport::InvalidPassword:
             if (joined) return {"Error" + Code("CD17"), "Disconnected: invalid password specified"};
             return {"Error", "This server is password protected. Passwords are not supported on this client yet."};

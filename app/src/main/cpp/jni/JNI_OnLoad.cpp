@@ -90,11 +90,28 @@ static jmethodID g_renderSvgMethod = nullptr;
 static jmethodID g_copyScreenMethod = nullptr;
 static jmethodID g_onVoiceConfigMethod = nullptr;
 static jmethodID g_onVoicePlaybackMethod = nullptr;
+static jclass g_httpBridgeClass = nullptr;
+static jclass g_javaStringClass = nullptr;
+static jmethodID g_httpDownloadMethod = nullptr;
+static jmethodID g_httpFetchHopMethod = nullptr;
+static jmethodID g_integerIntValueMethod = nullptr;
 
 namespace {
 jstring NewJStringFromUtf8(JNIEnv* env, std::string_view text) {
     const auto wide = WorldRPG::Utf8::ToUtf16(text);
     return env->NewString(reinterpret_cast<const jchar*>(wide.data()), static_cast<jsize>(wide.size()));
+}
+
+std::string JStringToUtf8(JNIEnv* env, jstring value) {
+    if (!env || !value) return {};
+    const jsize len = env->GetStringLength(value);
+    if (len <= 0) return {};
+    const jchar* chars = env->GetStringChars(value, nullptr);
+    if (!chars) return {};
+    std::string out = WorldRPG::Utf8::FromUtf16(
+        std::u16string_view(reinterpret_cast<const char16_t*>(chars), static_cast<size_t>(len)));
+    env->ReleaseStringChars(value, chars);
+    return out;
 }
 
 // Acquire a thread-local reference to the live Activity so nativeDestroy() cannot
@@ -509,6 +526,25 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /*reserved*/) {
         return JNI_ERR;
     }
     g_jvm = vm;
+    if (jclass bridge = env->FindClass("com/saonline/neonlauncher/network/NativeHttpBridge")) {
+        g_httpBridgeClass = static_cast<jclass>(env->NewGlobalRef(bridge));
+        g_httpDownloadMethod = env->GetStaticMethodID(
+            bridge, "downloadToFile", "(Ljava/lang/String;Ljava/lang/String;I)[Ljava/lang/String;");
+        g_httpFetchHopMethod = env->GetStaticMethodID(
+            bridge, "fetchHop",
+            "(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;[BI)[Ljava/lang/Object;");
+        env->DeleteLocalRef(bridge);
+    }
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (jclass strCls = env->FindClass("java/lang/String")) {
+        g_javaStringClass = static_cast<jclass>(env->NewGlobalRef(strCls));
+        env->DeleteLocalRef(strCls);
+    }
+    if (jclass intCls = env->FindClass("java/lang/Integer")) {
+        g_integerIntValueMethod = env->GetMethodID(intCls, "intValue", "()I");
+        env->DeleteLocalRef(intCls);
+    }
+    if (env->ExceptionCheck()) env->ExceptionClear();
     JNI_LOGI("JNI_OnLoad: libsaonlineneon.so loaded");
     // Engine process only: libGTASA is already loaded and its engine thread has not started yet.
     WorldRPG::Game::InstallGameHeap();
@@ -1425,6 +1461,14 @@ Java_com_saonline_neonlauncher_game_EngineHostActivity_nativeDropConnection(JNIE
     JNI_LOGI("nativeDropConnection: transport stopped for /disconnect");
 }
 
+JNIEXPORT void JNICALL
+Java_com_saonline_neonlauncher_network_NativeHttpBridge_nativeNoteHttpDownloadProgress(
+    JNIEnv* /*env*/, jclass /*clazz*/, jint deltaBytes) {
+    if (deltaBytes > 0) {
+        WorldRPG::Net::HttpDownloader::NoteTransferProgress(static_cast<uint64_t>(deltaBytes));
+    }
+}
+
 } // extern "C"
 
 namespace WorldRPG::Net {
@@ -1435,4 +1479,181 @@ std::string QueryConnectedServer(bool includePort) {
     if (!g_state || !g_state->network) return {};
     return g_state->network->GetConnectedServer(includePort);
 }
+
+namespace HttpDownloader {
+
+bool PlatformHttpDownloadToFile(
+    const std::string& url,
+    const std::string& partPath,
+    int timeoutMs,
+    int& statusOut,
+    std::string& errorOut) {
+    statusOut = 0;
+    if (!g_jvm || !g_httpBridgeClass || !g_httpDownloadMethod) {
+        errorOut = "https bridge unavailable";
+        return false;
+    }
+    JNIEnv* env = nullptr;
+    bool attached = false;
+    const jint envRc = g_jvm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+    if (envRc == JNI_EDETACHED) {
+        if (g_jvm->AttachCurrentThread(&env, nullptr) != JNI_OK) {
+            errorOut = "jni attach failed";
+            return false;
+        }
+        attached = true;
+    } else if (envRc != JNI_OK || !env) {
+        errorOut = "jni env unavailable";
+        return false;
+    }
+
+    bool ok = false;
+    jstring jUrl = NewJStringFromUtf8(env, url);
+    jstring jPath = NewJStringFromUtf8(env, partPath);
+    if (jUrl && jPath) {
+        auto result = static_cast<jobjectArray>(env->CallStaticObjectMethod(
+            g_httpBridgeClass, g_httpDownloadMethod, jUrl, jPath, static_cast<jint>(timeoutMs)));
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            errorOut = "https bridge exception";
+        } else if (result && env->GetArrayLength(result) >= 2) {
+            auto jStatus = static_cast<jstring>(env->GetObjectArrayElement(result, 0));
+            auto jErr = static_cast<jstring>(env->GetObjectArrayElement(result, 1));
+            const std::string statusStr = JStringToUtf8(env, jStatus);
+            const std::string errStr = JStringToUtf8(env, jErr);
+            if (jStatus) env->DeleteLocalRef(jStatus);
+            if (jErr) env->DeleteLocalRef(jErr);
+            statusOut = statusStr.empty() ? 0 : std::atoi(statusStr.c_str());
+            if (statusOut == 200 && errStr.empty()) {
+                ok = true;
+            } else {
+                errorOut = errStr.empty() ? ("HTTP " + std::to_string(statusOut)) : errStr;
+            }
+        } else {
+            errorOut = "https bridge returned null";
+        }
+        if (result) env->DeleteLocalRef(result);
+    } else {
+        errorOut = "jni string allocation failed";
+    }
+    if (jUrl) env->DeleteLocalRef(jUrl);
+    if (jPath) env->DeleteLocalRef(jPath);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (attached) g_jvm->DetachCurrentThread();
+    return ok;
+}
+
+}  // namespace HttpDownloader
+
+namespace RemoteCalls {
+
+bool PlatformHttpsAvailable() {
+    return g_jvm != nullptr && g_httpBridgeClass != nullptr && g_httpFetchHopMethod != nullptr &&
+           g_javaStringClass != nullptr && g_integerIntValueMethod != nullptr;
+}
+
+HttpsHopResult PlatformHttpsFetchHop(
+    const std::string& url,
+    const std::string& method,
+    const std::vector<std::pair<std::string, std::string>>& headers,
+    const std::string& body,
+    int timeoutMs) {
+    HttpsHopResult out;
+    if (!PlatformHttpsAvailable()) {
+        out.transportCode = 1;  // kErrUnsupportedProtocol
+        return out;
+    }
+    JNIEnv* env = nullptr;
+    bool attached = false;
+    const jint envRc = g_jvm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+    if (envRc == JNI_EDETACHED) {
+        if (g_jvm->AttachCurrentThread(&env, nullptr) != JNI_OK) {
+            out.transportCode = 7;  // kErrCouldntConnect
+            return out;
+        }
+        attached = true;
+    } else if (envRc != JNI_OK || !env) {
+        out.transportCode = 7;
+        return out;
+    }
+
+    jstring jUrl = NewJStringFromUtf8(env, url);
+    jstring jMethod = NewJStringFromUtf8(env, method);
+    jobjectArray jNames = env->NewObjectArray(static_cast<jsize>(headers.size()), g_javaStringClass, nullptr);
+    jobjectArray jValues = env->NewObjectArray(static_cast<jsize>(headers.size()), g_javaStringClass, nullptr);
+    jbyteArray jBody = nullptr;
+    if (!body.empty()) {
+        jBody = env->NewByteArray(static_cast<jsize>(body.size()));
+        if (jBody) {
+            env->SetByteArrayRegion(jBody, 0, static_cast<jsize>(body.size()),
+                                    reinterpret_cast<const jbyte*>(body.data()));
+        }
+    }
+    if (jNames && jValues) {
+        for (size_t i = 0; i < headers.size(); ++i) {
+            jstring k = NewJStringFromUtf8(env, headers[i].first);
+            jstring v = NewJStringFromUtf8(env, headers[i].second);
+            if (k) {
+                env->SetObjectArrayElement(jNames, static_cast<jsize>(i), k);
+                env->DeleteLocalRef(k);
+            }
+            if (v) {
+                env->SetObjectArrayElement(jValues, static_cast<jsize>(i), v);
+                env->DeleteLocalRef(v);
+            }
+        }
+    }
+
+    if (jUrl && jMethod && jNames && jValues) {
+        auto result = static_cast<jobjectArray>(env->CallStaticObjectMethod(
+            g_httpBridgeClass, g_httpFetchHopMethod, jUrl, jMethod, jNames, jValues, jBody,
+            static_cast<jint>(timeoutMs)));
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            out.transportCode = 56;  // kErrRecvError
+        } else if (result && env->GetArrayLength(result) >= 5) {
+            jobject jCode = env->GetObjectArrayElement(result, 0);
+            jobject jStatus = env->GetObjectArrayElement(result, 1);
+            auto jLocation = static_cast<jstring>(env->GetObjectArrayElement(result, 2));
+            auto jHeaders = static_cast<jstring>(env->GetObjectArrayElement(result, 3));
+            auto jRespBody = static_cast<jbyteArray>(env->GetObjectArrayElement(result, 4));
+            if (jCode) {
+                out.transportCode = static_cast<int>(env->CallIntMethod(jCode, g_integerIntValueMethod));
+                env->DeleteLocalRef(jCode);
+            }
+            if (jStatus) {
+                out.httpStatus = static_cast<int>(env->CallIntMethod(jStatus, g_integerIntValueMethod));
+                env->DeleteLocalRef(jStatus);
+            }
+            out.location = JStringToUtf8(env, jLocation);
+            out.headers = JStringToUtf8(env, jHeaders);
+            if (jLocation) env->DeleteLocalRef(jLocation);
+            if (jHeaders) env->DeleteLocalRef(jHeaders);
+            if (jRespBody) {
+                const jsize len = env->GetArrayLength(jRespBody);
+                if (len > 0) {
+                    out.body.resize(static_cast<size_t>(len));
+                    env->GetByteArrayRegion(jRespBody, 0, len, reinterpret_cast<jbyte*>(out.body.data()));
+                }
+                env->DeleteLocalRef(jRespBody);
+            }
+        } else {
+            out.transportCode = 56;
+        }
+        if (result) env->DeleteLocalRef(result);
+    } else {
+        out.transportCode = 7;
+    }
+
+    if (jUrl) env->DeleteLocalRef(jUrl);
+    if (jMethod) env->DeleteLocalRef(jMethod);
+    if (jNames) env->DeleteLocalRef(jNames);
+    if (jValues) env->DeleteLocalRef(jValues);
+    if (jBody) env->DeleteLocalRef(jBody);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (attached) g_jvm->DetachCurrentThread();
+    return out;
+}
+
+}  // namespace RemoteCalls
 }  // namespace WorldRPG::Net

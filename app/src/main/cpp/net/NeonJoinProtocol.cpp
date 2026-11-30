@@ -1309,9 +1309,9 @@ struct NeonJoinClient::Impl {
             WorldRPG::ServerWorld::NotePlayerNick(info.localPlayerId, nickname);
         }
 
-        JOIN_LOGI("NeonJoin: SERVER_JOINEDGAME id=%u root=%u name=[%s] http=%u port=%u",
+        JOIN_LOGI("NeonJoin: SERVER_JOINEDGAME id=%u root=%u name=[%s] http=%u port=%u url=[%s]",
                   info.localPlayerId, info.rootElementId, info.serverName.c_str(),
-                  httpType, info.httpPort);
+                  httpType, info.httpPort, info.httpUrl.c_str());
 
         if (!SendRpc(NeonServerRPC::INITIAL_DATA_STREAM)) {
             Fail("failed to send RPC INITIAL_DATA_STREAM", DisconnectMessages::TransportFailure(DisconnectMessages::Transport::Other, false));

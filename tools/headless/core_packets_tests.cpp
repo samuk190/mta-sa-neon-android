@@ -10,6 +10,7 @@
 #include "game_script.h"
 #include "gtasa/ProjectileEngine.h"
 #include "gtasa/RemoteVehicle.h"
+#include "net/DisconnectMessages.h"
 #include "net/HttpDownloader.h"
 #include "net/NeonJoinProtocol.h"
 #include "net/raknet/RakNetWrapper.h"
@@ -2587,6 +2588,48 @@ void TestRound4CursorSyncIntervalsAndSpawnFixes() {
     }
 }
 
+void TestPcNetworkDisconnectMessages() {
+    using namespace WorldRPG::Net::DisconnectMessages;
+    // Live repro on World RPG Brasil: netc.dll returned error 20 (RID_CONNECTION_LOST) after join.
+    {
+        const Transport t = ClassifyTransport("Connection failed (PC network error 20)");
+        Check(t == Transport::Lost, "PC network error 20 maps to Transport::Lost");
+        const Box postJoin = TransportFailure(t, true);
+        Check(postJoin.title == "Error [CD16]", "PC error 20 joined title is Error [CD16]");
+        Check(postJoin.text == "Disconnected: connection to the server was lost", "PC error 20 joined text");
+        const Box preJoin = TransportFailure(t, false);
+        Check(preJoin.title == "Error [CC29]", "PC error 20 pre-join title is Error [CC29]");
+    }
+    struct Case {
+        const char* reason;
+        bool joined;
+        const char* title;
+        const char* text;
+    };
+    const Case cases[] = {
+        {"Connection failed (PC network error 18)", true, "Error [CD14]", "Disconnected: the server is currently full"},
+        {"Connection failed (PC network error 19)", true, "Error [CD15]", "Disconnected: disconnected from the server"},
+        {"Connection failed (PC network error 19)", false, "Error [CC28]", "Disconnected: disconnected from the server"},
+        {"Connection failed (PC network error 21)", true, "Error [CD10]", "Disconnected: unknown protocol error"},
+        {"Connection failed (PC network error 21)", false, "Error [CC24]", "Disconnected: unknown protocol error"},
+        {"Connection failed (PC network error 22)", true, "Error [CD13]", "Disconnected: you are banned from this server"},
+        {"Connection failed (PC network error 22)", false, "Error [CC27]", "Disconnected: you are banned from this server"},
+        {"Connection failed (PC network error 23)", true, "Error [CD17]", "Disconnected: invalid password specified"},
+        {"Connection failed (PC network error 28)", true, "Error [CD11]", "Disconnected: disconnected remotely"},
+        {"Connection failed (PC network error 28)", false, "Error [CC25]", "Disconnected: disconnected remotely"},
+        {"Connection failed (PC network error 29)", true, "Error [CD12]", "Disconnected: connection lost remotely"},
+        {"Connection failed (PC network error 29)", false, "Error [CC26]", "Disconnected: connection lost remotely"},
+        {"Connection failed (PC network error 95)", false, "Error [CC34]", "Disconnected: unknown protocol error"},
+        {"Connection failed (PC network error 15)", true, "Error [CD18]", "Disconnected: connection was refused"},
+        {"Connection failed (PC network error 15)", false, "Error [CC30]", "Disconnected: connection was refused"},
+    };
+    for (const Case& c : cases) {
+        const Box b = TransportFailure(ClassifyTransport(c.reason), c.joined);
+        Check(b.title == c.title, (std::string("title for ") + c.reason).c_str());
+        Check(b.text == c.text, (std::string("text for ") + c.reason).c_str());
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -2609,6 +2652,7 @@ int main() {
     TestRound2SyncAndExtendedRadarFixes();
     TestRound3ElementRpcAndJetpackFixes();
     TestRound4CursorSyncIntervalsAndSpawnFixes();
+    TestPcNetworkDisconnectMessages();
     std::printf("core_packets_tests: %u checks passed\n", checks);
     return 0;
 }

@@ -2522,11 +2522,7 @@ bool RadioUpgradeAllowed(int model) {
 }
 
 void PushElementId(lua_State* L, uint32_t id) {
-    lua_newtable(L);
-    lua_pushinteger(L, id);
-    lua_setfield(L, -2, "id");
-    lua_pushboolean(L, 1);
-    lua_setfield(L, -2, "element");
+    PushElement(L, id);
 }
 
 int GetVehicleAdjustableProperty(lua_State* L) {

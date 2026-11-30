@@ -174,11 +174,7 @@ int ElapsedMs(std::chrono::steady_clock::time_point start) {
 }
 
 void PushCamera(lua_State* L) {
-    lua_newtable(L);
-    lua_pushinteger(L, static_cast<lua_Integer>(kCameraId));
-    lua_setfield(L, -2, "id");
-    lua_pushboolean(L, 1);
-    lua_setfield(L, -2, "element");
+    PushElement(L, kCameraId);
 }
 
 int l_getCamera(lua_State* L) {
@@ -211,11 +207,7 @@ int l_getCameraTarget(lua_State* L) {
         return 1;
     }
     if (g_cam.targetId != 0 && g_cam.targetId != ServerWorld::LocalPlayer() && KnownClientElement(g_cam.targetId)) {
-        lua_newtable(L);
-        lua_pushinteger(L, static_cast<lua_Integer>(g_cam.targetId));
-        lua_setfield(L, -2, "id");
-        lua_pushboolean(L, 1);
-        lua_setfield(L, -2, "element");
+        PushElement(L, g_cam.targetId);
         return 1;
     }
     lua_getglobal(L, "localPlayer");

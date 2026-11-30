@@ -448,15 +448,19 @@ int l_utfSeek(lua_State* L) {
     return 1;
 }
 
+// CLuaFunctionDefs::GetVersion (CLuaFunctionDefs.Util.cpp:172-207),
+// CStaticFunctionDefinitions::GetVersion* (CStaticFunctionDefinitions.cpp:8669-8711),
+// Shared/sdk/version.h:56 (MTA_DM_VERSION = 0x160 for 1.6.0).
 int l_getVersion(lua_State* L) {
-    lua_newtable(L);
-    lua_pushstring(L, "1.6"); lua_setfield(L, -2, "number");
+    lua_createtable(L, 0, 8);
+    lua_pushnumber(L, 0x0160); lua_setfield(L, -2, "number");
     lua_pushstring(L, "1.6"); lua_setfield(L, -2, "mta");
     lua_pushstring(L, "MTA:SA Client"); lua_setfield(L, -2, "name");
-    lua_pushinteger(L, 1); lua_setfield(L, -2, "netcode");
+    lua_pushnumber(L, 0x41E7); lua_setfield(L, -2, "netcode");
     lua_pushstring(L, "Android"); lua_setfield(L, -2, "os");
     lua_pushstring(L, "Custom"); lua_setfield(L, -2, "type");
     lua_pushstring(L, "Android"); lua_setfield(L, -2, "tag");
+    lua_pushstring(L, "1.6.0-9.29999.0"); lua_setfield(L, -2, "sortable");
     return 1;
 }
 

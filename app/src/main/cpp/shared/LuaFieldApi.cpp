@@ -136,7 +136,7 @@ std::unordered_map<std::string, PropValue> g_props;
 void Diag(bool& once, const char* message) {
     if (once) return;
     once = true;
-    LUA_LOGE("%s", message);
+    LUA_LOGI("%s", message);
 }
 
 bool Number(lua_State* L, int index, float& out) {

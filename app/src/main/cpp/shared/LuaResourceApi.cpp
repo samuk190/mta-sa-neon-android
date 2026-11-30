@@ -470,6 +470,50 @@ void DropResourceEnvironment(lua_State* L, uint32_t generation) {
     lua_pop(L, 1);
 }
 
+// Shared/mods/deathmatch/logic/luascripts/exports.lua.h:4-53.
+// Provides exports.resName:func(...), exports["resName"]:func(...), and exports[res]:func(...).
+// Android represents resource handles as tables (with resource=true) rather than userdata.
+constexpr const char kExportsBootstrapLua[] = R"~LUA~(
+local type = type
+local setmetatable = setmetatable
+local getResourceRootElement = getResourceRootElement
+local call = call
+local getResourceFromName = getResourceFromName
+local tostring = tostring
+local outputDebugString = outputDebugString
+
+local rescallMT = {}
+function rescallMT:__index(k)
+    if type(k) ~= 'string' then k = tostring(k) end
+    self[k] = function(resExportTable, ...)
+        if (type(self.res) == 'userdata' or type(self.res) == 'table') and getResourceRootElement(self.res) then
+            return call(self.res, k, ...)
+        else
+            return nil
+        end
+    end
+    return self[k]
+end
+
+local exportsMT = {}
+function exportsMT:__index(k)
+    if (type(k) == 'userdata' or type(k) == 'table') and getResourceRootElement(k) then
+        return setmetatable({ res = k }, rescallMT)
+    elseif type(k) ~= 'string' then
+        k = tostring(k)
+    end
+
+    local res = getResourceFromName(k)
+    if res and getResourceRootElement(res) then
+        return setmetatable({ res = res }, rescallMT)
+    else
+        outputDebugString('exports: Call to non-running client resource (' .. k .. ')', 1)
+        return setmetatable({}, rescallMT)
+    end
+end
+exports = setmetatable({}, exportsMT)
+)~LUA~";
+
 void InstallResourceLua(lua_State* L) {
     lua_pushcfunction(L, l_getThisResource);
     lua_setglobal(L, "getThisResource");
@@ -495,6 +539,12 @@ void InstallResourceLua(lua_State* L) {
     lua_setglobal(L, "load");
     lua_pushcfunction(L, l_getResourceConfig);
     lua_setglobal(L, "getResourceConfig");
+    if (luaL_loadbuffer(L, kExportsBootstrapLua, sizeof(kExportsBootstrapLua) - 1, "@exports_bootstrap") != LUA_OK ||
+        lua_pcall(L, 0, 0, 0) != LUA_OK) {
+        const char* err = lua_tostring(L, -1);
+        LUA_LOGE("InstallResourceLua: exports bootstrap failed: %s", err ? err : "unknown error");
+        lua_pop(L, 1);
+    }
 }
 
 }  // namespace WorldRPG::Script

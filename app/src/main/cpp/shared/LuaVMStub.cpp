@@ -122,6 +122,8 @@ struct DxRuntime {
     bool selfTestRan = false;
     uint16_t ownerNetId = 0;
     uint32_t ownerGeneration = 0;
+    std::chrono::steady_clock::time_point lastPreRender{};
+    bool hasLastPreRender = false;
 };
 DxRuntime g_dx;
 
@@ -3571,9 +3573,17 @@ std::string LuaVMStub::pumpDx(bool renderFrame) {
     PulseSpatial();
     PulseLights();
     // login_camera.lua moves the tour in onClientPreRender, before the DX menu.
+    // CClientGame.cpp:4142-4149: onClientPreRender passes timeSlice (ms since last frame).
     // CClientGame.cpp:915 + CMapEvent.cpp:26: fire onClientHUDRender before onClientRender.
+    const auto preRenderNow = std::chrono::steady_clock::now();
+    const double timeSliceMs = g_dx.hasLastPreRender
+        ? std::max(0.0, std::chrono::duration<double, std::milli>(preRenderNow - g_dx.lastPreRender).count())
+        : 0.0;
+    g_dx.lastPreRender = preRenderNow;
+    g_dx.hasLastPreRender = true;
     DxSetAspectRatioAdjustmentAllowed(true);
-    fireHandlers("onClientPreRender", 0, ClientRootElement());
+    lua_pushnumber(pImpl_->L, timeSliceMs);
+    fireHandlers("onClientPreRender", 1, ClientRootElement());
     DxSetAspectRatioAdjustmentAllowed(false);
     fireHandlers("onClientPedsProcessed", 0, ClientRootElement());
     if (!WorldRPG::Debug::Flag("nodx")) {

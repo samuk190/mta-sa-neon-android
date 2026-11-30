@@ -585,8 +585,10 @@ public final class EngineHostActivity extends GTASA {
         hudHost = (View) chatLog.getParent();
         hudHost.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {
-                layoutHud();
-                layoutMtaPauseCard();
+                v.post(() -> {
+                    layoutHud();
+                    layoutMtaPauseCard();
+                });
             }
         });
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {

@@ -13,6 +13,8 @@
 // This queue does not use HttpDownloader.
 
 #include <string>
+#include <utility>
+#include <vector>
 
 struct lua_State;
 
@@ -25,6 +27,24 @@ namespace WorldRPG::Net {
 std::string QueryConnectedServer(bool includePort);
 
 namespace RemoteCalls {
+
+struct HttpsHopResult {
+    int transportCode = 0;  // 0 on HTTP response, else curl-style error
+    int httpStatus = 0;
+    std::string location;
+    std::string headers;
+    std::string body;
+};
+
+// Platform HTTPS hooks for fetchRemote. Strong definitions in jni/JNI_OnLoad.cpp on Android;
+// weak fallbacks return false / kErrUnsupportedProtocol for host builds.
+bool PlatformHttpsAvailable();
+HttpsHopResult PlatformHttpsFetchHop(
+    const std::string& url,
+    const std::string& method,
+    const std::vector<std::pair<std::string, std::string>>& headers,
+    const std::string& body,
+    int timeoutMs);
 
 void BindState(lua_State* L);
 void DeliverCompletions();

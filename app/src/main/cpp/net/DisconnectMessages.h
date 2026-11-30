@@ -34,8 +34,22 @@ bool HasDuration(uint8_t type);
 // Packet_ServerDisconnected text for a type, the server message and the duration string.
 Box ServerDisconnected(uint8_t type, const std::string& message, const std::string& duration);
 
-// Transport causes, as RakNetWrapper reports them.
-enum class Transport { AttemptFailed, Disconnected, Lost, Banned, InvalidPassword, Other };
+// Transport causes, as RakNetWrapper and PcNetworkTransport report them.
+// Desktop references: CConnectManager.cpp:488-546, CClientGame.cpp:1476-1515, packetenums.h:69-270.
+enum class Transport {
+    AttemptFailed,
+    Disconnected,
+    Lost,
+    Banned,
+    InvalidPassword,
+    ServerFull,
+    ProtocolMismatch,
+    IncompatibleProtocol,
+    RemoteDisconnected,
+    RemoteLost,
+    Other
+};
+Transport ClassifyRakNetError(uint8_t code);
 Transport ClassifyTransport(const std::string& reason);
 // Before the join finished (CConnectManager, CCxx) or after it (CClientGame, CDxx).
 Box TransportFailure(Transport cause, bool joined);
