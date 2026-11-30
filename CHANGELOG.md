@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed — DX text had a dark halo and squeezed word spacing
+
+`MtaDxView` gave every `dxDrawText` a shadow layer (2 px blur, 1 px offset, 0xCC000000) that desktop does not draw (CGraphics::DrawStringQueued draws plain text). The overlay canvas is scaled by physical/logical pixels (3.75 on a 1440p phone), so the shadow became a 7 px dark halo around every glyph. The draw paint and the `dxGetTextWidth` paint (`MEASURE`) now use linear and sub-pixel text, so glyph advances are fractional at the small logical font sizes that panels get on a phone (a 14 px token at scale 0.58 is a 7.6 px font) instead of being rounded to whole pixels, and measured width equals drawn width. Found while investigating the `/admin` panel layout on the phone. The panel's overlapping rows and cards come from the Lua side (fixed pixel offsets inside boxes sized by `GLX.scale`; the phone's 832x384 logical viewport gives scale 0.58) and are not changed here.
+
 ## [1.0.0-alpha.10]
 
 ### Fixed — tapping the shortcut bar moved the character

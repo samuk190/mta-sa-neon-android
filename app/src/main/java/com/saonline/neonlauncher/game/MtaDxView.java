@@ -45,6 +45,9 @@ public final class MtaDxView extends View {
     private static final TextPaint MEASURE = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     static {
         MEASURE.setTypeface(Typeface.DEFAULT_BOLD);
+        // Same flags as the draw paint, so dxGetTextWidth equals the drawn width.
+        MEASURE.setLinearText(true);
+        MEASURE.setSubpixelText(true);
     }
 
     // A recreated native font gets a new source identity even at the same path.
@@ -103,7 +106,13 @@ public final class MtaDxView extends View {
         super(context);
         setClickable(false);
         text.setTypeface(Typeface.DEFAULT_BOLD);
-        text.setShadowLayer(2f, 1f, 1f, 0xCC000000);
+        // Desktop dxDrawText draws plain text: no shadow (CGraphics::DrawStringQueued). A shadow layer of
+        // 2 logical px is 7 physical px after the canvas scale, a dark halo around every glyph.
+        // The canvas is scaled by physical/logical pixels (3.75 on a 1440p phone), so glyph advances must be
+        // measured unhinted and at fractional positions. Without these flags Android rounds each advance to a
+        // whole logical pixel, which at a 7 px font squeezes word spaces and spoils centring.
+        text.setLinearText(true);
+        text.setSubpixelText(true);
     }
 
     /** Receives touches while a script has the cursor shown. action: 0 down, 1 up, 2 move. */
