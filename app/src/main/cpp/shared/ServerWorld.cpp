@@ -316,7 +316,8 @@ void ForgetElementReferences(uint32_t id) {
     g_attachmentOrder.erase(std::remove(g_attachmentOrder.begin(), g_attachmentOrder.end(), id), g_attachmentOrder.end());
     for (auto& [child, attachment] : g_attachments)
         if (attachment.parent == id) attachment.parent = 0xFFFFFFFFu;
-    for (auto& [weaponId, visual] : g_visuals) {
+    for (auto& [visualId, visual] : g_visuals) {
+        if (visual.attached == id) visual.attached = 0xFFFFFFFFu;
         if (!visual.weapon || (visual.weapon->owner != id && visual.weapon->target != id)) continue;
         auto next = std::make_shared<WeaponSpawn>(*visual.weapon);
         if (next->owner == id) next->owner = 0xFFFFFFFFu;
@@ -615,6 +616,9 @@ void NoteAttachTo(uint32_t id, uint32_t parent) {
     g_attachments[id].parent = parent;
     g_attachmentOrder.erase(std::remove(g_attachmentOrder.begin(), g_attachmentOrder.end(), id), g_attachmentOrder.end());
     if (parent != 0xFFFFFFFFu) g_attachmentOrder.push_back(id);
+    if (auto it = g_visuals.find(id); it != g_visuals.end() && it->second.kind == 5) {
+        it->second.attached = parent;
+    }
 }
 
 std::vector<uint32_t> CopyAttachedElements(uint32_t parent) {
@@ -851,6 +855,61 @@ bool CopyBlipFields(uint32_t id, BlipFields& out) {
     return true;
 }
 
+bool CopyPickupFields(uint32_t id, PickupFields& out) {
+    std::lock_guard<std::mutex> lock(g_lock);
+    auto found = g_visuals.find(id);
+    if (found == g_visuals.end() || found->second.kind != 6) return false;
+    const auto& visual = found->second;
+    out = {};
+    out.x = visual.x;
+    out.y = visual.y;
+    out.z = visual.z;
+    out.type = visual.pickupType;
+    out.amount = visual.pickupAmount;
+    out.weapon = visual.pickupWeapon;
+    out.ammo = visual.pickupAmmo;
+    out.model = visual.model > 0 ? visual.model : 1240;
+    out.visible = visual.pickupVisible;
+    return true;
+}
+
+bool CopyObjectFields(uint32_t id, ObjectFields& out) {
+    std::lock_guard<std::mutex> lock(g_lock);
+    auto found = g_visuals.find(id);
+    if (found == g_visuals.end() || found->second.kind != 3) return false;
+    const auto& visual = found->second;
+    out = {};
+    out.model = visual.model;
+    out.x = visual.x;
+    out.y = visual.y;
+    out.z = visual.z;
+    out.rotX = visual.rotX;
+    out.rotY = visual.rotY;
+    out.rotZ = visual.heading;
+    out.scaleX = visual.objectScaleX;
+    out.scaleY = visual.objectScaleY;
+    out.scaleZ = visual.objectScaleZ;
+    out.health = visual.health >= 0.f ? visual.health : 1000.f;
+    out.lowLod = visual.objectLowLod;
+    out.lowLodId = visual.lowLodId;
+    out.doubleSided = visual.objectDoubleSided;
+    out.breakable = visual.objectBreakable;
+    out.broken = visual.objectBroken;
+    out.respawnable = visual.objectRespawnable;
+    out.frozen = visual.objectFrozen;
+    return true;
+}
+
+void UpdateObjectScale(uint32_t id, float sx, float sy, float sz) {
+    if (id == 0 || id == 0xFFFFFFFFu || !std::isfinite(sx) || !std::isfinite(sy) || !std::isfinite(sz)) return;
+    std::lock_guard<std::mutex> lock(g_lock);
+    auto found = g_visuals.find(id);
+    if (found == g_visuals.end() || found->second.kind != 3) return;
+    found->second.objectScaleX = sx;
+    found->second.objectScaleY = sy;
+    found->second.objectScaleZ = sz;
+}
+
 void SetMaxPlayers(uint32_t maxPlayers) { g_maxPlayers.store(maxPlayers, std::memory_order_relaxed); }
 uint32_t MaxPlayers() { return g_maxPlayers.load(std::memory_order_relaxed); }
 
@@ -943,15 +1002,19 @@ void UpdateMarker(uint32_t id, const int* type, const uint8_t* rgba4, const floa
 }
 
 void UpdatePickupType(uint32_t id, uint8_t type, float amount, uint8_t weapon, uint16_t ammo, uint16_t model) {
-    (void)type;
-    (void)amount;
-    (void)weapon;
-    (void)ammo;
     if (id == 0 || id == 0xFFFFFFFFu) return;
     std::lock_guard<std::mutex> lock(g_lock);
     auto found = g_visuals.find(id);
     if (found == g_visuals.end() || found->second.kind != 6) return;
-    if (model != 0) found->second.model = model;
+    Visual& visual = found->second;
+    visual.pickupType = type;
+    if (type == 0 || type == 1) {
+        if (std::isfinite(amount)) visual.pickupAmount = amount;
+    } else if (type == 2) {
+        visual.pickupWeapon = weapon;
+        visual.pickupAmmo = ammo;
+    }
+    if (model != 0) visual.model = model;
 }
 
 void UpdateTeam(uint32_t id, const std::string* name, const uint8_t* rgb3, const bool* friendlyFire) {
@@ -1004,18 +1067,30 @@ void DestroyAllOfKind(int kind) {
     if (hooks.elementDestroy) {
         for (uint32_t id : removed) hooks.elementDestroy(id);
     }
-    std::lock_guard<std::mutex> lock(g_lock);
-    for (uint32_t id : removed) {
-        auto it = g_visuals.find(id);
-        if (it != g_visuals.end()) {
-            if (it->second.blipLive) g_staleBlips.push_back(it->second.blipHandle);
-            g_visuals.erase(it);
+    {
+        std::lock_guard<std::mutex> lock(g_lock);
+        for (uint32_t id : removed) {
+            auto it = g_visuals.find(id);
+            if (it != g_visuals.end()) {
+                if (it->second.blipLive) g_staleBlips.push_back(it->second.blipHandle);
+                g_visuals.erase(it);
+            }
+            g_luaHandleGenerations.erase(id);
+            if (kind == 14) PedQueries::Forget(id);
+            g_data.erase(id);
+            g_teamOrder.erase(std::remove(g_teamOrder.begin(), g_teamOrder.end(), id), g_teamOrder.end());
+            ForgetElementReferences(id);
         }
-        g_data.erase(id);
-        g_attachments.erase(id);
-        g_attachmentOrder.erase(std::remove(g_attachmentOrder.begin(), g_attachmentOrder.end(), id),
-                                g_attachmentOrder.end());
-        g_teamOrder.erase(std::remove(g_teamOrder.begin(), g_teamOrder.end(), id), g_teamOrder.end());
+    }
+    if (kind == 14 || kind == 2) {
+        for (uint32_t id : removed) {
+            WorldRPG::Sync::PedSyncState::Forget(id);
+            Game::ForgetPedNativeTaskState(id);
+            Game::ForgetRemote(id);
+            WorldRPG::RemoteVehicle::ForgetElement(id);
+            Script::VehicleForget(id);
+            Script::ForgetElementOnFire(id);
+        }
     }
 }
 
@@ -1326,11 +1401,21 @@ void OnEntityAdd(const uint8_t* body, size_t length, size_t bits) {
     // CPacketHandler.cpp:4443-4467 links attachments after all entities in the
     // batch exist. Forward references must not disappear during parsing.
     for (const auto& [child, parent] : attachments) {
-        if (parent == 0 || parent == 0xFFFFFFFFu ||
-            (parent != g_local && !g_visuals.count(parent) && !g_nicks.count(parent))) continue;
+        const bool resolved =
+            parent != 0 && parent != 0xFFFFFFFFu &&
+            (parent == g_local || g_visuals.count(parent) || g_nicks.count(parent));
+        if (!resolved) {
+            if (auto it = g_visuals.find(child); it != g_visuals.end() && it->second.kind == 5) {
+                it->second.attached = 0xFFFFFFFFu;
+            }
+            continue;
+        }
         g_attachments[child].parent = parent;
         g_attachmentOrder.erase(std::remove(g_attachmentOrder.begin(), g_attachmentOrder.end(), child), g_attachmentOrder.end());
         g_attachmentOrder.push_back(child);
+        if (auto it = g_visuals.find(child); it != g_visuals.end() && it->second.kind == 5) {
+            it->second.attached = parent;
+        }
     }
     lock.unlock();
     for (const auto& v : vehicleHydrates) {
@@ -2011,11 +2096,21 @@ void Tick(float playerX, float playerY, float playerZ) {
         if (visual.kind != 5 && visual.kind != 4) continue;
         float x = visual.x, y = visual.y, z = visual.z;
         if (visual.attached != 0xFFFFFFFFu) {
-            auto parent = g_visuals.find(visual.attached);
-            if (parent != g_visuals.end()) {
-                x += parent->second.x;
-                y += parent->second.y;
-                z += parent->second.z;
+            // CClientRadarMarker.cpp:60-62: attached blip tracks target position + attached offset.
+            float offX = 0.f, offY = 0.f, offZ = 0.f;
+            if (auto att = g_attachments.find(id); att != g_attachments.end()) {
+                offX = att->second.position[0];
+                offY = att->second.position[1];
+                offZ = att->second.position[2];
+            }
+            if (visual.attached == g_local) {
+                x = playerX + offX;
+                y = playerY + offY;
+                z = playerZ + offZ;
+            } else if (auto parent = g_visuals.find(visual.attached); parent != g_visuals.end()) {
+                x = parent->second.x + offX;
+                y = parent->second.y + offY;
+                z = parent->second.z + offZ;
             }
         }
         const float dx = x - playerX, dy = y - playerY;
@@ -2059,8 +2154,19 @@ std::string MapSnapshot(float playerX, float playerY, float playerHeading) {
         if (visual.kind != 4 && visual.kind != 5 && visual.kind != 7) continue;
         float x = visual.x, y = visual.y;
         if (visual.attached != 0xFFFFFFFFu) {
-            auto parent = g_visuals.find(visual.attached);
-            if (parent != g_visuals.end()) { x += parent->second.x; y += parent->second.y; }
+            // CClientRadarMarker.cpp:60-62: attached blip tracks target position + attached offset.
+            float offX = 0.f, offY = 0.f;
+            if (auto att = g_attachments.find(id); att != g_attachments.end()) {
+                offX = att->second.position[0];
+                offY = att->second.position[1];
+            }
+            if (visual.attached == g_local) {
+                x = playerX + offX;
+                y = playerY + offY;
+            } else if (auto parent = g_visuals.find(visual.attached); parent != g_visuals.end()) {
+                x = parent->second.x + offX;
+                y = parent->second.y + offY;
+            }
         }
         if (visual.kind == 7) {
             std::snprintf(line, sizeof(line), "A %.1f %.1f %.1f %.1f %d %d %d %d\n",

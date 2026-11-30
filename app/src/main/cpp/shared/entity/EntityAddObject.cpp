@@ -73,7 +73,9 @@ bool ReadWeaponTail(Net::BitStreamReader& reader, const EntityCommon& common, We
 
     switch (targetType) {
         case kTargetVector: {
-            if (!reader.Read(weapon.targetX) || !reader.Read(weapon.targetY) || !reader.Read(weapon.targetZ)) ENTITY_BODY_FAIL();
+            if (!reader.Read(weapon.targetX) || !reader.Read(weapon.targetY) || !reader.Read(weapon.targetZ) ||
+                !std::isfinite(weapon.targetX) || !std::isfinite(weapon.targetY) || !std::isfinite(weapon.targetZ))
+                ENTITY_BODY_FAIL();
             break;
         }
         case kTargetEntity: {
@@ -102,7 +104,8 @@ bool ReadWeaponTail(Net::BitStreamReader& reader, const EntityCommon& common, We
         uint8_t damage[2] = {};  // 12 bits per SWeapon damage
         if (!reader.ReadBits(damage, 12)) ENTITY_BODY_FAIL();
         float accuracy = 0, targetRange = 0, weaponRange = 0;
-        if (!reader.Read(accuracy) || !reader.Read(targetRange) || !reader.Read(weaponRange)) ENTITY_BODY_FAIL();
+        if (!reader.Read(accuracy) || !reader.Read(targetRange) || !reader.Read(weaponRange) ||
+            !std::isfinite(accuracy) || !std::isfinite(targetRange) || !std::isfinite(weaponRange)) ENTITY_BODY_FAIL();
         weapon.damage = static_cast<uint16_t>(damage[0] | (damage[1] << 8));
         weapon.accuracy = accuracy;
         weapon.targetRange = targetRange;
@@ -159,6 +162,7 @@ bool ReadEntityBodyObject(Net::BitStreamReader& reader, const EntityCommon& comm
     if (!ReadFlag(reader, moving)) ENTITY_BODY_FAIL();
     if (moving && !SkipPositionRotationAnimation(reader)) ENTITY_BODY_FAIL();
 
+    float scaleX = 1.f, scaleY = 1.f, scaleZ = 1.f;
     bool uniformScale = false;
     if (!ReadFlag(reader, uniformScale)) ENTITY_BODY_FAIL();
     if (uniformScale) {
@@ -166,11 +170,13 @@ bool ReadEntityBodyObject(Net::BitStreamReader& reader, const EntityCommon& comm
         if (!ReadFlag(reader, unitSize)) ENTITY_BODY_FAIL();
         if (!unitSize) {
             float scale = 0;
-            if (!reader.Read(scale)) ENTITY_BODY_FAIL();
+            if (!reader.Read(scale) || !std::isfinite(scale)) ENTITY_BODY_FAIL();
+            scaleX = scaleY = scaleZ = scale;
         }
     } else {
-        float sx = 0, sy = 0, sz = 0;
-        if (!reader.Read(sx) || !reader.Read(sy) || !reader.Read(sz)) ENTITY_BODY_FAIL();
+        if (!reader.Read(scaleX) || !reader.Read(scaleY) || !reader.Read(scaleZ) ||
+            !std::isfinite(scaleX) || !std::isfinite(scaleY) || !std::isfinite(scaleZ))
+            ENTITY_BODY_FAIL();
     }
 
     bool frozen = false;
@@ -201,18 +207,22 @@ bool ReadEntityBodyObject(Net::BitStreamReader& reader, const EntityCommon& comm
     } else {
         ENTITY_DETAIL("object stored id=%u model=%u pos=%.2f,%.2f,%.2f health=%.1f", common.id, static_cast<unsigned>(objectId), x, y, z, health);
     }
-    // Objects keep the full rotation (radians) for the world streamer (WorldObjectFeed).
+    // Objects keep the full rotation (radians) and spawn fields (CPacketHandler.cpp:3167-3252).
     visual.rotX = rotX;
     visual.rotY = rotY;
     visual.a = static_cast<int>(alpha);
     visual.objectLowLod = lowLodFlag;
     visual.objectAllDimensions = visibleInAllDimensions;
     visual.objectFrozen = frozen;
-    (void)lowLodId;
-    (void)doubleSided;
-    (void)breakable;
-    (void)broken;
-    (void)respawnEnabled;
+    visual.objectDoubleSided = doubleSided;
+    visual.objectBreakable = breakable;
+    visual.objectBroken = broken;
+    visual.objectRespawnable = respawnEnabled;
+    visual.objectScaleX = scaleX;
+    visual.objectScaleY = scaleY;
+    visual.objectScaleZ = scaleZ;
+    visual.lowLodId = lowLodId;
+    visual.health = health;
     return true;
 }
 

@@ -8,6 +8,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed — EntityAdd OOM/NaN guards, attached blip math, server pickup/object/blip parity & element cleanup (2026-11-30)
+
+- **`ENTITY_ADD` wire safety & spawn state parity (`shared/entity/EntityAddTypes.h`, `EntityAddOther.cpp`, `EntityAddObject.cpp`, `EntityAddCore.cpp`, `EntityAddMarker.cpp`, `EntityAddPed.cpp`, `EntityAddVehicle.cpp`)**:
+  - Guarded `ReadTeam` (`CPacketHandler.cpp:3952-3970`) against oversized `playerCount` (`playerCount > reader.GetRemainingBits() / 17u`) before `team->players.reserve(playerCount)` to prevent OOM/`std::bad_alloc` crashes on malformed packets.
+  - Fixed `ReadBlip` (`CPacketHandler.cpp:4429-4433, 4460-4467`) to attach blips to `common.attachedTo` (`EntityAttachedToID`) rather than `common.parent` (`ParentID`).
+  - Preserved `ReadPickup` (`CPacketHandler.cpp:3358-3415`, `SyncStructures.h:189-199`) type, armor/health amount (`0.5f` / `1.0f` step), weapon ID, and ammo count on `Entity::Visual`.
+  - Preserved `ReadEntityBodyObject` (`CPacketHandler.cpp:3167-3252`) scale (`objectScaleX/Y/Z`), `lowLodId`, `health`, `objectDoubleSided`, `objectBreakable`, `objectBroken`, and `objectRespawnable` on `Entity::Visual`.
+  - Added `std::isfinite` guards on raw wire floats across `EntityAddCore.cpp` (water vertex Z), `EntityAddMarker.cpp` (marker size & checkpoint arrow size), `EntityAddObject.cpp` (object scale & weapon target/stats), `EntityAddOther.cpp` (path node pose & colshape radius/height/polygon bounds), `EntityAddPed.cpp` (animation elapsed time & speed), and `EntityAddVehicle.cpp` (siren offsets).
+- **`ServerWorld`, `ServerRpc`, `CombatSync` & `CorePackets` parity (`shared/ServerWorld.{h,cpp}`, `shared/ServerRpc.cpp`, `shared/CombatSync.cpp`, `shared/CorePackets.cpp`)**:
+  - Fixed attached blip positioning in `ServerWorld::Tick` and `ServerWorld::MapSnapshot` (`CClientRadarMarker.cpp:60-62`) to use `targetPos + attachment.position` instead of double-adding `visual.pos + parent.pos`, resolved blips attached to the local player from live `(playerX, playerY, playerZ)`, synced `visual.attached` in `NoteAttachTo` and `OnEntityAdd`, and cleared `visual.attached` in `ForgetElementReferences` (`CClientEntity.cpp:94-98`) so element ID reuse cannot hijack detached blips.
+  - Fixed `ServerWorld::DestroyAllOfKind` to invoke `ForgetElementReferences`, erase `g_luaHandleGenerations`, and release ped/vehicle sync & remote engine state outside `g_lock`.
+  - Updated `ServerWorld::UpdatePickupType` and `Rpc::SetPickupType` (`CPickupRPCs.cpp:28-79`, `CClientPickupManager.cpp:16-21, 106-125`) to validate weapon IDs (`1..46` excluding `19..21`), map desktop weapon pickup models, ignore invalid types/weapons without corrupting existing pickups, and persist pickup fields in `ServerWorld`.
+  - Added `ServerWorld::CopyPickupFields`, `ServerWorld::CopyObjectFields`, and `ServerWorld::UpdateObjectScale` (wired into `Rpc::SetObjectScale`).
+  - Sanitized non-finite `z` to `0.0f` in `CorePackets::WritePosition` and rejected non-finite `out.damage` in `CombatSync::ReadPlayerBulletSync`.
+- **Lua API server element parity (`shared/LuaBlipApi.cpp`, `shared/LuaPickupApi.cpp`, `shared/LuaWorldObjectApi.cpp`)**:
+  - Persisted `setBlipIcon`, `setBlipSize`, `setBlipColor`, `setBlipOrdering`, `setBlipVisibleDistance`, and `setElementPosition` back into `ServerWorld` for server blips.
+  - Added server pickup support to `LuaPickupApi` (`getPickupType`, `getPickupAmount`, `getPickupWeapon`, `getPickupAmmo`, `setPickupType`, `setElementPosition`) backed by `ServerWorld`.
+  - Hydrated `LuaWorldObjectApi::Adopt` with `ServerWorld::CopyObjectFields` (rotation, scale, `lowLod`/`lowLodId`, `frozen`, `breakable`, `respawnable`).
+- Fixed `AddServerObject` in `tools/headless/core_packets_tests.cpp` to emit the desktop `CPacketHandler.cpp:3167-3252` wire layout and added `TestPass3EntityBlipPickupObjectAndNanParity` regression coverage.
+
 ### Fixed — Water/detach/damage RPC parity, position/train NaN guards & Android UI polish (2026-11-30)
 
 - **Server RPC parity (`shared/ServerRpc.cpp`)**:

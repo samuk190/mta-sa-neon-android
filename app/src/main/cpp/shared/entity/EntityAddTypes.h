@@ -147,12 +147,18 @@ struct Visual {
     // Objects (kind 3): rotation x and y in radians (heading is z).
     // health < 0 means the body did not carry one.
     float rotX = 0, rotY = 0;
-    // Objects (kind 3): CObject flags from the ENTITY_ADD body.
+    // Objects (kind 3): CObject flags and scale from the ENTITY_ADD body (CPacketHandler.cpp:3167-3252).
     bool objectLowLod = false, objectAllDimensions = false, objectFrozen = false;
-    // Buildings (kind 23): LowLodObjectID from CPacketHandler::Packet_EntityAdd (CPacketHandler.cpp:4383).
+    bool objectDoubleSided = false, objectBreakable = true, objectBroken = false, objectRespawnable = true;
+    float objectScaleX = 1.f, objectScaleY = 1.f, objectScaleZ = 1.f;
+    // Objects (kind 3) & Buildings (kind 23): LowLodObjectID from CPacketHandler::Packet_EntityAdd.
     uint32_t lowLodId = 0xFFFFFFFFu;
-    // Pickups (kind 6): visibility from ENTITY_ADD / PICKUP_HIDESHOW / PICKUP_HIT_CONFIRM.
+    // Pickups (kind 6): state from ENTITY_ADD / SET_PICKUP_TYPE / PICKUP_HIDESHOW / PICKUP_HIT_CONFIRM.
     bool pickupVisible = true;
+    uint8_t pickupType = 0;
+    float pickupAmount = 0.f;
+    uint8_t pickupWeapon = 0;
+    uint16_t pickupAmmo = 0;
     float health = -1.f;
     int vehicleDoorLock = 1;
     bool vehicleFrozen = false;

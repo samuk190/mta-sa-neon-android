@@ -768,6 +768,7 @@ Result HandleObject(uint8_t func, uint32_t id, BitStreamReader& reader) {
                 if (!Finite(z)) return Result::Malformed;
                 scale[2] = z;
             }
+            ServerWorld::UpdateObjectScale(id, scale[0], scale[1], scale[2]);
             Enqueue([id, scale] { Script::ServerSetObjectScale(id, scale[0], scale[1], scale[2]); });
             return Result::Handled;
         }
@@ -943,20 +944,33 @@ Result HandleEntityMisc(uint8_t func, uint32_t id, BitStreamReader& reader) {
             return Result::Handled;
         }
         case Rpc::SetPickupType: {
+            // Desktop CPickupRPCs::SetPickupType (CPickupRPCs.cpp:28-79) + CClientPickupManager.cpp:16-21, 106-125.
+            static constexpr uint16_t kPickupWeaponModels[47] = {
+                0,   331, 333, 334, 335, 336, 337, 338, 339, 341, 321, 322, 323, 324, 325, 326,
+                342, 343, 344, 0,   0,   0,   346, 347, 348, 349, 350, 351, 352, 353, 355, 356,
+                372, 357, 358, 359, 360, 361, 362, 363, 364, 365, 366, 367, 368, 369, 371};
             uint8_t type = 0;
             if (!reader.Read(type)) return Result::Malformed;
             float amount = 0.f;
             uint8_t weapon = 0;
             uint16_t ammo = 0, model = 0;
+            bool apply = true;
             if (type == 0 || type == 1) {
                 if (!ReadFiniteFloat(reader, amount)) return Result::Malformed;
                 model = (type == 0) ? 1240 : 1242;
             } else if (type == 2) {
                 if (!reader.Read(weapon) || !reader.Read(ammo)) return Result::Malformed;
+                if (weapon > 0 && weapon != 19 && weapon != 20 && weapon != 21 && weapon <= 46) {
+                    model = kPickupWeaponModels[weapon];
+                } else {
+                    apply = false;
+                }
             } else if (type == 3) {
                 if (!reader.Read(model)) return Result::Malformed;
+            } else {
+                apply = false;
             }
-            ServerWorld::UpdatePickupType(id, type, amount, weapon, ammo, model);
+            if (apply) ServerWorld::UpdatePickupType(id, type, amount, weapon, ammo, model);
             return Result::Handled;
         }
         case Rpc::SetPickupVisible: {

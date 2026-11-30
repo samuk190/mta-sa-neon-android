@@ -7,6 +7,7 @@
 #include "LuaSpatialApi.h"
 #include "LuaVMStub.h"
 #include "ModelInfoRead.h"
+#include "ServerWorld.h"
 
 #include "lua.hpp"
 
@@ -65,8 +66,10 @@ std::string Got(lua_State* L, int index) {
         lua_pop(L, 1);
         if (!element) return "table";
         const uint32_t id = ElementIdOf(L, index);
-        if (!KnownClientElement(id)) return "destroyed element";
-        if (g_pickups.count(id)) return "pickup";
+        ServerWorld::PickupFields serverFields;
+        const bool isServerPickup = ServerWorld::CopyPickupFields(id, serverFields);
+        if (!KnownClientElement(id) && !isServerPickup) return "destroyed element";
+        if (g_pickups.count(id) || isServerPickup) return "pickup";
         const int top = lua_gettop(L);
         lua_getglobal(L, "getElementType");
         lua_pushvalue(L, index);
@@ -118,13 +121,28 @@ bool StockObject(unsigned model) {
 }
 
 Pickup* Find(uint32_t id) {
+    if (id == 0) return nullptr;
+    ServerWorld::PickupFields server;
+    if (ServerWorld::CopyPickupFields(id, server)) {
+        Pickup& cached = g_pickups[id];
+        cached.id = id;
+        cached.x = server.x;
+        cached.y = server.y;
+        cached.z = server.z;
+        cached.type = server.type;
+        cached.amount = server.amount;
+        cached.weapon = server.weapon;
+        cached.ammo = server.ammo;
+        cached.model = server.model;
+        return &cached;
+    }
     auto found = g_pickups.find(id);
     if (found == g_pickups.end()) return nullptr;
     if (!KnownClientElement(id)) {
         g_pickups.erase(found);
         return nullptr;
     }
-    return &g_pickups.find(id)->second;
+    return &found->second;
 }
 
 bool Apply(Pickup& pickup, int type, double third, double ammo) {
@@ -222,7 +240,8 @@ int GetPickupAmmo(lua_State* L) {
 int SetPickupType(lua_State* L) {
     // CStaticFunctionDefinitions::SetPickupType accepts any element and updates pickup children first.
     const uint32_t id = ElementIdOf(L, 1);
-    if (!lua_istable(L, 1) || !KnownClientElement(id))
+    ServerWorld::PickupFields probe;
+    if (!lua_istable(L, 1) || (!KnownClientElement(id) && !ServerWorld::CopyPickupFields(id, probe)))
         return Bad(L, "setPickupType", "Expected element at argument 1, got " + Got(L, 1));
     int type = 0;
     if (!Byte(L, "setPickupType", 2, type)) return 1;
@@ -234,7 +253,12 @@ int SetPickupType(lua_State* L) {
     Each(id, [&](uint32_t child) {
         Pickup* pickup = Find(child);
         if (!pickup) return;
-        if (Apply(*pickup, type, third, ammo) && child == id) ok = true;
+        if (Apply(*pickup, type, third, ammo)) {
+            ServerWorld::UpdatePickupType(child, static_cast<uint8_t>(pickup->type), pickup->amount,
+                                          static_cast<uint8_t>(pickup->weapon), static_cast<uint16_t>(pickup->ammo),
+                                          static_cast<uint16_t>(pickup->model));
+            if (child == id) ok = true;
+        }
     });
     lua_pushboolean(L, ok ? 1 : 0);
     return 1;
@@ -271,6 +295,7 @@ int SetElementPositionPickup(lua_State* L) {
     pickup->x = static_cast<float>(x);
     pickup->y = static_cast<float>(y);
     pickup->z = static_cast<float>(z);
+    ServerWorld::NoteElementPosition(pickup->id, pickup->x, pickup->y, pickup->z);
     RetainPickupColShape(pickup->id, pickup->x, pickup->y, pickup->z);
     lua_pushboolean(L, 1);
     return 1;

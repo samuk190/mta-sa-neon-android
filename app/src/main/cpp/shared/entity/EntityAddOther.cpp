@@ -56,12 +56,13 @@ bool ReadBlip(Net::BitStreamReader& reader, const EntityCommon& common, Visual& 
     visual.a = color[3];
     visual.blipOrdering = static_cast<int16_t>(ordering);
     visual.blipVisibleDistance = static_cast<uint16_t>(visibleDistance);
-    if (common.attached) visual.attached = common.parent;  // as before this stage
+    // Desktop CPacketHandler.cpp:4429-4433, 4460-4467 attaches to EntityAttachedToID, not ParentID.
+    visual.attached = common.attached ? common.attachedTo : 0xFFFFFFFFu;
     return true;
 }
 
 // Pickup: SPositionSync, ReadCompressed ushort model, visible bit, SPickupTypeSync (3 bits),
-// then a per-type payload.
+// then a per-type payload (CPacketHandler.cpp:3358-3415).
 bool ReadPickup(Net::BitStreamReader& reader, const EntityCommon& common, Visual& visual) {
     float x = 0, y = 0, z = 0;
     if (!ReadPosition(reader, x, y, z)) ENTITY_BODY_FAIL();
@@ -78,13 +79,19 @@ bool ReadPickup(Net::BitStreamReader& reader, const EntityCommon& common, Visual
     uint8_t pickupType = 0;
     if (!reader.ReadBits(&pickupType, 3)) ENTITY_BODY_FAIL();
     pickupType &= 7u;
+    visual.pickupType = pickupType;
+    visual.pickupAmount = 0.f;
+    visual.pickupWeapon = 0;
+    visual.pickupAmmo = 0;
 
     switch (pickupType) {
         case kPickupArmor:
         case kPickupHealth: {
-            // SPlayerArmorSync / SPlayerHealthSync: SFloatAsBitsSync<8>, 8 bits each.
+            // SPlayerArmorSync (0..127.5, step 0.5) / SPlayerHealthSync (0..255, step 1.0): SyncStructures.h:189-199.
             uint8_t amount = 0;
             if (!reader.Read(amount)) ENTITY_BODY_FAIL();
+            visual.pickupAmount =
+                pickupType == kPickupArmor ? static_cast<float>(amount) * 0.5f : static_cast<float>(amount);
             break;
         }
         case kPickupWeapon: {
@@ -93,6 +100,8 @@ bool ReadPickup(Net::BitStreamReader& reader, const EntityCommon& common, Visual
             if (!reader.ReadBits(&weaponType, 6)) ENTITY_BODY_FAIL();
             uint32_t ammo = 0;
             if (!ReadCompressed(reader, 2, ammo)) ENTITY_BODY_FAIL();
+            visual.pickupWeapon = weaponType & 0x3Fu;
+            visual.pickupAmmo = static_cast<uint16_t>(ammo);
             break;
         }
         default:  // CUSTOM and unknown: reference reads nothing.
@@ -126,7 +135,9 @@ bool ReadRadarArea(Net::BitStreamReader& reader, const EntityCommon& common, Vis
 // PathNode: 6 floats (position, rotation), int time, uchar style, ElementID next node.
 bool ReadPathNode(Net::BitStreamReader& reader, const EntityCommon& common, Visual& visual) {
     float px = 0, py = 0, pz = 0, rx = 0, ry = 0, rz = 0;
-    if (!reader.Read(px) || !reader.Read(py) || !reader.Read(pz) || !reader.Read(rx) || !reader.Read(ry) || !reader.Read(rz))
+    if (!reader.Read(px) || !reader.Read(py) || !reader.Read(pz) || !reader.Read(rx) || !reader.Read(ry) || !reader.Read(rz) ||
+        !std::isfinite(px) || !std::isfinite(py) || !std::isfinite(pz) || !std::isfinite(rx) || !std::isfinite(ry) ||
+        !std::isfinite(rz))
         ENTITY_BODY_FAIL();
     visual.x = px;
     visual.y = py;
@@ -150,6 +161,7 @@ bool ReadTeam(Net::BitStreamReader& reader, const EntityCommon& common, Visual& 
     if (!ReadFlag(reader, friendlyFire)) ENTITY_BODY_FAIL();
     uint32_t playerCount = 0;
     if (!reader.Read(playerCount)) ENTITY_BODY_FAIL();
+    if (playerCount > reader.GetRemainingBits() / 17u) ENTITY_BODY_FAIL();
     auto team = std::make_shared<TeamSpawn>();
     team->name = std::move(teamName);
     team->friendlyFire = friendlyFire;
@@ -189,7 +201,7 @@ bool ReadColshape(Net::BitStreamReader& reader, const EntityCommon& common, Visu
         case kColshapeCircle:
         case kColshapeSphere: {
             float radius = 0;
-            if (!reader.Read(radius)) ENTITY_BODY_FAIL();
+            if (!reader.Read(radius) || !std::isfinite(radius)) ENTITY_BODY_FAIL();
             geometry->radius = radius;
             break;
         }
@@ -207,7 +219,8 @@ bool ReadColshape(Net::BitStreamReader& reader, const EntityCommon& common, Visu
         }
         case kColshapeTube: {
             float radius = 0, height = 0;
-            if (!reader.Read(radius) || !reader.Read(height)) ENTITY_BODY_FAIL();
+            if (!reader.Read(radius) || !reader.Read(height) || !std::isfinite(radius) || !std::isfinite(height))
+                ENTITY_BODY_FAIL();
             geometry->radius = radius; geometry->height = height;
             break;
         }
@@ -221,7 +234,9 @@ bool ReadColshape(Net::BitStreamReader& reader, const EntityCommon& common, Visu
                 geometry->points.push_back({vx, vy, 0});
             }
             float floorHeight = 0, ceilHeight = 0;
-            if (!reader.Read(floorHeight) || !reader.Read(ceilHeight)) ENTITY_BODY_FAIL();
+            if (!reader.Read(floorHeight) || !reader.Read(ceilHeight) || !std::isfinite(floorHeight) ||
+                !std::isfinite(ceilHeight))
+                ENTITY_BODY_FAIL();
             geometry->floor = floorHeight; geometry->ceiling = ceilHeight;
             break;
         }

@@ -112,7 +112,8 @@ bool ReadEntityBodyPed(Net::BitStreamReader& reader, const EntityCommon& common,
         if (!PedWire::ReadLengthPrefixedString(reader, blockName) || !PedWire::ReadLengthPrefixedString(reader, animName) ||
             !reader.Read(animTime) || !ReadFlag(reader, looped) || !ReadFlag(reader, updatePosition) ||
             !ReadFlag(reader, interruptable) || !ReadFlag(reader, freezeLastFrame) || !reader.Read(blendTime) ||
-            !ReadFlag(reader, taskRestore) || !reader.Read(elapsedTime) || !reader.Read(speed))
+            !ReadFlag(reader, taskRestore) || !reader.Read(elapsedTime) || !reader.Read(speed) ||
+            !std::isfinite(elapsedTime) || !std::isfinite(speed))
             ENTITY_BODY_FAIL();
     }
 

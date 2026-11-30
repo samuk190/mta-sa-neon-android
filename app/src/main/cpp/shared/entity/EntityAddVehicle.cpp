@@ -229,7 +229,8 @@ bool ReadEntityBodyVehicle(Net::BitStreamReader& reader, const EntityCommon& com
             float px = 0, py = 0, pz = 0;
             uint8_t colA = 0, colR = 0, colG = 0, colB = 0;
             uint32_t minAlpha = 0;
-            if (!reader.Read(sirenId) || !reader.Read(px) || !reader.Read(py) || !reader.Read(pz)) ENTITY_BODY_FAIL();
+            if (!reader.Read(sirenId) || !reader.Read(px) || !reader.Read(py) || !reader.Read(pz) ||
+                !std::isfinite(px) || !std::isfinite(py) || !std::isfinite(pz)) ENTITY_BODY_FAIL();
             if (!reader.Read(colA) || !reader.Read(colR) || !reader.Read(colG) || !reader.Read(colB)) ENTITY_BODY_FAIL();
             if (!reader.Read(minAlpha)) ENTITY_BODY_FAIL();
             bool b360 = false, losCheck = false, randomiser = false, silent = false;

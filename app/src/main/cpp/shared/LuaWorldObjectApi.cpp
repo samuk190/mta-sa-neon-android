@@ -377,10 +377,24 @@ Object* Find(uint32_t id) {
 Object* Adopt(uint32_t id) {
     Object created;
     created.id = id;
-    const int model = ServerWorld::ModelOf(id);
-    if (model > 0 && model <= static_cast<int>(kServerModelMax)) created.model = static_cast<uint16_t>(model);
-    float x = 0.f, y = 0.f, z = 0.f;
-    if (ServerWorld::ElementPose(id, x, y, z)) created.pos = {x, y, z};
+    ServerWorld::ObjectFields fields;
+    if (ServerWorld::CopyObjectFields(id, fields)) {
+        if (fields.model > 0 && fields.model <= static_cast<int>(kServerModelMax))
+            created.model = static_cast<uint16_t>(fields.model);
+        created.pos = {fields.x, fields.y, fields.z};
+        created.rot = {fields.rotX, fields.rotY, fields.rotZ};
+        created.scale = {fields.scaleX, fields.scaleY, fields.scaleZ};
+        created.lowLod = fields.lowLod;
+        created.lowLodId = fields.lowLodId == 0xFFFFFFFFu ? 0 : fields.lowLodId;
+        created.frozen = fields.frozen;
+        created.breakDisabled = !fields.breakable;
+        created.respawn = fields.respawnable;
+    } else {
+        const int model = ServerWorld::ModelOf(id);
+        if (model > 0 && model <= static_cast<int>(kServerModelMax)) created.model = static_cast<uint16_t>(model);
+        float x = 0.f, y = 0.f, z = 0.f;
+        if (ServerWorld::ElementPose(id, x, y, z)) created.pos = {x, y, z};
+    }
     auto [it, inserted] = g_objects.emplace(id, created);
     (void)inserted;
     return &it->second;

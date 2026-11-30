@@ -15,6 +15,7 @@
 #include "net/HttpDownloader.h"
 #include "net/NeonJoinProtocol.h"
 #include "net/raknet/RakNetWrapper.h"
+#include "shared/CombatSync.h"
 #include "shared/ControlToggles.h"
 #include "shared/CorePackets.h"
 #include "shared/EngineRenderer.h"
@@ -210,18 +211,19 @@ void WriteEntityCommon(Pkt& p, uint32_t id, uint8_t type, uint32_t parent = 0xFF
 }
 
 void AddServerObject(Sync::PacketHandler& h, uint32_t id, uint16_t model, float x, float y, float z) {
+    // Desktop CPacketHandler.cpp:3167-3252 wire order.
     Pkt p(PktId::EntityAdd);
     p.Compressed(1, 4);
     WriteEntityCommon(p, id, Entity::kTypeObject);
     p.Pos(x, y, z).RotRad(0.f, 0.f, 0.f).Compressed(model, 2);
-    p.Bit(false).Bit(false).Bit(false);  // lowLod, doubleSided, breakable
-    p.Bit(false);                        // visibleInAllDimensions
-    p.Bit(true);                         // uniform scale
-    p.F(1.0f);
-    p.Bit(false);  // frozen
+    p.Compressed(0, 1);                  // alpha (255 - 0)
+    p.Bit(false).Id(0x1FFFFu);           // lowLodFlag=false, lowLodId=INVALID
+    p.Bit(false).Bit(true).Bit(false);   // doubleSided=false, breakable=true (desktop default), visibleInAllDimensions=false
+    p.Bit(false);                        // moving=false
+    p.Bit(true).Bit(true);               // uniformScale=true, unitSize=true (1,1,1)
+    p.Bit(false);                        // frozen=false
     p.FloatBits(1000.f, 11, 0.f, 1023.5f);
-    p.Bit(false);  // moving
-    p.Compressed(0, 1);  // alpha (255 - 0)
+    p.Bit(false).Bit(true);              // broken=false, respawnEnabled=true
     Check(h.handlePacket(99, p.w.GetData(), p.w.GetByteLength(), p.w.GetBitLength()), "ENTITY_ADD object");
 }
 
@@ -3514,6 +3516,293 @@ void TestHealthSpawnSirenRotorAndNanParity() {
     }
 }
 
+void TestPass3EntityBlipPickupObjectAndNanParity() {
+    const float kNan = std::numeric_limits<float>::quiet_NaN();
+
+    // 1. ReadTeam oversized playerCount must reject cleanly without OOM / std::bad_alloc.
+    {
+        Fixture f;
+        Pkt p(PktId::EntityAdd);
+        p.Compressed(1, 4);
+        WriteEntityCommon(p, 3050, Entity::kTypeTeam);
+        p.Compressed(3, 2).Bytes(reinterpret_cast<const uint8_t*>("Red"), 3);
+        p.U8(255).U8(0).U8(0).Bit(false);
+        p.U32(0xFFFFFFFFu);  // absurd ulNoPlayers (CPacketHandler.cpp:3959) with 0 remaining bits
+        // HandleEntityAdd returns true after logging failure; team must NOT be created.
+        Check(f.Send(p), "oversized ReadTeam packet handled safely");
+        ServerWorld::TeamFields tf;
+        Check(!ServerWorld::CopyTeam(3050, tf), "oversized ReadTeam did not allocate or store team");
+    }
+
+    // 2. Blip attached to attachedTo (not parent), MapSnapshot offset math (no double-add),
+    //    localPlayer attachment resolution, detach on target remove, and LuaBlipApi persistence.
+    {
+        Fixture f;
+        ServerWorld::SetLocalPlayer(3001);
+        ServerWorld::NoteVehicle(3100, 411);
+        const float vehPos[3] = {100.f, 200.f, 10.f};
+        ServerWorld::NoteVehiclePose(3100, true, vehPos, false, nullptr, false, 0.f);
+
+        auto addAttachedBlip = [&](uint32_t blipId, uint32_t parentId, uint32_t attachTarget,
+                                   float offX, float offY, float offZ, float baseX, float baseY, float baseZ) {
+            Pkt p(PktId::EntityAdd);
+            p.Compressed(1, 4);
+            p.Id(blipId).U8(Entity::kTypeBlip).Id(parentId).U8(0).Compressed(0, 2);
+            p.Bit(true);  // attached
+            p.Id(attachTarget).Pos(offX, offY, offZ).U16(0).U16(0).U16(0);
+            p.Bit(true).Compressed(0, 2).Compressed(0, 2);  // collisions, customData=0, name=0
+            p.Pos(baseX, baseY, baseZ).Compressed(5, 2).Bits(1000, 14).Bits(12, 6).Bits(3, 5);
+            p.U8(10).U8(20).U8(30).U8(255);
+            Check(f.Send(p), "ENTITY_ADD attached blip");
+        };
+
+        // Attached to vehicle 3100 with parent=1 (root) and basePos=(100,200,10), offset=(5,-10,2).
+        addAttachedBlip(3101, 1, 3100, 5.f, -10.f, 2.f, 100.f, 200.f, 10.f);
+        // Attached to local player 3001 with offset=(3,4,0).
+        addAttachedBlip(3102, 1, 3001, 3.f, 4.f, 0.f, 0.f, 0.f, 0.f);
+
+        ServerWorld::BlipFields bf;
+        Check(ServerWorld::CopyBlipFields(3101, bf) && bf.attached == 3100u,
+              "ENTITY_ADD blip attaches to attachedTo (3100), not parent (1)");
+
+        const std::string snap1 = ServerWorld::MapSnapshot(500.f, 600.f, 0.f);
+        // Blip 3101 must be at (105, 190) = vehPos + offset, NOT (200, 400).
+        Check(snap1.find("B 105.0 190.0 ") != std::string::npos,
+              "MapSnapshot computes attached vehicle blip as target + offset (B 105.0 190.0)");
+        Check(snap1.find("B 503.0 604.0 ") != std::string::npos,
+              "MapSnapshot resolves blip attached to local player using live player coords (B 503.0 604.0)");
+
+        // Removing vehicle 3100 clears visual.attached on blip 3101 so ID reuse cannot hijack it.
+        Pkt rem(PktId::EntityRemove);
+        rem.Id(3100);
+        Check(f.Send(rem), "ENTITY_REMOVE target vehicle 3100");
+        Check(ServerWorld::CopyBlipFields(3101, bf) && bf.attached == 0xFFFFFFFFu,
+              "ENTITY_REMOVE clears visual.attached on blips targeting removed element");
+
+        // LuaBlipApi setters persist back into ServerWorld for server blips.
+        f.Lua("local b = {id=3101, element=true}\n"
+              "assert(setBlipIcon(b, 41), 'setBlipIcon server blip')\n"
+              "assert(setBlipSize(b, 4), 'setBlipSize server blip')\n"
+              "assert(setBlipColor(b, 111, 122, 133, 200), 'setBlipColor server blip')\n"
+              "assert(setBlipOrdering(b, -12), 'setBlipOrdering server blip')\n"
+              "assert(setBlipVisibleDistance(b, 4321), 'setBlipVisibleDistance server blip')\n"
+              "assert(setElementPosition(b, 250.0, 350.0, 15.0), 'setElementPosition server blip')\n"
+              "assert(getBlipIcon(b) == 41, 'getBlipIcon persisted')\n"
+              "assert(getBlipSize(b) == 4, 'getBlipSize persisted')\n"
+              "local r,g,bl,a = getBlipColor(b)\n"
+              "assert(r == 111 and g == 122 and bl == 133 and a == 200, 'getBlipColor persisted')\n"
+              "assert(getBlipOrdering(b) == -12, 'getBlipOrdering persisted')\n"
+              "assert(getBlipVisibleDistance(b) == 4321, 'getBlipVisibleDistance persisted')\n");
+        Check(ServerWorld::CopyBlipFields(3101, bf) && bf.icon == 41 && bf.size == 4 &&
+                  bf.r == 111 && bf.g == 122 && bf.b == 133 && bf.a == 200 &&
+                  bf.ordering == -12 && bf.visibleDistance == 4321 &&
+                  std::fabs(bf.x - 250.f) < 0.01f && std::fabs(bf.y - 350.f) < 0.01f,
+              "LuaBlipApi setters update ServerWorld blip fields");
+    }
+
+    // 3. Pickup ENTITY_ADD fields + SET_PICKUP_TYPE RPC weapon validation + LuaPickupApi server parity.
+    {
+        Fixture f;
+        // Armor pickup 3201: raw SPlayerArmorSync byte 150 -> 75.0f
+        {
+            Pkt p(PktId::EntityAdd);
+            p.Compressed(1, 4);
+            WriteEntityCommon(p, 3201, Entity::kTypePickup);
+            p.Pos(10.f, 20.f, 5.f).Compressed(1242, 2).Bit(true).Bits(1, 3).U8(150);
+            Check(f.Send(p), "ENTITY_ADD armor pickup");
+        }
+        // Weapon pickup 3202: weapon 31 (M4), ammo 120
+        {
+            Pkt p(PktId::EntityAdd);
+            p.Compressed(1, 4);
+            WriteEntityCommon(p, 3202, Entity::kTypePickup);
+            p.Pos(15.f, 25.f, 5.f).Compressed(356, 2).Bit(true).Bits(2, 3).Bits(31, 6).Compressed(120, 2);
+            Check(f.Send(p), "ENTITY_ADD weapon pickup");
+        }
+
+        f.Lua("local p1 = {id=3201, element=true}\n"
+              "local p2 = {id=3202, element=true}\n"
+              "assert(getPickupType(p1) == 1, 'server armor pickup type')\n"
+              "assert(math.abs(getPickupAmount(p1) - 75.0) < 0.01, 'server armor pickup amount 75')\n"
+              "assert(getPickupType(p2) == 2, 'server weapon pickup type')\n"
+              "assert(getPickupWeapon(p2) == 31, 'server weapon pickup id 31')\n"
+              "assert(getPickupAmmo(p2) == 120, 'server weapon pickup ammo 120')\n");
+
+        // SET_PICKUP_TYPE RPC -> weapon 24 (Deagle, model 348), ammo 35
+        {
+            Pkt rpc(77);
+            rpc.U8(MtaIds::Rpc::SetPickupType).Id(3201).U8(2).U8(24).U16(35);
+            Check(f.Send(rpc), "SET_PICKUP_TYPE RPC valid weapon");
+        }
+        ServerWorld::PickupFields pf;
+        Check(ServerWorld::CopyPickupFields(3201, pf) && pf.type == 2 && pf.weapon == 24 &&
+                  pf.ammo == 35 && pf.model == 348,
+              "SET_PICKUP_TYPE updates weapon, ammo, and desktop weapon model (348)");
+
+        // SET_PICKUP_TYPE RPC with invalid weapon id 99 must be ignored (no corruption).
+        {
+            Pkt rpc(77);
+            rpc.U8(MtaIds::Rpc::SetPickupType).Id(3201).U8(2).U8(99).U16(10);
+            Check(f.Send(rpc), "SET_PICKUP_TYPE RPC invalid weapon handled");
+        }
+        Check(ServerWorld::CopyPickupFields(3201, pf) && pf.type == 2 && pf.weapon == 24 &&
+                  pf.ammo == 35 && pf.model == 348,
+              "SET_PICKUP_TYPE ignores invalid weapon id");
+
+        // Lua setPickupType + setElementPosition persist to ServerWorld.
+        f.Lua("local p1 = {id=3201, element=true}\n"
+              "assert(setPickupType(p1, 0, 88), 'setPickupType on server pickup')\n"
+              "assert(setElementPosition(p1, 44.0, 55.0, 6.0), 'setElementPosition on server pickup')\n"
+              "assert(getPickupType(p1) == 0 and math.abs(getPickupAmount(p1) - 88) < 0.01, 'getPickupType updated')\n");
+        Check(ServerWorld::CopyPickupFields(3201, pf) && pf.type == 0 && std::fabs(pf.amount - 88.f) < 0.01f &&
+                  pf.model == 1240 && std::fabs(pf.x - 44.f) < 0.01f && std::fabs(pf.y - 55.f) < 0.01f,
+              "LuaPickupApi setters persist to ServerWorld");
+    }
+
+    // 4. Object ENTITY_ADD fields (scale, rotation, breakable, frozen, respawnable, lowLod) + SET_OBJECT_SCALE RPC.
+    {
+        Fixture f;
+        Pkt p(PktId::EntityAdd);
+        p.Compressed(1, 4);
+        WriteEntityCommon(p, 3301, Entity::kTypeObject);
+        p.Pos(10.f, 20.f, 30.f).RotRad(0.2f, 0.4f, 0.6f).Compressed(1337, 2);
+        p.Compressed(0, 1);                  // alpha 255
+        p.Bit(true).Id(3302);                // lowLod=true, lowLodId=3302
+        p.Bit(true).Bit(false).Bit(false);   // doubleSided=true, breakable=false, visibleInAllDimensions=false
+        p.Bit(false);                        // moving=false
+        p.Bit(false).F(1.5f).F(2.0f).F(0.5f);// non-uniform scale (1.5, 2.0, 0.5)
+        p.Bit(true);                         // frozen=true
+        p.FloatBits(500.f, 11, 0.f, 1023.5f);
+        p.Bit(false).Bit(false);             // broken=false, respawnEnabled=false
+        Check(f.Send(p), "ENTITY_ADD object with full spawn fields");
+
+        ServerWorld::ObjectFields of;
+        Check(ServerWorld::CopyObjectFields(3301, of) && of.lowLod && of.lowLodId == 3302u &&
+                  of.doubleSided && !of.breakable && !of.respawnable && of.frozen &&
+                  std::fabs(of.scaleX - 1.5f) < 0.01f && std::fabs(of.scaleY - 2.0f) < 0.01f &&
+                  std::fabs(of.scaleZ - 0.5f) < 0.01f,
+              "ENTITY_ADD object preserves scale, lowLod, doubleSided, breakable, respawnable, frozen");
+
+        f.Lua("local o = {id=3301, element=true}\n"
+              "local sx, sy, sz = getObjectScale(o)\n"
+              "assert(math.abs(sx - 1.5) < 0.01 and math.abs(sy - 2.0) < 0.01 and math.abs(sz - 0.5) < 0.01, 'getObjectScale hydrated')\n"
+              "assert(isObjectBreakable(o) == false, 'isObjectBreakable hydrated false')\n"
+              "assert(isElementFrozen(o) == true, 'isElementFrozen hydrated true')\n"
+              "brokenFired = 0\n"
+              "addEventHandler('onClientObjectBreak', root, function() brokenFired = brokenFired + 1 end)\n"
+              "assert(breakObject(o) == false and brokenFired == 0, 'unbreakable server object refuses breakObject')\n");
+
+        // SET_OBJECT_SCALE RPC updates ServerWorld scale as well.
+        Pkt scaleRpc(77);
+        scaleRpc.U8(MtaIds::Rpc::SetObjectScale).Id(3301).F32(2.5f).F32(3.0f).F32(4.0f);
+        Check(f.Send(scaleRpc), "SET_OBJECT_SCALE RPC");
+        Check(ServerWorld::CopyObjectFields(3301, of) && std::fabs(of.scaleX - 2.5f) < 0.01f &&
+                  std::fabs(of.scaleY - 3.0f) < 0.01f && std::fabs(of.scaleZ - 4.0f) < 0.01f,
+              "SET_OBJECT_SCALE persists to ServerWorld::ObjectFields");
+
+        // Object with NaN scale must be rejected.
+        Pkt badObj(PktId::EntityAdd);
+        badObj.Compressed(1, 4);
+        WriteEntityCommon(badObj, 3309, Entity::kTypeObject);
+        badObj.Pos(0.f, 0.f, 5.f).RotRad(0.f, 0.f, 0.f).Compressed(1337, 2);
+        badObj.Compressed(0, 1).Bit(false).Id(0x1FFFFu).Bit(false).Bit(true).Bit(false).Bit(false);
+        badObj.Bit(true).Bit(false).F(kNan);  // uniformScale=true, unitSize=false, scale=NaN
+        badObj.Bit(false).FloatBits(1000.f, 11, 0.f, 1023.5f).Bit(false).Bit(true);
+        Check(f.Send(badObj), "NaN-scale object packet handled safely");
+        Check(!ServerWorld::CopyObjectFields(3309, of), "NaN-scale object rejected");
+    }
+
+    // 5. EntityAdd* non-finite float guards (marker, colshape, water, pathnode) & CombatSync NaN damage.
+    {
+        Fixture f;
+        // Marker with NaN size
+        {
+            Pkt m(PktId::EntityAdd);
+            m.Compressed(1, 4);
+            WriteEntityCommon(m, 3401, Entity::kTypeMarker);
+            m.Pos(1.f, 2.f, 3.f).Bits(0, 3).F(kNan).U8(255).U8(0).U8(0).U8(255).Bit(false);
+            Check(f.Send(m), "NaN marker handled safely");
+            ServerWorld::ActorSpawn tmp;
+            Check(!ServerWorld::CopyVisual(3401, tmp), "NaN-size marker rejected");
+        }
+        // Colshape sphere with NaN radius
+        {
+            Pkt c(PktId::EntityAdd);
+            c.Compressed(1, 4);
+            WriteEntityCommon(c, 3402, Entity::kTypeColshape);
+            c.Bits(2, 3).Pos(0.f, 0.f, 0.f).F(kNan);  // sphere, radius=NaN
+            Check(f.Send(c), "NaN colshape handled safely");
+            ServerWorld::ActorSpawn tmp;
+            Check(!ServerWorld::CopyVisual(3402, tmp), "NaN-radius colshape rejected");
+        }
+        // Water with NaN z
+        {
+            Pkt w(PktId::EntityAdd);
+            w.Compressed(1, 4);
+            WriteEntityCommon(w, 3403, Entity::kTypeWater);
+            w.U8(3).Bit(false);  // 3 vertices, shallow=false
+            for (int i = 0; i < 3; ++i) w.U16(0).U16(0).F(kNan);
+            Check(f.Send(w), "NaN water handled safely");
+            ServerWorld::ActorSpawn tmp;
+            Check(!ServerWorld::CopyVisual(3403, tmp), "NaN-z water rejected");
+        }
+        // CombatSync ReadPlayerBulletSync rejects NaN damage
+        {
+            Net::BitStreamWriter bw;
+            uint8_t wep = 30;
+            bw.WriteBits(&wep, 8);
+            float s[3] = {1.f, 2.f, 3.f}, e[3] = {4.f, 5.f, 6.f};
+            for (float v : s) bw.Write(v);
+            for (float v : e) bw.Write(v);
+            uint8_t ord = 1;
+            bw.Write(ord);
+            uint8_t hitBit = 1;
+            bw.WriteBits(&hitBit, 1);  // hit
+            bw.Write(kNan);            // damage = NaN
+            uint8_t zone = 3;
+            bw.Write(zone);
+            uint32_t victim = 42;
+            bw.WriteBits(reinterpret_cast<const uint8_t*>(&victim), 17);
+            Net::BitStreamReader br(bw.GetData(), bw.GetByteLength(), bw.GetBitLength());
+            Combat::SBulletSync out;
+            Check(!Combat::ReadPlayerBulletSync(br, out), "ReadPlayerBulletSync rejects NaN damage");
+        }
+    }
+
+    // 6. DestroyAllOfKind clears blip attachment references targeting destroyed elements.
+    {
+        Fixture f;
+        // Spawn ped 3500
+        {
+            Pkt ped(PktId::EntityAdd);
+            ped.Compressed(1, 4);
+            WriteEntityCommon(ped, 3500, Entity::kTypePed);
+            ped.Pos(10.f, 10.f, 5.f).Compressed(61, 2).Bits(0, 16)
+                .U8(100).U8(0).Bit(false).Bit(false).Bit(true).Bit(false).Bit(false)
+                .Compressed(0, 1).U8(0).U8(0).U8(0xFF).U8(0).Bit(false);
+            Check(f.Send(ped), "ENTITY_ADD ped 3500");
+        }
+        // Spawn blip 3501 attached to ped 3500
+        {
+            Pkt b(PktId::EntityAdd);
+            b.Compressed(1, 4);
+            b.Id(3501).U8(Entity::kTypeBlip).Id(1).U8(0).Compressed(0, 2);
+            b.Bit(true).Id(3500).Pos(0.f, 0.f, 0.f).U16(0).U16(0).U16(0);
+            b.Bit(true).Compressed(0, 2).Compressed(0, 2);
+            b.Pos(10.f, 10.f, 5.f).Compressed(0, 2).Bits(500, 14).Bits(0, 6).Bits(2, 5);
+            b.U8(255).U8(0).U8(0).U8(255);
+            Check(f.Send(b), "ENTITY_ADD blip 3501 attached to ped 3500");
+        }
+        ServerWorld::BlipFields bf;
+        Check(ServerWorld::CopyBlipFields(3501, bf) && bf.attached == 3500u, "blip attached to ped 3500");
+        ServerWorld::DestroyAllOfKind(Entity::kTypePed);
+        ServerWorld::ActorSpawn tmp;
+        Check(!ServerWorld::CopyVisual(3500, tmp), "DestroyAllOfKind removed ped 3500");
+        Check(ServerWorld::CopyBlipFields(3501, bf) && bf.attached == 0xFFFFFFFFu,
+              "DestroyAllOfKind detached blip 3501 from destroyed ped 3500");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -3544,6 +3833,7 @@ int main() {
     TestCdnDownloadPipelineFixes();
     TestProjectileOccupantsDisconnectAndNanGuards();
     TestHealthSpawnSirenRotorAndNanParity();
+    TestPass3EntityBlipPickupObjectAndNanParity();
     std::printf("core_packets_tests: %u checks passed\n", checks);
     return 0;
 }

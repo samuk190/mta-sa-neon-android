@@ -136,6 +136,32 @@ struct BlipFields {
     uint32_t attached = 0xFFFFFFFFu;
 };
 bool CopyBlipFields(uint32_t id, BlipFields& out);
+struct PickupFields {
+    float x = 0, y = 0, z = 0;
+    uint8_t type = 0;
+    float amount = 0.f;
+    uint8_t weapon = 0;
+    uint16_t ammo = 0;
+    int model = 1240;
+    bool visible = true;
+};
+bool CopyPickupFields(uint32_t id, PickupFields& out);
+struct ObjectFields {
+    int model = 0;
+    float x = 0, y = 0, z = 0;
+    float rotX = 0, rotY = 0, rotZ = 0;
+    float scaleX = 1.f, scaleY = 1.f, scaleZ = 1.f;
+    float health = 1000.f;
+    bool lowLod = false;
+    uint32_t lowLodId = 0xFFFFFFFFu;
+    bool doubleSided = false;
+    bool breakable = true;
+    bool broken = false;
+    bool respawnable = true;
+    bool frozen = false;
+};
+bool CopyObjectFields(uint32_t id, ObjectFields& out);
+void UpdateObjectScale(uint32_t id, float sx, float sy, float sz);
 struct TeamFields {
     uint32_t id = 0;
     std::string name;

@@ -31,6 +31,7 @@ bool ReadEntityBodyMarker(Net::BitStreamReader& reader, const EntityCommon& comm
     const size_t sizeBit = reader.GetReadOffsetBits();
     if (!reader.ReadBits(rawSize, 32)) ENTITY_BODY_FAIL();
     std::memcpy(&visual.size, rawSize, 4);
+    if (!std::isfinite(visual.size)) ENTITY_BODY_FAIL();
     ENTITY_DETAIL("ENTITY_ADD marker raw size id=%u bit=%zu bytes=%02x%02x%02x%02x pos=%.2f,%.2f,%.2f mtype_bits_ok", common.id, sizeBit,
          rawSize[0], rawSize[1], rawSize[2], rawSize[3], static_cast<double>(x), static_cast<double>(y), static_cast<double>(z));
     uint8_t color[4] = {};
@@ -55,7 +56,8 @@ bool ReadEntityBodyMarker(Net::BitStreamReader& reader, const EntityCommon& comm
             if (type == kMarkerCheckpoint) {
                 uint8_t arrow[4] = {};
                 float arrowSize = 0;
-                if (!reader.ReadBits(arrow, 32) || !reader.Read(arrowSize)) ENTITY_BODY_FAIL();
+                if (!reader.ReadBits(arrow, 32) || !reader.Read(arrowSize) || !std::isfinite(arrowSize))
+                    ENTITY_BODY_FAIL();
                 visual.markerArrowR = arrow[0];
                 visual.markerArrowG = arrow[1];
                 visual.markerArrowB = arrow[2];

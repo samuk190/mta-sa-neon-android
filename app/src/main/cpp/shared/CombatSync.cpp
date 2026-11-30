@@ -172,7 +172,8 @@ bool ReadPlayerBulletSync(WorldRPG::Net::BitStreamReader& reader, SBulletSync& o
             COMBAT_LOGI("DIAG BULLET_SYNC hit flag read failed shooter=%u bit=%zu", out.shooter, bitOffset);
         return false;
     }
-    if (out.hit && (!reader.Read(out.damage) || !reader.Read(out.zone) || !ReadElementId(reader, out.victim))) {
+    if (out.hit && (!reader.Read(out.damage) || !std::isfinite(out.damage) || !reader.Read(out.zone) ||
+                    !ReadElementId(reader, out.victim))) {
         if (g_bulletDiag++ < kMaxDiagLines)
             COMBAT_LOGI("DIAG BULLET_SYNC hit body read failed shooter=%u bit=%zu", out.shooter, bitOffset);
         return false;

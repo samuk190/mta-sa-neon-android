@@ -247,7 +247,8 @@ bool ReadEntityBody(Net::BitStreamReader& reader, const EntityCommon& common, Vi
             water->vertices.resize(count);
             for (auto& vertex : water->vertices) {
                 uint16_t x = 0, y = 0;
-                if (!reader.Read(x) || !reader.Read(y) || !reader.Read(vertex.z)) ENTITY_BODY_FAIL();
+                if (!reader.Read(x) || !reader.Read(y) || !reader.Read(vertex.z) || !std::isfinite(vertex.z))
+                    ENTITY_BODY_FAIL();
                 vertex.x = static_cast<int16_t>(x);
                 vertex.y = static_cast<int16_t>(y);
             }

@@ -77,7 +77,7 @@ void WriteFixed24(BitStreamWriter& w, float value) {
 void WritePosition(BitStreamWriter& w, float x, float y, float z) {
     WriteFixed24(w, x);
     WriteFixed24(w, y);
-    w.Write(z);
+    w.Write(std::isfinite(z) ? z : 0.0f);
 }
 
 void WriteFloatAsBits(BitStreamWriter& w, unsigned bits, float minValue, float maxValue, float value,

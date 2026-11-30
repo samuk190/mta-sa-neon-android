@@ -277,6 +277,7 @@ int SetBlipIcon(lua_State* L) {
         return Fail(L);
     }
     blip->icon = icon;
+    ServerWorld::UpdateBlip(blip->id, &blip->icon, nullptr, nullptr, nullptr, nullptr);
     lua_pushboolean(L, 1);
     return 1;
 }
@@ -290,6 +291,7 @@ int SetBlipSize(lua_State* L) {
         return 1;
     }
     blip->size = ClampSize(L, size);
+    ServerWorld::UpdateBlip(blip->id, nullptr, &blip->size, nullptr, nullptr, nullptr);
     lua_pushboolean(L, 1);
     return 1;
 }
@@ -308,6 +310,9 @@ int SetBlipColor(lua_State* L) {
     blip->g = g;
     blip->b = b;
     blip->a = a;
+    const uint8_t rgba[4] = {
+        static_cast<uint8_t>(r), static_cast<uint8_t>(g), static_cast<uint8_t>(b), static_cast<uint8_t>(a)};
+    ServerWorld::UpdateBlip(blip->id, nullptr, nullptr, rgba, nullptr, nullptr);
     lua_pushboolean(L, 1);
     return 1;
 }
@@ -321,6 +326,8 @@ int SetBlipOrdering(lua_State* L) {
         return 1;
     }
     blip->ordering = ordering;
+    const int16_t ord = static_cast<int16_t>(ordering);
+    ServerWorld::UpdateBlip(blip->id, nullptr, nullptr, nullptr, &ord, nullptr);
     lua_pushboolean(L, 1);
     return 1;
 }
@@ -334,6 +341,8 @@ int SetBlipVisibleDistance(lua_State* L) {
         return 1;
     }
     blip->distance = distance;
+    const uint16_t dist = static_cast<uint16_t>(distance);
+    ServerWorld::UpdateBlip(blip->id, nullptr, nullptr, nullptr, nullptr, &dist);
     lua_pushboolean(L, 1);
     return 1;
 }
@@ -378,6 +387,11 @@ int SetElementPositionBlip(lua_State* L) {
     blip->y = y;
     blip->z = z;
     blip->attached = 0;
+    ServerWorld::BlipFields probe;
+    if (ServerWorld::CopyBlipFields(blip->id, probe)) {
+        ServerWorld::NoteElementPosition(blip->id, x, y, z);
+        ServerWorld::NoteAttachTo(blip->id, 0xFFFFFFFFu);
+    }
     lua_pushboolean(L, 1);
     return 1;
 }
