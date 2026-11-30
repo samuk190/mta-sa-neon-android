@@ -471,6 +471,9 @@ public final class EngineHostActivity extends GTASA {
         // this session's Automatic join already found.
         nativeSetNetcodeRelease(getIntent().getIntExtra(ServerReleaseSettings.EXTRA_RELEASE, ServerReleaseSettings.AUTOMATIC),
                 ServerReleaseSettings.detected(this, connectIp, connectPort));
+        // The QUIC dial reads the credential and CA through AndroidInstallCredential in this process.
+        com.saonline.neonlauncher.network.AndroidInstallCredential.setPrivateMode(
+                getIntent().getBooleanExtra(com.saonline.neonlauncher.network.PrivateQuic.EXTRA_PRIVATE_QUIC, false));
         if (!nativeConnect(connectIp, connectPort, connectNick, joinProfile)) return false;
         if (loadingView != null) {
             loadingView.update(getString(R.string.connecting_to_address, connectIp + ":" + connectPort), 0f, 0f, 1f);
@@ -479,12 +482,18 @@ public final class EngineHostActivity extends GTASA {
         netRunning = true;
         netThread = new Thread(() -> {
             while (netRunning) {
+                final long startNs = System.nanoTime();
                 nativePulse(foreground);
-                try {
-                    Thread.sleep(foreground ? 16 : 100);
-                } catch (InterruptedException ignored) {
-                    Thread.currentThread().interrupt();
-                    return;
+                final long targetMs = foreground ? 16L : 100L;
+                final long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
+                final long sleepMs = targetMs - elapsedMs;
+                if (sleepMs > 0L) {
+                    try {
+                        Thread.sleep(sleepMs);
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
                 }
             }
         }, "mta-net");

@@ -21,6 +21,7 @@ import com.saonline.neonlauncher.R
 import com.saonline.neonlauncher.databinding.ActivityMainBinding
 import com.saonline.neonlauncher.game.EngineHostActivity
 import com.saonline.neonlauncher.network.AndroidInstallCredential
+import com.saonline.neonlauncher.network.PrivateQuic
 import com.saonline.neonlauncher.network.JoinProtocolSettings
 import com.saonline.neonlauncher.network.NetcModuleStore
 import com.saonline.neonlauncher.network.PcNetworkSettings
@@ -209,7 +210,11 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             try {
                 val netcBuild = PcNetworkSettings.buildFor(server)
-                val pcNetwork = PcNetworkSettings.isEnabled(this@MainActivity, server.ip, server.port)
+                // A server that advertises Android support, or an explicit quic:// favorite, may run its own
+                // QUIC listener. It is used automatically when it answers; otherwise the classic path below stays.
+                val privateQuic = if (server.supportsAndroid || server.ip.startsWith("quic://"))
+                    withContext(Dispatchers.IO) { privateQuicFor(server) } else null
+                val pcNetwork = privateQuic == null && PcNetworkSettings.isEnabled(this@MainActivity, server.ip, server.port)
                 // An empty path means the normal transport. The join dialog made
                 // sure the module exists; a bundled copy is installed here.
                 val netcPath = if (!pcNetwork) "" else withContext(Dispatchers.IO) {
@@ -228,8 +233,10 @@ class MainActivity : AppCompatActivity() {
                     return@launch
                 }
                 game.launch(Intent(this@MainActivity, EngineHostActivity::class.java).apply {
-                    putExtra(GameActivity.EXTRA_SERVER_IP, server.ip)
-                    putExtra(GameActivity.EXTRA_SERVER_PORT, server.port)
+                    // QUIC dials quic://host and the listener's own UDP port; the settings below stay keyed by the classic endpoint.
+                    putExtra(GameActivity.EXTRA_SERVER_IP, privateQuic?.let { "quic://" + it.host } ?: server.ip)
+                    putExtra(GameActivity.EXTRA_SERVER_PORT, privateQuic?.port ?: server.port)
+                    putExtra(PrivateQuic.EXTRA_PRIVATE_QUIC, privateQuic != null)
                     putExtra(GameActivity.EXTRA_SERVER_NAME, server.name)
                     putExtra(JoinProtocolSettings.EXTRA_JOIN_PROFILE, JoinProtocolSettings.read(this@MainActivity, server.ip, server.port))
                     putExtra(PcNetworkSettings.EXTRA_NETC_PATH, netcPath)
@@ -241,6 +248,28 @@ class MainActivity : AppCompatActivity() {
             } finally {
                 checkingGameAssets = false
             }
+        }
+    }
+
+    private class PrivateQuicTarget(val host: String, val port: Int)
+
+    /**
+     * The private QUIC endpoint of [server] with an install certificate ready, or null to keep the classic route.
+     * Runs off the main thread: the probe is one HTTPS request on TCP 443 pinned to the embedded server CA.
+     */
+    private suspend fun privateQuicFor(server: ServerInfo): PrivateQuicTarget? {
+        val explicit = server.ip.startsWith("quic://")
+        val host = server.ip.removePrefix("quic://")
+        return try {
+            val discovered = PrivateQuic.discoverPort(host) ?: return null
+            AndroidInstallCredential.enrollPrivate(applicationContext, host)
+            Log.i("PrivateQuic", "Using QUIC at $host:${if (explicit) server.port else discovered}")
+            PrivateQuicTarget(host, if (explicit) server.port else discovered)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w("PrivateQuic", "Private QUIC unavailable for $host (${error.javaClass.simpleName}: ${error.message}); using the classic route.")
+            null
         }
     }
 

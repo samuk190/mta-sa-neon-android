@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added — automatic QUIC through a private PKI
+
+- A server that shows the Android badge (or an explicit `quic://` favorite) is probed on `https://<host>/neon-quic/info` (TCP 443, trusted only against the embedded server CA in `PrivateQuic`). When it answers, the launcher enrolls the Keystore key at `/neon-quic/enroll`, dials QUIC on the port the server reports and skips netc, whatever the PC Network toggle says. When the probe fails the old classic/netc route is used unchanged.
+- `tools/quic/make-pki.sh` (server CA, install CA, host certificate) and `tools/quic/enroll_server.py` (30-day P-256 install certificates, rate limited) replace the official Neon Identity issuer, which has no Android enrollment. The World RPG VM runs them with `<mobile_quic_address>0.0.0.0:7779</mobile_quic_address>` (UDP 7779) and enrollment on TCP 443.
+
 ### Release — v1.0.0-alpha.9 (2026-11-30)
 
 - **Release bump**: `app/build.gradle.kts` updated to `versionCode = 9`, `versionName = "1.0.0-alpha.9"`. Includes all multiplayer sync, protocol/RPC parity, JNI/hook safety, CDN/download, DX/GUI/CEF, and Android UI fixes landed since `v1.0.0-alpha.8`.

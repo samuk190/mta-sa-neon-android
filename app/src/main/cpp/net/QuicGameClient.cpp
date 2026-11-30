@@ -2,7 +2,11 @@
 #ifdef __ANDROID__
 #include "libneon_gameplay.h"
 #include <array>
+#include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <deque>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -55,14 +59,29 @@ int SignDigest(uintptr_t key, const uint8_t* digest, uint8_t* der, int capacity)
 }
 
 struct QuicGameClient::Connection {
+    struct Frame {
+        uint8_t kind = 0;
+        uint32_t bits = 0;
+        std::vector<uint8_t> payload;
+    };
+    // The Go library keeps only 8 received frames and the server drops a peer whose
+    // reader stalls, so a dedicated thread drains it into this queue. A long game-thread
+    // pulse (resource scripts load for seconds) then no longer costs the connection.
+    static constexpr size_t kMaxQueuedBytes = 256u << 20;
+
     uint64_t handle = 0;
     std::string error;
     std::atomic<int> status{0};
+    std::atomic<bool> stop{false};
+    std::mutex lock;
+    std::deque<Frame> frames;
+    size_t queuedBytes = 0;
+    bool closed = false;
     ~Connection() { if (handle) NeonGameClose(handle); }
 };
 
 QuicGameClient::QuicGameClient(std::shared_ptr<Connection> conn) : connection(std::move(conn)) {}
-QuicGameClient::~QuicGameClient() = default;
+QuicGameClient::~QuicGameClient() { if (connection) connection->stop.store(true); }
 
 std::unique_ptr<QuicGameClient> QuicGameClient::Connect(JNIEnv* env, jobject activity,
                                                          const std::string& host, uint16_t port) {
@@ -134,6 +153,39 @@ std::unique_ptr<QuicGameClient> QuicGameClient::Connect(JNIEnv* env, jobject act
         worker->DeleteGlobalRef(type);
         worker->DeleteGlobalRef(context);
         vm->DetachCurrentThread();
+        if (conn->handle) {
+            std::thread([conn] {
+                std::vector<uint8_t> buffer(256u << 10);
+                while (!conn->stop.load()) {
+                    bool full;
+                    {
+                        std::lock_guard<std::mutex> guard(conn->lock);
+                        full = conn->queuedBytes >= Connection::kMaxQueuedBytes;
+                    }
+                    if (!full) {
+                        uint8_t kind = 0;
+                        uint32_t bits = 0;
+                        const int result = NeonGamePoll(conn->handle, &kind, &bits, buffer.data(), static_cast<int>(buffer.size()));
+                        if (result > 0) {
+                            Connection::Frame frame;
+                            frame.kind = kind;
+                            frame.bits = bits;
+                            frame.payload.assign(buffer.begin(), buffer.begin() + (bits + 7) / 8);
+                            std::lock_guard<std::mutex> guard(conn->lock);
+                            conn->queuedBytes += frame.payload.size();
+                            conn->frames.push_back(std::move(frame));
+                            continue;
+                        }
+                        if (result < 0) {
+                            std::lock_guard<std::mutex> guard(conn->lock);
+                            conn->closed = true;
+                            return;
+                        }
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+            }).detach();
+        }
         conn->status.store(conn->handle ? 1 : -1);
     }).detach();
     return std::unique_ptr<QuicGameClient>(new QuicGameClient(std::move(conn)));
@@ -147,7 +199,16 @@ int QuicGameClient::Status(std::string& error) const {
 }
 int QuicGameClient::Poll(uint8_t* kind, uint32_t* bits, uint8_t* payload, int capacity) {
     if (!connection || connection->status.load() != 1) return 0;
-    return NeonGamePoll(connection->handle, kind, bits, payload, capacity);
+    std::lock_guard<std::mutex> guard(connection->lock);
+    if (connection->frames.empty()) return connection->closed ? -1 : 0;
+    auto& frame = connection->frames.front();
+    if (static_cast<int>(frame.payload.size()) > capacity) return -1;
+    *kind = frame.kind;
+    *bits = frame.bits;
+    std::copy(frame.payload.begin(), frame.payload.end(), payload);
+    connection->queuedBytes -= frame.payload.size();
+    connection->frames.pop_front();
+    return 1;
 }
 bool QuicGameClient::Send(uint8_t kind, uint32_t bits, const uint8_t* payload, uint8_t mode, uint8_t channel) {
     if (!connection || connection->status.load() != 1) return false;

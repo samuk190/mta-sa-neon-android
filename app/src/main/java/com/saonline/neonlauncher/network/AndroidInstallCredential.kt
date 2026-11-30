@@ -31,9 +31,20 @@ internal object AndroidInstallCredential {
     private const val clientAuth = "1.3.6.1.5.5.7.3.2"
     private val lock = Mutex()
 
+    /**
+     * Set in the engine process before a connect that goes through a server operator's own PKI
+     * ([PrivateQuic]). The QUIC dial then uses that server's CA and the certificate it issued.
+     */
+    @Volatile private var privateMode = false
+
+    @JvmStatic fun setPrivateMode(enabled: Boolean) { privateMode = enabled }
+
+    private fun certificateFile(context: Context, private: Boolean) =
+        File(context.noBackupFilesDir, if (private) "sao-private-install-certificate.der" else "neon-install-certificate.der")
+
     @androidx.annotation.Keep
     @JvmStatic fun gameplayCertificate(context: Context): ByteArray =
-        AtomicFile(File(context.noBackupFilesDir, "neon-install-certificate.der")).openRead().use {
+        AtomicFile(certificateFile(context, privateMode)).openRead().use {
             CertificateFactory.getInstance("X.509").generateCertificate(it).encoded
         }
 
@@ -50,6 +61,11 @@ internal object AndroidInstallCredential {
 
     @androidx.annotation.Keep
     @JvmStatic fun gameplayServerRoots(context: Context): String? {
+        if (privateMode) {
+            val file = File(context.noBackupFilesDir, "sao-private-server-ca.pem")
+            if (!file.isFile || file.readText() != PrivateQuic.SERVER_CA_PEM) file.writeText(PrivateQuic.SERVER_CA_PEM)
+            return file.path
+        }
         if (!com.saonline.neonlauncher.BuildConfig.DEBUG) return null
         return File(context.noBackupFilesDir, "quic-test-server-ca.pem").takeIf { it.isFile }?.path
     }
@@ -58,14 +74,7 @@ internal object AndroidInstallCredential {
         lock.withLock {
             val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
             val file = AtomicFile(File(context.noBackupFilesDir, "neon-install-certificate.der"))
-            val key = if (store.containsAlias(alias)) store.getCertificate(alias).publicKey else {
-                val generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
-                generator.initialize(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
-                    .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-                    .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_NONE)
-                    .build())
-                generator.generateKeyPair().public
-            }
+            val key = installPublicKey(store)
             val factory = CertificateFactory.getInstance("X.509")
             val cached = try {
                 file.openRead().use { factory.generateCertificate(it) as X509Certificate }
@@ -106,6 +115,51 @@ internal object AndroidInstallCredential {
             certificate.checkValidity()
             if (!certificate.publicKey.encoded.contentEquals(key.encoded) || certificate.basicConstraints >= 0 ||
                 certificate.extendedKeyUsage != listOf(clientAuth)) throw IOException("Invalid Android transport certificate.")
+            val output = file.startWrite()
+            try {
+                output.write(certificate.encoded)
+                file.finishWrite(output)
+            } catch (error: IOException) {
+                file.failWrite(output)
+                throw error
+            }
+            certificate
+        }
+    }
+
+    private fun installPublicKey(store: KeyStore): java.security.PublicKey =
+        if (store.containsAlias(alias)) store.getCertificate(alias).publicKey else {
+            val generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
+            generator.initialize(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
+                .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_NONE)
+                .build())
+            generator.generateKeyPair().public
+        }
+
+    /**
+     * Certificate from a server operator's own enrollment service ([PrivateQuic]) for the same Keystore key.
+     * A cached certificate is reused until it is within a day of expiry. Blocking network access: call off the main thread.
+     */
+    suspend fun enrollPrivate(context: Context, host: String): X509Certificate = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            val key = installPublicKey(store)
+            val file = AtomicFile(certificateFile(context, true))
+            val factory = CertificateFactory.getInstance("X.509")
+            val cached = try {
+                file.openRead().use { factory.generateCertificate(it) as X509Certificate }
+            } catch (_: FileNotFoundException) { null }
+              catch (_: java.security.cert.CertificateException) { null }
+            val now = System.currentTimeMillis()
+            if (cached != null && cached.publicKey.encoded.contentEquals(key.encoded) &&
+                cached.notBefore.time <= now && cached.notAfter.time > now + TimeUnit.DAYS.toMillis(1)) {
+                return@withLock cached
+            }
+            val certificate = PrivateQuic.requestCertificate(host, key.encoded)
+            certificate.checkValidity()
+            if (!certificate.publicKey.encoded.contentEquals(key.encoded) || certificate.basicConstraints >= 0 ||
+                certificate.extendedKeyUsage != listOf(clientAuth)) throw IOException("Invalid private install certificate.")
             val output = file.startWrite()
             try {
                 output.write(certificate.encoded)
