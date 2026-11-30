@@ -24,7 +24,7 @@
 // hooked (an earlier version hooked RenderEverythingBarRoads to drop those entities).
 namespace WorldRPG::Game {
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && defined(__aarch64__)
 namespace {
 
 // Verified against the GTA 2.10 arm64 RenderQueue constructor, Flush and GraphicsThread.
@@ -61,8 +61,9 @@ UpdateBuffer g_updateVertices = nullptr;
 UpdateBuffer g_updateIndices = nullptr;
 
 bool EnsureUploadSpace(unsigned size, std::size_t overhead) {
+    if (!g_renderQueue) return false;
     auto* queue = *g_renderQueue;
-    if (!queue || !queue->begin) return false;
+    if (!queue || !queue->begin || !queue->end || queue->end < queue->begin) return false;
     const std::size_t need = static_cast<std::size_t>(size) + overhead;
     if (need <= static_cast<std::size_t>(queue->end - queue->begin)) return true;
 
@@ -106,19 +107,19 @@ bool EnsureUploadSpace(unsigned size, std::size_t overhead) {
 }
 
 void CopyVerticesChecked(const void* data, unsigned size, void (*copy)()) {
-    if (EnsureUploadSpace(size, 0x18 + 7)) g_copyVertices(data, size, copy);
+    if (g_copyVertices && EnsureUploadSpace(size, 0x18 + 7)) g_copyVertices(data, size, copy);
 }
 
 void CopyIndicesChecked(const void* data, unsigned size) {
-    if (EnsureUploadSpace(size, 0x0c + 3 + 7)) g_copyIndices(data, size);
+    if (g_copyIndices && EnsureUploadSpace(size, 0x0c + 3 + 7)) g_copyIndices(data, size);
 }
 
 void UpdateVerticesChecked(void* buffer, const void* data, unsigned size) {
-    if (EnsureUploadSpace(size, 0x40 + 7)) g_updateVertices(buffer, data, size);
+    if (g_updateVertices && EnsureUploadSpace(size, 0x40 + 7)) g_updateVertices(buffer, data, size);
 }
 
 void UpdateIndicesChecked(void* buffer, const void* data, unsigned size) {
-    if (EnsureUploadSpace(size, 0x40 + 3 + 7)) g_updateIndices(buffer, data, size);
+    if (g_updateIndices && EnsureUploadSpace(size, 0x40 + 3 + 7)) g_updateIndices(buffer, data, size);
 }
 
 template<class Fn>
@@ -185,28 +186,39 @@ void SkipStorySaveOnAndroidPause(void* library, Hook::MemoryPatcher& patcher) {
 std::uint64_t (*g_arraysGetId)(std::uint64_t) = nullptr;
 void* (*g_firstAtomic)(void*) = nullptr;
 
+bool IsAlignedNativePtr(const void* p) {
+    const auto addr = reinterpret_cast<std::uintptr_t>(p);
+    return addr >= 0x10000u && (addr & (alignof(void*) - 1)) == 0;
+}
+
 std::uint64_t SortKey(const void* slot) {
-    void* entity = *static_cast<void* const*>(slot);
-    if (!entity) return 0;
-    void* object = *reinterpret_cast<void**>(static_cast<unsigned char*>(entity) + 0x20);
-    if (!object) return 0;
+    if (!slot || !g_firstAtomic || !g_arraysGetId) return 0;
+    void* entity = nullptr;
+    std::memcpy(&entity, slot, sizeof(entity));
+    if (!IsAlignedNativePtr(entity)) return 0;
+    void* object = nullptr;
+    std::memcpy(&object, static_cast<const unsigned char*>(entity) + 0x20, sizeof(object));
+    if (!IsAlignedNativePtr(object)) return 0;
     void* atomic = object;
-    if (*static_cast<unsigned char*>(object) != 1) {
+    if (*static_cast<const unsigned char*>(object) != 1) {
         atomic = g_firstAtomic(object);
-        if (!atomic) return 0;
+        if (!IsAlignedNativePtr(atomic)) return 0;
     }
-    void* geometry = *reinterpret_cast<void**>(static_cast<unsigned char*>(atomic) + 0x30);
-    if (!geometry) return 0;
-    void* instance = *reinterpret_cast<void**>(static_cast<unsigned char*>(geometry) + 0x98);
-    if (!instance) return 0;
+    void* geometry = nullptr;
+    std::memcpy(&geometry, static_cast<const unsigned char*>(atomic) + 0x30, sizeof(geometry));
+    if (!IsAlignedNativePtr(geometry)) return 0;
+    void* instance = nullptr;
+    std::memcpy(&instance, static_cast<const unsigned char*>(geometry) + 0x98, sizeof(instance));
+    if (!IsAlignedNativePtr(instance)) return 0;
     std::uint64_t handle = 0;
-    std::memcpy(&handle, static_cast<unsigned char*>(instance) + 0x5c, sizeof(handle));
+    std::memcpy(&handle, static_cast<const unsigned char*>(instance) + 0x5c, sizeof(handle));
     if (handle == 0) {
         static int reported = 0;
         if (reported < 10) {
             ++reported;
-            const int model = *reinterpret_cast<std::int16_t*>(static_cast<unsigned char*>(entity) + 50);
-            ENGINE_LOGE("RenderGuard: LOD entity %p model %d has no vertex array; sorted as id 0", entity, model);
+            std::int16_t model = 0;
+            std::memcpy(&model, static_cast<const unsigned char*>(entity) + 50, sizeof(model));
+            ENGINE_LOGE("RenderGuard: LOD entity %p model %d has no vertex array; sorted as id 0", entity, static_cast<int>(model));
         }
         return 0;
     }

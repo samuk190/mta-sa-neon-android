@@ -26,13 +26,17 @@ Java_com_saonline_neonlauncher_game_GameActivity_nativeSetHUDElementParams(
     JNIEnv* env, jobject /*thiz*/, jstring elementName,
     jfloat x, jfloat y, jfloat width, jfloat height, jboolean visible)
 {
+    if (!env || !elementName) return;
     if (!g_hudRenderer) {
         JNI_HUD_LOGE("nativeSetHUDElementParams: HUD renderer not initialized");
         return;
     }
 
     const char* nameStr = env->GetStringUTFChars(elementName, nullptr);
-    if (!nameStr) return;
+    if (!nameStr) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return;
+    }
 
     WorldRPG::Game::HUDElementParams params;
     params.x = x;
@@ -53,12 +57,19 @@ JNIEXPORT jstring JNICALL
 Java_com_saonline_neonlauncher_game_GameActivity_nativeGetHUDElementParams(
     JNIEnv* env, jobject /*thiz*/, jstring elementName)
 {
+    if (!env) return nullptr;
     if (!g_hudRenderer) {
         return env->NewStringUTF("ERROR: HUD not initialized");
     }
+    if (!elementName) {
+        return env->NewStringUTF("ERROR: null element name");
+    }
 
     const char* nameStr = env->GetStringUTFChars(elementName, nullptr);
-    if (!nameStr) return env->NewStringUTF("ERROR: null element name");
+    if (!nameStr) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return env->NewStringUTF("ERROR: null element name");
+    }
 
     auto params = g_hudRenderer->getElementParams(nameStr);
     env->ReleaseStringUTFChars(elementName, nameStr);
@@ -77,6 +88,7 @@ JNIEXPORT jstring JNICALL
 Java_com_saonline_neonlauncher_game_GameActivity_nativeListHUDElements(
     JNIEnv* env, jobject /*thiz*/)
 {
+    if (!env) return nullptr;
     if (!g_hudRenderer) {
         return env->NewStringUTF("ERROR: HUD not initialized");
     }
@@ -99,10 +111,13 @@ JNIEXPORT void JNICALL
 Java_com_saonline_neonlauncher_game_GameActivity_nativeAddChatMessage(
     JNIEnv* env, jobject /*thiz*/, jstring message, jint color)
 {
-    if (!g_hudRenderer) return;
+    if (!env || !message || !g_hudRenderer) return;
 
     const char* msgStr = env->GetStringUTFChars(message, nullptr);
-    if (!msgStr) return;
+    if (!msgStr) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return;
+    }
 
     // ASCII normalization is handled inside HUDRenderer::addChatMessage
     g_hudRenderer->addChatMessage(msgStr, static_cast<uint8_t>(color));

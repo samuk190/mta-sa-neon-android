@@ -37,6 +37,8 @@ Rgba MaterialColor(VehicleRgb rgb) {
 }
 
 void PaintMaterials(void* clump) {
+    if (!original) return;
+    if (!clump || !palette || !indices) return original(clump);
     Palette draw;
     bool found = false;
     {
@@ -74,27 +76,34 @@ void PaintMaterials(void* clump) {
 } // namespace
 
 void Install(void* handle) {
+#if !defined(__aarch64__)
+    (void)handle;
+    return;
+#else
     if (!handle || original) return;
     void* target = dlsym(handle, "_ZN17CVehicleModelInfo20SetEditableMaterialsEP7RpClump");
     indices = static_cast<uint8_t*>(dlsym(handle, "_ZN17CVehicleModelInfo13ms_currentColE"));
     palette = static_cast<Rgba*>(dlsym(handle, "_ZN17CVehicleModelInfo21ms_vehicleColourTableE"));
     Dl_info info{};
-    if (!target || !indices || !palette || !dladdr(target, &info)) return;
+    if (!target || !indices || !palette || !dladdr(target, &info) || !info.dli_fbase) return;
     const auto base = reinterpret_cast<uintptr_t>(info.dli_fbase);
     // libGTASA 2.10 ARM64 SetupRender 0x6a5f1c loads the clump then jumps via PLT.
     // readelf: R_AARCH64_JUMP_SLOT SetEditableMaterials at 0x83dee0, inside GNU_RELRO.
     // The function uses ADRP in its prologue, so call its original entry directly.
     if (reinterpret_cast<uintptr_t>(target) != base + 0x4603b0) return;
-    auto** slot = reinterpret_cast<void**>(base + 0x83dee0);
+    const uintptr_t slotAddr = base + 0x83dee0;
+    if ((slotAddr & (alignof(void*) - 1)) != 0) return;
+    auto** slot = reinterpret_cast<void**>(slotAddr);
     const long size = sysconf(_SC_PAGESIZE);
     if (*slot != target || size <= 0) return;
-    void* page = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(slot) & ~(uintptr_t(size) - 1));
+    void* page = reinterpret_cast<void*>(slotAddr & ~(uintptr_t(size) - 1));
     if (mprotect(page, size, PROT_READ | PROT_WRITE) != 0) return;
     original = reinterpret_cast<void (*)(void*)>(target);
     __atomic_store_n(slot, reinterpret_cast<void*>(&PaintMaterials), __ATOMIC_RELEASE);
     if (mprotect(page, size, PROT_READ) != 0)
         __android_log_print(ANDROID_LOG_ERROR, "WorldRPGNeon", "Vehicle paint GOT protection restore failed");
     __android_log_print(ANDROID_LOG_INFO, "WorldRPGNeon", "Vehicle material colors installed");
+#endif
 }
 
 void Track(void* clump, uint32_t id, const VehicleColors& colors) {

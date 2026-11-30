@@ -98,8 +98,12 @@ static jmethodID g_integerIntValueMethod = nullptr;
 
 namespace {
 jstring NewJStringFromUtf8(JNIEnv* env, std::string_view text) {
+    if (!env) return nullptr;
     const auto wide = WorldRPG::Utf8::ToUtf16(text);
-    return env->NewString(reinterpret_cast<const jchar*>(wide.data()), static_cast<jsize>(wide.size()));
+    if (wide.size() > 0x7FFFFFFFu) return nullptr;
+    jstring str = env->NewString(reinterpret_cast<const jchar*>(wide.data()), static_cast<jsize>(wide.size()));
+    if (!str && env->ExceptionCheck()) env->ExceptionClear();
+    return str;
 }
 
 std::string JStringToUtf8(JNIEnv* env, jstring value) {
@@ -177,13 +181,15 @@ float MeasureText(const std::string& utf8, float pixelSize, const std::string& f
         jstring jtext = env->NewString(reinterpret_cast<const jchar*>(wide.data()), static_cast<jsize>(wide.size()));
         if (jtext) {
             jstring jfont = fontFile.empty() ? nullptr : NewJStringFromUtf8(env, fontFile);
-            width = env->CallFloatMethod(activity, g_measureTextMethod, jtext, static_cast<jfloat>(pixelSize), jfont,
-                                         static_cast<jboolean>(bold ? JNI_TRUE : JNI_FALSE));
-            if (jfont) env->DeleteLocalRef(jfont);
-            if (env->ExceptionCheck()) {
-                env->ExceptionClear();
-                width = -1.f;
+            if (fontFile.empty() || jfont) {
+                width = env->CallFloatMethod(activity, g_measureTextMethod, jtext, static_cast<jfloat>(pixelSize), jfont,
+                                             static_cast<jboolean>(bold ? JNI_TRUE : JNI_FALSE));
+                if (env->ExceptionCheck()) {
+                    env->ExceptionClear();
+                    width = -1.f;
+                }
             }
+            if (jfont) env->DeleteLocalRef(jfont);
             env->DeleteLocalRef(jtext);
         } else if (env->ExceptionCheck()) {
             env->ExceptionClear();
@@ -228,14 +234,18 @@ bool TakePixels(JNIEnv* env, jintArray result, std::vector<uint32_t>& argb, unsi
     bool ok = false;
     if (count >= 2) {
         env->GetIntArrayRegion(result, 0, 2, head);
-        const jlong pixels = static_cast<jlong>(head[0]) * static_cast<jlong>(head[1]);
-        if (head[0] > 0 && head[1] > 0 && pixels == static_cast<jlong>(count) - 2) {
-            argb.resize(static_cast<size_t>(pixels));
-            env->GetIntArrayRegion(result, 2, static_cast<jsize>(pixels), reinterpret_cast<jint*>(argb.data()));
-            width = static_cast<unsigned>(head[0]);
-            height = static_cast<unsigned>(head[1]);
-            ok = !env->ExceptionCheck();
-            if (!ok) env->ExceptionClear();
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        } else {
+            const jlong pixels = static_cast<jlong>(head[0]) * static_cast<jlong>(head[1]);
+            if (head[0] > 0 && head[1] > 0 && pixels == static_cast<jlong>(count) - 2) {
+                argb.resize(static_cast<size_t>(pixels));
+                env->GetIntArrayRegion(result, 2, static_cast<jsize>(pixels), reinterpret_cast<jint*>(argb.data()));
+                width = static_cast<unsigned>(head[0]);
+                height = static_cast<unsigned>(head[1]);
+                ok = !env->ExceptionCheck();
+                if (!ok) env->ExceptionClear();
+            }
         }
     }
     env->DeleteLocalRef(result);
@@ -243,12 +253,20 @@ bool TakePixels(JNIEnv* env, jintArray result, std::vector<uint32_t>& argb, unsi
 }
 
 jintArray ToIntArray(JNIEnv* env, const std::vector<uint32_t>& argb) {
+    if (!env || argb.size() > 0x7FFFFFFFu) return nullptr;
     jintArray array = env->NewIntArray(static_cast<jsize>(argb.size()));
     if (!array) {
         if (env->ExceptionCheck()) env->ExceptionClear();
         return nullptr;
     }
-    env->SetIntArrayRegion(array, 0, static_cast<jsize>(argb.size()), reinterpret_cast<const jint*>(argb.data()));
+    if (!argb.empty()) {
+        env->SetIntArrayRegion(array, 0, static_cast<jsize>(argb.size()), reinterpret_cast<const jint*>(argb.data()));
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            env->DeleteLocalRef(array);
+            return nullptr;
+        }
+    }
     return array;
 }
 }  // namespace
@@ -337,10 +355,19 @@ bool EncodePixels(const std::vector<uint32_t>& argb, unsigned width, unsigned he
     }
     if (!result) return false;
     const jsize length = env->GetArrayLength(result);
-    out.resize(static_cast<size_t>(length));
-    if (length > 0) env->GetByteArrayRegion(result, 0, length, reinterpret_cast<jbyte*>(&out[0]));
+    bool ok = false;
+    if (length > 0) {
+        out.resize(static_cast<size_t>(length));
+        env->GetByteArrayRegion(result, 0, length, reinterpret_cast<jbyte*>(&out[0]));
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            out.clear();
+        } else {
+            ok = true;
+        }
+    }
     env->DeleteLocalRef(result);
-    return length > 0;
+    return ok;
 }
 
 bool StorePixels(const std::string& name, const std::vector<uint32_t>& argb, unsigned width, unsigned height) {
@@ -425,7 +452,7 @@ void VoiceConfigChanged(bool enabled, uint32_t sampleRate) {
 }
 
 void VoicePlaybackPcm(uint32_t playerId, const int16_t* samples, size_t sampleCount, uint32_t sampleRate) {
-    if (!g_onVoicePlaybackMethod || !samples || sampleCount == 0) return;
+    if (!g_onVoicePlaybackMethod || !samples || sampleCount == 0 || sampleCount > 0x7FFFFFFFu) return;
     EnvScope scope;
     JNIEnv* env = scope.env;
     jobject activity = AcquireActivityRef(env);
@@ -438,8 +465,10 @@ void VoicePlaybackPcm(uint32_t playerId, const int16_t* samples, size_t sampleCo
         return;
     }
     env->SetShortArrayRegion(arr, 0, count, reinterpret_cast<const jshort*>(samples));
-    env->CallVoidMethod(activity, g_onVoicePlaybackMethod,
-                        static_cast<jint>(playerId), arr, static_cast<jint>(sampleRate));
+    if (!env->ExceptionCheck()) {
+        env->CallVoidMethod(activity, g_onVoicePlaybackMethod,
+                            static_cast<jint>(playerId), arr, static_cast<jint>(sampleRate));
+    }
     if (env->ExceptionCheck()) env->ExceptionClear();
     env->DeleteLocalRef(arr);
     env->DeleteLocalRef(activity);
@@ -505,7 +534,7 @@ std::atomic<bool> g_enterServer{false};
 bool g_sessionOpened = false;
 
 bool isOwner(JNIEnv* env, jobject activity) {
-    return g_state && g_gameActivityRef && env->IsSameObject(activity, g_gameActivityRef);
+    return env && activity && g_state && g_gameActivityRef && env->IsSameObject(activity, g_gameActivityRef);
 }
 
 } // anonymous namespace
@@ -528,23 +557,32 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /*reserved*/) {
     g_jvm = vm;
     if (jclass bridge = env->FindClass("com/saonline/neonlauncher/network/NativeHttpBridge")) {
         g_httpBridgeClass = static_cast<jclass>(env->NewGlobalRef(bridge));
+        if (env->ExceptionCheck()) env->ExceptionClear();
         g_httpDownloadMethod = env->GetStaticMethodID(
             bridge, "downloadToFile", "(Ljava/lang/String;Ljava/lang/String;I)[Ljava/lang/String;");
+        if (!g_httpDownloadMethod && env->ExceptionCheck()) env->ExceptionClear();
         g_httpFetchHopMethod = env->GetStaticMethodID(
             bridge, "fetchHop",
             "(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;[BI)[Ljava/lang/Object;");
+        if (!g_httpFetchHopMethod && env->ExceptionCheck()) env->ExceptionClear();
         env->DeleteLocalRef(bridge);
+    } else if (env->ExceptionCheck()) {
+        env->ExceptionClear();
     }
-    if (env->ExceptionCheck()) env->ExceptionClear();
     if (jclass strCls = env->FindClass("java/lang/String")) {
         g_javaStringClass = static_cast<jclass>(env->NewGlobalRef(strCls));
+        if (env->ExceptionCheck()) env->ExceptionClear();
         env->DeleteLocalRef(strCls);
+    } else if (env->ExceptionCheck()) {
+        env->ExceptionClear();
     }
     if (jclass intCls = env->FindClass("java/lang/Integer")) {
         g_integerIntValueMethod = env->GetMethodID(intCls, "intValue", "()I");
+        if (!g_integerIntValueMethod && env->ExceptionCheck()) env->ExceptionClear();
         env->DeleteLocalRef(intCls);
+    } else if (env->ExceptionCheck()) {
+        env->ExceptionClear();
     }
-    if (env->ExceptionCheck()) env->ExceptionClear();
     JNI_LOGI("JNI_OnLoad: libsaonlineneon.so loaded");
     // Engine process only: libGTASA is already loaded and its engine thread has not started yet.
     WorldRPG::Game::InstallGameHeap();
@@ -582,9 +620,13 @@ Java_com_saonline_neonlauncher_game_GameActivity_nativeInit(JNIEnv* env, jobject
     state->packetHandler->registerAll(*state->network);
 
     jclass activityClass = env->GetObjectClass(thiz);
-    if (!activityClass) return JNI_FALSE;
+    if (!activityClass) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return JNI_FALSE;
+    }
     jmethodID callback = env->GetMethodID(
         activityClass, "onNativeConnectionStateChange", "(ZLjava/lang/String;)V");
+    if (!callback && env->ExceptionCheck()) env->ExceptionClear();
     g_onGameLineMethod = env->GetMethodID(activityClass, "onNativeGameLine", "(ILjava/lang/String;)V");
     if (!g_onGameLineMethod && env->ExceptionCheck()) env->ExceptionClear();
     g_onDxFrameMethod = env->GetMethodID(activityClass, "onNativeDxFrame", "(Ljava/lang/String;)V");
@@ -617,16 +659,18 @@ Java_com_saonline_neonlauncher_game_GameActivity_nativeInit(JNIEnv* env, jobject
     }
 
     activityClass = env->GetObjectClass(thiz);
-    jmethodID identityCallback = env->GetMethodID(activityClass, "onNativeIdentityRequest", "(JLjava/lang/String;Ljava/lang/String;I)V");
+    jmethodID identityCallback = activityClass
+        ? env->GetMethodID(activityClass, "onNativeIdentityRequest", "(JLjava/lang/String;Ljava/lang/String;I)V")
+        : nullptr;
     if (env->ExceptionCheck()) env->ExceptionClear();
-    env->DeleteLocalRef(activityClass);
+    if (activityClass) env->DeleteLocalRef(activityClass);
     if (identityCallback) state->join->SetIdentityCallback([identityCallback](uint64_t requestId, const std::string& serverId,
             const std::string& endpoint, WorldRPG::Net::NeonAuthMode mode) {
         WorldRPG::JniBridge::EnvScope scope;
         jobject activity = AcquireActivityRef(scope.env);
         if (!activity) return;
         jstring id = NewJStringFromUtf8(scope.env, serverId);
-        jstring address = NewJStringFromUtf8(scope.env, endpoint);
+        jstring address = id ? NewJStringFromUtf8(scope.env, endpoint) : nullptr;
         if (id && address) scope.env->CallVoidMethod(activity, identityCallback, static_cast<jlong>(requestId), id, address, static_cast<jint>(mode));
         if (id) scope.env->DeleteLocalRef(id);
         if (address) scope.env->DeleteLocalRef(address);
@@ -987,8 +1031,12 @@ static void PulseClient(JNIEnv* env, jobject thiz, bool renderFrame) {
     if (frame.empty() && lastFrameEmpty) return;
     lastFrameEmpty = frame.empty();
     const auto wide = WorldRPG::Utf8::ToUtf16(frame);
+    if (wide.size() > 0x7FFFFFFFu) return;
     jstring jtext = env->NewString(reinterpret_cast<const jchar*>(wide.data()), static_cast<jsize>(wide.size()));
-    if (!jtext) return;
+    if (!jtext) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return;
+    }
     env->CallVoidMethod(g_gameActivityRef, g_onDxFrameMethod, jtext);
     if (env->ExceptionCheck()) env->ExceptionClear();
     env->DeleteLocalRef(jtext);
@@ -1072,13 +1120,17 @@ Java_com_saonline_neonlauncher_game_EngineHostActivity_nativeSoundStream(
 JNIEXPORT void JNICALL
 Java_com_saonline_neonlauncher_game_EngineHostActivity_nativeSoundAnalysis(
     JNIEnv* env, jobject, jint id, jint leftLevel, jint rightLevel, jfloatArray fft, jfloatArray wave) {
-    jfloat* fftPtr = fft ? env->GetFloatArrayElements(fft, nullptr) : nullptr;
+    if (!env) return;
     const jsize fftLen = fft ? env->GetArrayLength(fft) : 0;
-    jfloat* wavePtr = wave ? env->GetFloatArrayElements(wave, nullptr) : nullptr;
     const jsize waveLen = wave ? env->GetArrayLength(wave) : 0;
+    jfloat* fftPtr = (fft && fftLen > 0) ? env->GetFloatArrayElements(fft, nullptr) : nullptr;
+    if (!fftPtr && env->ExceptionCheck()) env->ExceptionClear();
+    jfloat* wavePtr = (wave && waveLen > 0) ? env->GetFloatArrayElements(wave, nullptr) : nullptr;
+    if (!wavePtr && env->ExceptionCheck()) env->ExceptionClear();
     WorldRPG::Script::ActiveVmNoteSoundAnalysis(
         static_cast<uint32_t>(id), static_cast<int>(leftLevel), static_cast<int>(rightLevel),
-        fftPtr, static_cast<int>(fftLen), wavePtr, static_cast<int>(waveLen));
+        fftPtr, fftPtr ? static_cast<int>(fftLen) : 0,
+        wavePtr, wavePtr ? static_cast<int>(waveLen) : 0);
     if (fftPtr) env->ReleaseFloatArrayElements(fft, fftPtr, JNI_ABORT);
     if (wavePtr) env->ReleaseFloatArrayElements(wave, wavePtr, JNI_ABORT);
 }
@@ -1293,12 +1345,16 @@ Java_com_saonline_neonlauncher_game_EngineHostActivity_nativeVoiceSetTransmit(
 JNIEXPORT void JNICALL
 Java_com_saonline_neonlauncher_game_EngineHostActivity_nativeVoiceMicPcm(
     JNIEnv* env, jobject, jshortArray samples, jint count) {
-    if (!samples || count <= 0) return;
+    if (!env || !samples || count <= 0) return;
     const jsize arrLen = env->GetArrayLength(samples);
     const jsize toCopy = count < arrLen ? count : arrLen;
     if (toCopy <= 0) return;
     std::vector<int16_t> pcm(static_cast<size_t>(toCopy));
     env->GetShortArrayRegion(samples, 0, toCopy, reinterpret_cast<jshort*>(pcm.data()));
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return;
+    }
     WorldRPG::Audio::VoiceRuntime::OnMicPcm(pcm.data(), pcm.size());
 }
 
@@ -1515,7 +1571,7 @@ bool PlatformHttpDownloadToFile(
 
     bool ok = false;
     jstring jUrl = NewJStringFromUtf8(env, url);
-    jstring jPath = NewJStringFromUtf8(env, partPath);
+    jstring jPath = jUrl ? NewJStringFromUtf8(env, partPath) : nullptr;
     if (jUrl && jPath) {
         auto result = static_cast<jobjectArray>(env->CallStaticObjectMethod(
             g_httpBridgeClass, g_httpDownloadMethod, jUrl, jPath, static_cast<jint>(timeoutMs)));
@@ -1524,7 +1580,9 @@ bool PlatformHttpDownloadToFile(
             errorOut = "https bridge exception";
         } else if (result && env->GetArrayLength(result) >= 2) {
             auto jStatus = static_cast<jstring>(env->GetObjectArrayElement(result, 0));
+            if (env->ExceptionCheck()) { env->ExceptionClear(); jStatus = nullptr; }
             auto jErr = static_cast<jstring>(env->GetObjectArrayElement(result, 1));
+            if (env->ExceptionCheck()) { env->ExceptionClear(); jErr = nullptr; }
             const std::string statusStr = JStringToUtf8(env, jStatus);
             const std::string errStr = JStringToUtf8(env, jErr);
             if (jStatus) env->DeleteLocalRef(jStatus);
@@ -1583,35 +1641,61 @@ HttpsHopResult PlatformHttpsFetchHop(
         return out;
     }
 
+    if (headers.size() > 0x7FFFFFFFu || body.size() > 0x7FFFFFFFu) {
+        out.transportCode = 27;  // kErrOutOfMemory
+        if (attached) g_jvm->DetachCurrentThread();
+        return out;
+    }
+
     jstring jUrl = NewJStringFromUtf8(env, url);
-    jstring jMethod = NewJStringFromUtf8(env, method);
-    jobjectArray jNames = env->NewObjectArray(static_cast<jsize>(headers.size()), g_javaStringClass, nullptr);
-    jobjectArray jValues = env->NewObjectArray(static_cast<jsize>(headers.size()), g_javaStringClass, nullptr);
+    jstring jMethod = jUrl ? NewJStringFromUtf8(env, method) : nullptr;
+    jobjectArray jNames = jMethod ? env->NewObjectArray(static_cast<jsize>(headers.size()), g_javaStringClass, nullptr) : nullptr;
+    if (!jNames && env->ExceptionCheck()) env->ExceptionClear();
+    jobjectArray jValues = jNames ? env->NewObjectArray(static_cast<jsize>(headers.size()), g_javaStringClass, nullptr) : nullptr;
+    if (!jValues && env->ExceptionCheck()) env->ExceptionClear();
     jbyteArray jBody = nullptr;
-    if (!body.empty()) {
+    if (!body.empty() && jValues) {
         jBody = env->NewByteArray(static_cast<jsize>(body.size()));
-        if (jBody) {
+        if (jBody && !env->ExceptionCheck()) {
             env->SetByteArrayRegion(jBody, 0, static_cast<jsize>(body.size()),
                                     reinterpret_cast<const jbyte*>(body.data()));
         }
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            if (jBody) { env->DeleteLocalRef(jBody); jBody = nullptr; }
+        }
     }
-    if (jNames && jValues) {
+    bool headersOk = (jNames != nullptr && jValues != nullptr);
+    if (headersOk) {
         for (size_t i = 0; i < headers.size(); ++i) {
             jstring k = NewJStringFromUtf8(env, headers[i].first);
-            jstring v = NewJStringFromUtf8(env, headers[i].second);
-            if (k) {
-                env->SetObjectArrayElement(jNames, static_cast<jsize>(i), k);
-                env->DeleteLocalRef(k);
+            jstring v = k ? NewJStringFromUtf8(env, headers[i].second) : nullptr;
+            if (!k || !v) {
+                if (k) env->DeleteLocalRef(k);
+                if (v) env->DeleteLocalRef(v);
+                headersOk = false;
+                break;
             }
-            if (v) {
-                env->SetObjectArrayElement(jValues, static_cast<jsize>(i), v);
+            env->SetObjectArrayElement(jNames, static_cast<jsize>(i), k);
+            env->DeleteLocalRef(k);
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
                 env->DeleteLocalRef(v);
+                headersOk = false;
+                break;
+            }
+            env->SetObjectArrayElement(jValues, static_cast<jsize>(i), v);
+            env->DeleteLocalRef(v);
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                headersOk = false;
+                break;
             }
         }
     }
 
     const bool bodyOk = body.empty() || jBody != nullptr;
-    if (jUrl && jMethod && jNames && jValues && bodyOk && !env->ExceptionCheck()) {
+    if (jUrl && jMethod && headersOk && bodyOk && !env->ExceptionCheck()) {
         auto result = static_cast<jobjectArray>(env->CallStaticObjectMethod(
             g_httpBridgeClass, g_httpFetchHopMethod, jUrl, jMethod, jNames, jValues, jBody,
             static_cast<jint>(timeoutMs)));

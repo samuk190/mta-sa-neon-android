@@ -108,7 +108,7 @@ PortFns& Fns() {
 // unconditional `b` to the same target gives the desktop behaviour.
 // Applied lazily on the first remote ped, once per process.
 bool EnsurePlayerPedGroupPatch() {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && defined(__aarch64__)
     static bool done = false;
     static bool ok = false;
     if (done) return ok;
@@ -131,6 +131,11 @@ bool EnsurePlayerPedGroupPatch() {
     }
 
     auto* site = static_cast<unsigned char*>(ctor) + kSiteOffset;
+    const auto addr = reinterpret_cast<std::uintptr_t>(site);
+    if ((addr & 3u) != 0) {
+        ENGINE_LOGE("CPlayerPed group patch: unaligned patch site %p", static_cast<void*>(site));
+        return false;
+    }
     std::uint32_t word = 0;
     std::memcpy(&word, site, sizeof(word));
     if (word == kPatchedWord) {
@@ -149,7 +154,6 @@ bool EnsurePlayerPedGroupPatch() {
         return false;
     }
     const auto pageSize = static_cast<std::uintptr_t>(pageSizeLong);
-    const auto addr = reinterpret_cast<std::uintptr_t>(site);
     void* page = reinterpret_cast<void*>(addr & ~(pageSize - 1));
 
     if (mprotect(page, pageSize, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
@@ -423,15 +427,23 @@ bool DestroyRemotePlayerPed(void* ped) {
     // shadow->owner == entity while the entity holds it; a pointer that breaks it is cleared here, with the same store
     // ReturnRealTimeShadow would have made.
     auto* raw = static_cast<unsigned char*>(ped);
-    void* shadow = *reinterpret_cast<void**>(raw + 0x190);
-    if (shadow && *reinterpret_cast<void**>(shadow) != ped) {
-        static int stale = 0;
-        if (stale < 4) {
-            ++stale;
-            ENGINE_LOGI("DIAG remote ped destroy: stale real-time shadow %p (owner %p) cleared on %p", shadow,
-                *reinterpret_cast<void**>(shadow), ped);
+    void* shadow = nullptr;
+    std::memcpy(&shadow, raw + 0x190, sizeof(shadow));
+    const auto shadowAddr = reinterpret_cast<uintptr_t>(shadow);
+    if (shadow) {
+        void* shadowOwner = nullptr;
+        const bool readableShadow = shadowAddr >= 0x10000u && (shadowAddr & (alignof(void*) - 1)) == 0;
+        if (readableShadow) std::memcpy(&shadowOwner, shadow, sizeof(shadowOwner));
+        if (!readableShadow || shadowOwner != ped) {
+            static int stale = 0;
+            if (stale < 4) {
+                ++stale;
+                ENGINE_LOGI("DIAG remote ped destroy: stale real-time shadow %p (owner %p) cleared on %p", shadow,
+                    shadowOwner, ped);
+            }
+            void* nullPtr = nullptr;
+            std::memcpy(raw + 0x190, &nullPtr, sizeof(nullPtr));
         }
-        *reinterpret_cast<void**>(raw + 0x190) = nullptr;
     }
     pedDtor(ped);
     pedDelete(ped);
@@ -582,7 +594,7 @@ bool drivebyButtonPressed = false;
 thread_local uintptr_t g_weaponGateCaller = 0;
 bool CameraIsTargeting(void* camera) {
     if (g_remoteContext) return (g_remoteHeld & PlayerWeaponSync::kAim) != 0;
-    return originalTargeting(camera);
+    return originalTargeting ? originalTargeting(camera) : false;
 }
 
 using WeaponHeldFn = int (*)(void*, void*, bool);
@@ -613,32 +625,37 @@ uintptr_t aimGunStart = 0;
 void DrivebyPlayerTarget(void* task, void* ped) {
     auto* stick = FindStick(ped);
     if (!stick && !g_remoteContext && !IsRemoteNetworkPlayer(ped)) {
-        originalPlayerTarget(task, ped);
+        if (originalPlayerTarget) originalPlayerTarget(task, ped);
         return;
     }
+    if (!task) return;
     // PlayerTarget selects the window animation and marks aim/fire ready.
     // GTA 2.10 stores the animation at 0x5e8c0c (ManageAnim loads it at
     // 0x5e80c4), and sets both flags at 0x5e8aac (loads 0x5e8944/0x5e8164).
     // Its remaining work switches the active player's global camera mode.
     auto* bytes = static_cast<uint8_t*>(task);
     const unsigned direction = stick && stick->aim.inVehicle ? stick->aim.drivebyDirection : 0;
-    *reinterpret_cast<int*>(bytes + 0x2c) = drivebyAnimations[bytes[0x12] != 0][direction & 3];
+    const int anim = drivebyAnimations[bytes[0x12] != 0][direction & 3];
+    std::memcpy(bytes + 0x2c, &anim, sizeof(anim));
     bytes[0x13] = bytes[0x14] = 1;
 }
 
 bool PointGun(void* ik, float yaw, float pitch, bool arm, float blend) {
-    void* ped = *static_cast<void**>(ik);
-    if (auto* stick = FindStick(ped); stick && stick->aim.full) {
-        const auto& aim = stick->aim;
-        yaw = aim.inVehicle ? aim.arm / PlayerWeaponSync::kArmUnits : aim.yaw;
-        pitch = aim.inVehicle ? 0.f : aim.arm / PlayerWeaponSync::kArmUnits;
-    } else if (!g_remoteContext && g_controlFindPlayerPed && ped == g_controlFindPlayerPed(-1) &&
-               HasNativeDriveby(ped)) {
-        lastLocalAimPed = ped;
-        lastLocalAimYaw = yaw;
-        lastLocalDrivebyAim = std::chrono::steady_clock::now();
+    if (ik) {
+        void* ped = nullptr;
+        std::memcpy(&ped, ik, sizeof(ped));
+        if (auto* stick = FindStick(ped); stick && stick->aim.full) {
+            const auto& aim = stick->aim;
+            yaw = aim.inVehicle ? aim.arm / PlayerWeaponSync::kArmUnits : aim.yaw;
+            pitch = aim.inVehicle ? 0.f : aim.arm / PlayerWeaponSync::kArmUnits;
+        } else if (!g_remoteContext && g_controlFindPlayerPed && ped == g_controlFindPlayerPed(-1) &&
+                   HasNativeDriveby(ped)) {
+            lastLocalAimPed = ped;
+            lastLocalAimYaw = yaw;
+            lastLocalDrivebyAim = std::chrono::steady_clock::now();
+        }
     }
-    return originalGunDirection(ik, yaw, pitch, arm, blend);
+    return originalGunDirection ? originalGunDirection(ik, yaw, pitch, arm, blend) : false;
 }
 
 // Only redirect the arm and torso calls made by CTaskSimpleUseGun::AimGun.
@@ -654,6 +671,7 @@ AimVector AimTarget(const PlayerWeaponSync::Aim& aim) {
 }
 void AimArm(void* chains, char* name, int arm, void* ped, void* entity, int bone, AimVector* offset,
             float speed, int duration, float priority) {
+    if (!originalPointArm) return;
     AimVector target;
     const auto* aim = WeaponPose(ped, reinterpret_cast<uintptr_t>(__builtin_return_address(0)));
     if (aim && (offset || entity) && !(aim->akimboUp && entity == ped)) {
@@ -666,18 +684,22 @@ void AimArm(void* chains, char* name, int arm, void* ped, void* entity, int bone
     originalPointArm(chains, name, arm, ped, entity, bone, offset, speed, duration, priority);
 }
 void AimTorso(void* ik, const AimVector& position) {
-    const auto* aim = WeaponPose(*static_cast<void**>(ik), reinterpret_cast<uintptr_t>(__builtin_return_address(0)));
+    if (!originalTorso) return;
+    void* ped = nullptr;
+    if (ik) std::memcpy(&ped, ik, sizeof(ped));
+    const auto* aim = ped ? WeaponPose(ped, reinterpret_cast<uintptr_t>(__builtin_return_address(0))) : nullptr;
     originalTorso(ik, aim ? AimTarget(*aim) : position);
 }
 bool ProcessWeaponTask(void* task, void* ped) {
+    if (!originalUseGunProcess) return false;
     const bool finished = originalUseGunProcess(task, ped);
     auto* stick = FindStick(ped);
-    if (finished || !stick || !stick->aim.full || !stick->aim.akimbo) return finished;
+    if (finished || !task || !stick || !stick->aim.full || !stick->aim.akimbo) return finished;
     auto* bytes = static_cast<uint8_t*>(task);
     if (bytes[0x18] >= 1 && bytes[0x18] <= 3 && (bytes[0x16] != 0) != stick->aim.akimboUp) {
         // ProcessPed stores skip-aim at 0x5dea9c and tests it at 0x5deab0.
         bytes[0x16] = stick->aim.akimboUp;
-        (stick->aim.akimboUp ? nativeAbortIK : nativeAimGun)(task, ped);
+        if (auto fn = stick->aim.akimboUp ? nativeAbortIK : nativeAimGun) fn(task, ped);
     }
     return finished;
 }
@@ -880,7 +902,7 @@ void RemotePlayerProcessControl(void* self) {
 }  // namespace
 
 bool InstallRemoteControlHook() {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && defined(__aarch64__)
     if (g_controlHook) return true;
     void* handle = dlopen("libGTASA.so", RTLD_NOLOAD | RTLD_GLOBAL);
     if (!handle) return false;
@@ -1009,9 +1031,10 @@ bool* includeTyres = nullptr;
 bool ShotSight(const AimVector& start, const AimVector& end, void* point, void** entity,
                bool buildings, bool vehicles, bool peds, bool objects, bool dummies,
                bool seeThrough, bool cameraIgnore, bool shootThrough) {
+    if (!originalShotSight) return false;
     const auto caller = reinterpret_cast<uintptr_t>(__builtin_return_address(0)) - g_instantHitAddress;
     const bool remotePrimary = g_replayRay && (caller == 0x544 || caller == 0x714);
-    if (!remotePrimary)
+    if (!remotePrimary || !includeTyres)
         return originalShotSight(start, end, point, entity, buildings, vehicles, peds, objects, dummies,
                                  seeThrough, cameraIgnore, shootThrough);
     const bool previous = *includeTyres;
@@ -1020,7 +1043,8 @@ bool ShotSight(const AimVector& start, const AimVector& end, void* point, void**
                                        seeThrough, cameraIgnore, shootThrough);
     *includeTyres = previous;
     // The native helper first checks entity type (0x704b50-0x704b5c).
-    if (hit && entity && *entity) checkVehicleOccupant(entity, point, g_replayRay->weapon, start, end);
+    if (hit && entity && *entity && checkVehicleOccupant)
+        checkVehicleOccupant(entity, point, g_replayRay->weapon, start, end);
     return hit;
 }
 
@@ -1030,7 +1054,7 @@ bool ShotSight(const AimVector& start, const AimVector& end, void* point, void**
 void SyncShotLine(const void* start, const void* end) {
     const auto caller = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
     const auto offset = caller - g_instantHitAddress;
-    if (g_instantHitAddress && (g_replayRay || g_fireCapture.active) &&
+    if (start && end && g_instantHitAddress && (g_replayRay || g_fireCapture.active) &&
         std::any_of(std::begin(kShotLineCalls), std::end(kShotLineCalls),
             [offset](const ShotLineCall& call) { return offset == call.offset + sizeof(uint32_t); })) {
         if (g_replayRay) {
@@ -1042,7 +1066,7 @@ void SyncShotLine(const void* start, const void* end) {
             g_fireCapture.have = g_fireCapture.fullLine = true;
         }
     }
-    g_originalShotLine(start, end);
+    if (g_originalShotLine) g_originalShotLine(start, end);
 }
 
 using SniperBulletFn = void (*)(void*, int, AimVector, AimVector);
@@ -1061,7 +1085,7 @@ void CaptureSniperBullet(void* owner, int weapon, AimVector start, AimVector vel
             g_fireCapture.have = g_fireCapture.fullLine = true;
         }
     }
-    g_originalSniperBullet(owner, weapon, start, velocity);
+    if (g_originalSniperBullet) g_originalSniperBullet(owner, weapon, start, velocity);
 }
 #endif
 
@@ -1194,7 +1218,7 @@ void CaptureLocalBulletHit(void* attacker, int weapon, const Combat::BulletHit& 
 }
 
 bool InstallLocalBulletFireHook() {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && defined(__aarch64__)
     if (g_bulletFireHook) return true;
     void* handle = dlopen("libGTASA.so", RTLD_NOLOAD | RTLD_GLOBAL);
     if (!handle) return false;
@@ -1322,12 +1346,17 @@ void InstallWeaponAimHooks() {
         ENGINE_LOGE("DIAG could not install the remote weapon hook for %s", symbol);
         return 0;
     };
+    auto codeWordAt = [](const void* fn, size_t offset) -> uint32_t {
+        uint32_t w = 0;
+        if (fn) std::memcpy(&w, static_cast<const uint8_t*>(fn) + offset, sizeof(w));
+        return w;
+    };
     const char* targetingName = "_ZN7CCamera17IsTargetingActiveEv";
-    const auto* targetingCode = static_cast<const uint32_t*>(dlsym(lib, targetingName));
-    const auto* setMode = static_cast<const uint32_t*>(dlsym(lib, "_ZN7CCamera22SetNewPlayerWeaponModeEsss"));
+    const void* targetingCode = dlsym(lib, targetingName);
+    const void* setMode = dlsym(lib, "_ZN7CCamera22SetNewPlayerWeaponModeEsss");
     auto* camera = static_cast<uint8_t*>(dlsym(lib, "TheCamera"));
     constexpr uint32_t modeStores[] = {0x79101801, 0x79102c03, 0x79102802, 0xb908101f};
-    if (camera && setMode && targetingCode && targetingCode[0x48 / 4] == 0x79501a68 &&
+    if (camera && setMode && targetingCode && codeWordAt(targetingCode, 0x48) == 0x79501a68 &&
         std::memcmp(setMode, modeStores, sizeof modeStores) == 0) weaponCamera = camera + 0x80c;
     constexpr uint32_t cameraHead[] = {0xf81e0ff3, 0xa9017bfd, 0x910043fd, 0xaa0003f3};
     originalTargeting = reinterpret_cast<CameraTargeting>(install(targetingName, cameraHead, reinterpret_cast<uintptr_t>(&CameraIsTargeting)));
@@ -1335,17 +1364,17 @@ void InstallWeaponAimHooks() {
     originalGunDirection = reinterpret_cast<GunDirection>(install("_ZN6CPedIK19PointGunInDirectionEffbf",
         directionHead, reinterpret_cast<uintptr_t>(&PointGun)));
     const char* targetName = "_ZN22CTaskSimpleGangDriveBy12PlayerTargetEP4CPed";
-    const auto* targetCode = static_cast<const uint32_t*>(dlsym(lib, targetName));
+    const void* targetCode = dlsym(lib, targetName);
     constexpr uint32_t drivebyHead[] = {0xd10103ff, 0xfd000be8, 0xa9024ff4, 0xa9037bfd};
-    if (targetCode && targetCode[0x4c / 4] == 0x78013289 && targetCode[0x15c / 4] == 0x39404a88 &&
-        targetCode[0x1ac / 4] == 0xb9002e88)
+    if (targetCode && codeWordAt(targetCode, 0x4c) == 0x78013289 && codeWordAt(targetCode, 0x15c) == 0x39404a88 &&
+        codeWordAt(targetCode, 0x1ac) == 0xb9002e88)
         originalPlayerTarget = reinterpret_cast<PlayerTarget>(install(targetName, drivebyHead, reinterpret_cast<uintptr_t>(&DrivebyPlayerTarget)));
     nativeAimGun = reinterpret_cast<PlayerTarget>(dlsym(lib, "_ZN17CTaskSimpleUseGun6AimGunEP4CPed"));
     nativeAbortIK = reinterpret_cast<PlayerTarget>(dlsym(lib, "_ZN17CTaskSimpleUseGun7AbortIKEP4CPed"));
     aimGunStart = reinterpret_cast<uintptr_t>(nativeAimGun);
     const char* processName = "_ZN17CTaskSimpleUseGun10ProcessPedEP4CPed";
-    const auto* process = static_cast<const uint32_t*>(dlsym(lib, processName));
-    useGunLayout = process && process[0xc74 / 4] == 0x39c06268 && process[0xc84 / 4] == 0x39405a68;
+    const void* process = dlsym(lib, processName);
+    useGunLayout = process && codeWordAt(process, 0xc74) == 0x39c06268 && codeWordAt(process, 0xc84) == 0x39405a68;
     constexpr uint32_t useGunHead[] = {0xd102c3ff, 0xfd002bea, 0x6d0623e9, 0xa9075ff8};
     if (useGunLayout && nativeAimGun && nativeAbortIK)
         originalUseGunProcess = reinterpret_cast<UseGunProcess>(install(processName, useGunHead, reinterpret_cast<uintptr_t>(&ProcessWeaponTask)));
@@ -1356,9 +1385,9 @@ void InstallWeaponAimHooks() {
     originalTorso = reinterpret_cast<Torso>(install("_ZN6CPedIK17RotateTorsoForArmERK7CVector",
         torsoHead, reinterpret_cast<uintptr_t>(&AimTorso)));
     constexpr uint32_t padPrologue[] = {0xa9be4ff4, 0xa9017bfd, 0x910043fd, 0x79422008};
-    const auto* drivebyProcess = static_cast<const uint32_t*>(dlsym(lib, "_ZN22CTaskSimpleGangDriveBy10ProcessPedEP4CPed"));
+    const void* drivebyProcess = dlsym(lib, "_ZN22CTaskSimpleGangDriveBy10ProcessPedEP4CPed");
     // ProcessPed passes the local ped to CPad::GetWeapon at 0x5e87e8. Observe that read once.
-    if (drivebyProcess && drivebyProcess[0x578 / 4] == 0x97f0fd56)
+    if (drivebyProcess && codeWordAt(drivebyProcess, 0x578) == 0x97f0fd56)
         drivebyButtonCaller = reinterpret_cast<uintptr_t>(drivebyProcess) + 0x57c;
     else ENGINE_LOGI("DIAG drive-by fire input call site unavailable");
     g_originalWeaponHeld = reinterpret_cast<WeaponHeldFn>(install("_ZN4CPad9GetWeaponEP4CPedb",
@@ -1370,20 +1399,20 @@ void InstallWeaponAimHooks() {
         targetPrologue, reinterpret_cast<uintptr_t>(&RemoteTargetButton)));
     g_instantHitAddress = reinterpret_cast<uintptr_t>(dlsym(lib, "_ZN7CWeapon14FireInstantHitEP7CEntityP7CVectorS3_S1_S3_S3_bb"));
     constexpr uint32_t linePrologue[] = {0xd101c3ff, 0xf90023f5, 0xa9054ff4, 0xa9067bfd};
-    if (g_instantHitAddress && std::all_of(std::begin(kShotLineCalls), std::end(kShotLineCalls),
-        [](const ShotLineCall& call) {
-            return *reinterpret_cast<const uint32_t*>(g_instantHitAddress + call.offset) == call.instruction;
+    if (g_instantHitAddress && (g_instantHitAddress & 3u) == 0 && std::all_of(std::begin(kShotLineCalls), std::end(kShotLineCalls),
+        [&](const ShotLineCall& call) {
+            return codeWordAt(reinterpret_cast<const void*>(g_instantHitAddress), call.offset) == call.instruction;
         })) {
         g_originalShotLine = reinterpret_cast<ShotLineFn>(install("_ZN6CBirds13HandleGunShotEPK7CVectorS2_",
             linePrologue, reinterpret_cast<uintptr_t>(&SyncShotLine)));
     } else {
         ENGINE_LOGE("DIAG FireInstantHit shot-line call sites differ from GTA 2.10 ARM64");
     }
-    const auto* instant = reinterpret_cast<const uint32_t*>(g_instantHitAddress);
+    const void* instant = reinterpret_cast<const void*>(g_instantHitAddress);
     checkVehicleOccupant = reinterpret_cast<CheckOccupantFn>(dlsym(lib,
         "_ZN7CWeapon31CheckForShootingVehicleOccupantEPP7CEntityP9CColPoint11eWeaponTypeRK7CVectorS8_"));
     includeTyres = static_cast<bool*>(dlsym(lib, "_ZN6CWorld16bIncludeCarTyresE"));
-    if (instant && instant[0x540 / 4] == 0x97ec8c5b && instant[0x710 / 4] == 0x97ec8be7 &&
+    if (instant && codeWordAt(instant, 0x540) == 0x97ec8c5b && codeWordAt(instant, 0x710) == 0x97ec8be7 &&
         checkVehicleOccupant && includeTyres) {
         constexpr uint32_t sightHead[] = {0xd104c3ff, 0xfd005bea, 0x6d0c23e9, 0xa90d6ffc};
         originalShotSight = reinterpret_cast<ShotSightFn>(install(

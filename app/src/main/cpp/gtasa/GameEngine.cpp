@@ -133,11 +133,15 @@ using ScriptProcessFn = void (*)(void*);
 static ScriptProcessFn g_originalScript = nullptr;
 
 static void AllowWrite(void* address, size_t size) {
+    if (!address || size == 0) return;
     long page = sysconf(_SC_PAGESIZE);
     if (page <= 0) page = 4096;
-    auto start = reinterpret_cast<uintptr_t>(address) & ~(static_cast<uintptr_t>(page) - 1);
-    auto end = (reinterpret_cast<uintptr_t>(address) + size + static_cast<uintptr_t>(page) - 1)
-        & ~(static_cast<uintptr_t>(page) - 1);
+    const auto pageSize = static_cast<uintptr_t>(page);
+    const auto base = reinterpret_cast<uintptr_t>(address);
+    if (size > UINTPTR_MAX - base || base + size > UINTPTR_MAX - (pageSize - 1)) return;
+    auto start = base & ~(pageSize - 1);
+    auto end = (base + size + pageSize - 1) & ~(pageSize - 1);
+    if (end <= start) return;
     mprotect(reinterpret_cast<void*>(start), end - start, PROT_READ | PROT_WRITE);
 }
 
@@ -2655,9 +2659,10 @@ static void* (*g_createEnterCarSubTask)(void*, int, void*) = nullptr;
 static bool (*g_canPedOpenLocks)(const void*, const void*) = nullptr;
 
 static void* StartEnterCarTask(void* task, void* ped) {
-    if (ped && !InRemoteControlContext() && g_findPlayer && ped == g_findPlayer(0)) {
+    if (task && ped && !InRemoteControlContext() && g_findPlayer && ped == g_findPlayer(0)) {
         // CTaskComplexEnterCar::CreateFirstSubTask loads the target CVehicle at +0x18 (0x5fdfb8).
-        void* vehicle = *reinterpret_cast<void**>(static_cast<unsigned char*>(task) + 0x18);
+        void* vehicle = nullptr;
+        std::memcpy(&vehicle, static_cast<const unsigned char*>(task) + 0x18, sizeof(vehicle));
         uint32_t id = kNoVehicle;
         if (vehicle) {
             std::lock_guard lock(g_remoteMutex);
@@ -2678,14 +2683,15 @@ static void* StartEnterCarTask(void* task, void* ped) {
             bool boolean = false;
             const bool protectedTraffic = ServerWorld::GetData(id, "neon:ambientVehicleTraffic",
                 traffic, text, numeric, &boolean) && boolean && traffic != 0;
-            if (protectedTraffic || !g_canPedOpenLocks(vehicle, ped)) {
+            if ((protectedTraffic || (g_canPedOpenLocks && !g_canPedOpenLocks(vehicle, ped))) &&
+                g_createEnterCarSubTask) {
                 // Same finish path as CreateFirstSubTask's invalid-target branch (0x5fe0ec).
                 ENGINE_LOGI("VehInOut: blocked entry into locked server vehicle %u", id);
                 return g_createEnterCarSubTask(task, 1302, ped);
             }
         }
     }
-    return g_enterCarFirstTask(task, ped);
+    return g_enterCarFirstTask ? g_enterCarFirstTask(task, ped) : nullptr;
 }
 
 static void InstallVehicleEntryGuard(void* library) {
@@ -6403,6 +6409,11 @@ static void DisableEntryExits() {
     }
 
     auto* site = static_cast<unsigned char*>(fn);
+    const auto addr = reinterpret_cast<std::uintptr_t>(site);
+    if ((addr & 3u) != 0) {
+        ENGINE_LOGE("CEntryExitManager::Update: unaligned site %p", fn);
+        return;
+    }
     std::uint32_t word = 0;
     std::memcpy(&word, site, sizeof(word));
     if (word == kReturnWord) return;
@@ -6417,7 +6428,6 @@ static void DisableEntryExits() {
         return;
     }
     const auto pageSize = static_cast<std::uintptr_t>(pageSizeLong);
-    const auto addr = reinterpret_cast<std::uintptr_t>(site);
     void* page = reinterpret_cast<void*>(addr & ~(pageSize - 1));
     if (mprotect(page, pageSize, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
         ENGINE_LOGE("CEntryExitManager::Update: mprotect RWX failed");
@@ -6447,6 +6457,7 @@ static void DisableEntryExits() {
 // wrong tool here: installHook copies 16 bytes and enters the replacement
 // with BR, and a bad copy freezes Idle inside CTouchInterface::Update.
 // x8 is the widget (or null), w9 is the byte, x0 is already `this`.
+#if defined(__aarch64__)
 __attribute__((naked)) static void GangReplaySlotStore() {
     __asm__ volatile(
         "cbz x8, 1f\n\t"
@@ -6454,14 +6465,18 @@ __attribute__((naked)) static void GangReplaySlotStore() {
         "1:\n\t"
         "ret\n\t");
 }
+#endif
 
 static bool WriteExecutable(void* site, const void* bytes, size_t size) {
+    if (!site || !bytes || size == 0) return false;
     const long pageSizeLong = sysconf(_SC_PAGESIZE);
     if (pageSizeLong <= 0) return false;
     const auto pageSize = static_cast<std::uintptr_t>(pageSizeLong);
     const auto first = reinterpret_cast<std::uintptr_t>(site);
+    if (size > UINTPTR_MAX - first || first + size > UINTPTR_MAX - (pageSize - 1)) return false;
     const auto start = first & ~(pageSize - 1);
     const auto end = (first + size + pageSize - 1) & ~(pageSize - 1);
+    if (end <= start) return false;
     if (mprotect(reinterpret_cast<void*>(start), end - start,
             PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
         return false;
@@ -6478,6 +6493,9 @@ static bool WriteExecutable(void* site, const void* bytes, size_t size) {
 // enters it via a direct intra-DSO bl (0x3cd660 -> 0x3ce724 in libGTASA 2.10
 // arm64), bypassing its PLT slot, so patch the entry word directly as well.
 static void DisableForbiddenTerritoryWanted() {
+#if !defined(__aarch64__)
+    return;
+#else
     constexpr std::uint32_t kOriginalWord = 0xfc1a0feau;  // str d10, [sp, #-0x60]!
     constexpr std::uint32_t kReturnWord = 0xd65f03c0u;    // ret
 
@@ -6487,8 +6505,8 @@ static void DisableForbiddenTerritoryWanted() {
         return;
     }
     void* fn = dlsym(handle, "_ZN10CGameLogic43SetPlayerWantedLevelForForbiddenTerritoriesEb");
-    if (!fn) {
-        ENGINE_LOGE("DIAG forbidden territory wanted: symbol missing");
+    if (!fn || (reinterpret_cast<std::uintptr_t>(fn) & 3u) != 0) {
+        ENGINE_LOGE("DIAG forbidden territory wanted: symbol missing or unaligned");
         return;
     }
 
@@ -6504,6 +6522,7 @@ static void DisableForbiddenTerritoryWanted() {
         return;
     }
     ENGINE_LOGI("Disabled CGameLogic::SetPlayerWantedLevelForForbiddenTerritories (desktop CMultiplayerSA.cpp:1167)");
+#endif
 }
 
 static void* AllocExecutableNear(std::uintptr_t site) {
@@ -6561,6 +6580,9 @@ static void* AllocExecutableNear(std::uintptr_t site) {
 }
 
 static void InstallGangRegionUpdateSkip() {
+#if !defined(__aarch64__)
+    return;
+#else
     // Update+0x9c .. +0xa8. The last word is the crashing store.
     constexpr std::uint32_t kLoadSlot = 0xf9427e88u;    // ldr x8, [x20, #0x4f8]
     constexpr std::uint32_t kLoadByte = 0x39416669u;    // ldrb w9, [x19, #0x59]
@@ -6580,6 +6602,11 @@ static void InstallGangRegionUpdateSkip() {
     }
 
     auto* site = static_cast<unsigned char*>(fn) + kStoreOffset;
+    const auto at = reinterpret_cast<std::uintptr_t>(site);
+    if ((at & 3u) != 0) {
+        ENGINE_LOGE("CWidgetRegionGang::Update: unaligned patch site %p", static_cast<void*>(site));
+        return;
+    }
     std::uint32_t words[4] = {};
     std::memcpy(words, site - 12, sizeof(words));
     if (words[0] != kLoadSlot || words[1] != kLoadByte || words[2] != kMoveThis) {
@@ -6593,7 +6620,6 @@ static void InstallGangRegionUpdateSkip() {
     }
 
     std::uintptr_t stub = reinterpret_cast<std::uintptr_t>(&GangReplaySlotStore);
-    const auto at = reinterpret_cast<std::uintptr_t>(site);
     constexpr std::int64_t kBlImm = 1LL << 25;
     std::int64_t imm = (static_cast<std::int64_t>(stub) - static_cast<std::int64_t>(at)) >> 2;
     if (imm < -kBlImm || imm >= kBlImm) {
@@ -6623,6 +6649,7 @@ static void InstallGangRegionUpdateSkip() {
         return;
     }
     ENGINE_LOGI("DIAG skip gang replay store when m_pWidgets[159] is null (strb at +0xb1)");
+#endif
 }
 
 // RenderQueue::Flush (0x267878) on the multithreaded path sets byte +0x410
@@ -6643,12 +6670,19 @@ static void* RenderQueueFlushSemaphore() {
     // RenderQueue::Initialize stores the semaphore through the pointer at
     // this link address (adrp 0x84e000 + 0x608).
     constexpr std::uintptr_t kSemSlot = 0x84e608;
-    auto* slot = *reinterpret_cast<void**>(g_gtasaBase + kSemSlot);
-    if (!slot) return nullptr;
-    return *reinterpret_cast<void**>(slot);
+    const std::uintptr_t slotPtrAddr = g_gtasaBase + kSemSlot;
+    if ((slotPtrAddr & (alignof(void*) - 1)) != 0) return nullptr;
+    void* slot = nullptr;
+    std::memcpy(&slot, reinterpret_cast<const void*>(slotPtrAddr), sizeof(slot));
+    const auto slotAddr = reinterpret_cast<std::uintptr_t>(slot);
+    if (slotAddr < 0x10000u || (slotAddr & (alignof(void*) - 1)) != 0) return nullptr;
+    void* sem = nullptr;
+    std::memcpy(&sem, slot, sizeof(sem));
+    return sem;
 }
 
 static void RenderQueueFlush(void* queue) {
+    if (!queue) return;
     auto* bytes = static_cast<unsigned char*>(queue);
     // +0x3e8 is the multithreaded flag set by RenderQueue::RenderQueue.
     if (!bytes[0x3e8]) {
@@ -6675,6 +6709,10 @@ static void RenderQueueFlush(void* queue) {
 }
 
 static void InstallRenderQueueFlush(std::uintptr_t base) {
+#if !defined(__aarch64__)
+    (void)base;
+    return;
+#else
     constexpr std::uint32_t kOriginalWord = 0xf81e0ff3u;  // str x19, [sp, #-0x20]!
     g_gtasaBase = base;
     void* handle = dlopen("libGTASA.so", RTLD_NOLOAD | RTLD_GLOBAL);
@@ -6683,8 +6721,8 @@ static void InstallRenderQueueFlush(std::uintptr_t base) {
         return;
     }
     void* fn = dlsym(handle, "_ZN11RenderQueue5FlushEv");
-    if (!fn) {
-        ENGINE_LOGE("RenderQueue::Flush: symbol missing");
+    if (!fn || (reinterpret_cast<std::uintptr_t>(fn) & 3u) != 0) {
+        ENGINE_LOGE("RenderQueue::Flush: symbol missing or unaligned");
         return;
     }
     std::uint32_t word = 0;
@@ -6703,6 +6741,7 @@ static void InstallRenderQueueFlush(std::uintptr_t base) {
     }
     g_renderQueueFlush = reinterpret_cast<RenderQueueFlushFn>(hooked.trampolineAddress);
     ENGINE_LOGI("DIAG RenderQueue::Flush waits on byte +0x410, not the semaphore");
+#endif
 }
 
 // Set once GTA has been in the playing state for 120 frames with no menu up. The
@@ -6722,7 +6761,7 @@ static void ServerSessionGameState() {
     // S25, 2026-11-16 04:24:05: TextureListingContainer::CreateRaster ->
     // CTouchInterface::CreateAll -> Menu_SwitchOffToGame -> BeginServerSession
     // ran on mta-net while MainThread also wrote the queue (RenderQueue faults).
-    g_originalDoGameState();
+    if (g_originalDoGameState) g_originalDoGameState();
     if (g_serverSessionRequested.load(std::memory_order_acquire)) {
         static bool announced = false;
         if (!announced) {
@@ -6783,7 +6822,8 @@ static void SyncLocalWantedLevel() {
     void* wanted = findPlayerWanted(-1);
     if (!wanted) return;
     const uint32_t target = g_serverWantedLevel.load(std::memory_order_relaxed);
-    const uint32_t current = *reinterpret_cast<const uint32_t*>(static_cast<const unsigned char*>(wanted) + 0x2c);
+    uint32_t current = 0;
+    std::memcpy(&current, static_cast<const unsigned char*>(wanted) + 0x2c, sizeof(current));
     if (current != target) setWantedLevel(wanted, static_cast<int>(target));
 }
 
@@ -6798,21 +6838,21 @@ static void NoopRoadBlocks() {}
 
 static void UpdatePedPopulation(bool generate) {
     if (g_allowAmbientPeds.load(std::memory_order_relaxed)) {
-        g_updatePedPopulation(generate);
+        if (g_updatePedPopulation) g_updatePedPopulation(generate);
     } else {
         // Desktop CMultiplayerSA.cpp:1735 stops Update after ManagePopulation.
         // Stock Update(false) still spawns the startup crowd. Run only management
         // so existing random peds can despawn and streamed props retain collision.
-        g_managePopulation();
+        if (g_managePopulation) g_managePopulation();
     }
 }
 
 static void GenerateRandomCars() {
-    if (g_allowAmbientVehicles.load(std::memory_order_relaxed)) g_generateRandomCars();
+    if (g_allowAmbientVehicles.load(std::memory_order_relaxed) && g_generateRandomCars) g_generateRandomCars();
 }
 
 static void ProcessCarGenerators() {
-    if (g_allowAmbientVehicles.load(std::memory_order_relaxed)) g_processCarGenerators();
+    if (g_allowAmbientVehicles.load(std::memory_order_relaxed) && g_processCarGenerators) g_processCarGenerators();
 }
 
 bool InstallServerSessionHook() {
@@ -6839,15 +6879,26 @@ bool InstallServerSessionHook() {
     }};
     g_managePopulation = reinterpret_cast<decltype(g_managePopulation)>(
         dlsym(handle, "_ZN11CPopulation16ManagePopulationEv"));
-    if (!g_managePopulation || !BindImports(handle, imports)) {
+    // Populate original pointers before BindImports publishes replacement GOT entries
+    // so wrappers cannot observe a null original pointer on early entry.
+    auto origDoGameState = reinterpret_cast<decltype(g_originalDoGameState)>(dlsym(handle, imports[0].symbol));
+    auto origUpdatePed = reinterpret_cast<decltype(g_updatePedPopulation)>(dlsym(handle, imports[1].symbol));
+    auto origGenCars = reinterpret_cast<decltype(g_generateRandomCars)>(dlsym(handle, imports[2].symbol));
+    auto origCarGen = reinterpret_cast<decltype(g_processCarGenerators)>(dlsym(handle, imports[3].symbol));
+    g_originalDoGameState = origDoGameState;
+    g_updatePedPopulation = origUpdatePed;
+    g_generateRandomCars = origGenCars;
+    g_processCarGenerators = origCarGen;
+    if (!g_managePopulation || !origDoGameState || !origUpdatePed || !origGenCars || !origCarGen ||
+        !BindImports(handle, imports)) {
+        g_originalDoGameState = nullptr;
+        g_updatePedPopulation = nullptr;
+        g_generateRandomCars = nullptr;
+        g_processCarGenerators = nullptr;
         ENGINE_LOGE("DIAG server session: could not install the game state and ambient traffic hooks");
         dlclose(handle);
         return false;
     }
-    g_originalDoGameState = reinterpret_cast<decltype(g_originalDoGameState)>(imports[0].original);
-    g_updatePedPopulation = reinterpret_cast<decltype(g_updatePedPopulation)>(imports[1].original);
-    g_generateRandomCars = reinterpret_cast<decltype(g_generateRandomCars)>(imports[2].original);
-    g_processCarGenerators = reinterpret_cast<decltype(g_processCarGenerators)>(imports[3].original);
     // Desktop CMultiplayerSA.cpp:1166-1170, 1496-1504: disable GTA's single-player police,
     // crime reporting, wanted progression, police helicopters and roadblocks.
     // Verified R_AARCH64_JUMP_SLOT offsets in libGTASA 2.10 arm64.
@@ -6879,21 +6930,30 @@ bool BeginServerSession() {
 }
 
 static void CloseMobileMenuOnGameThread(void* menu) {
+    if (!menu) return;
     // InitForPause (0x3571b8) stores the pending screen at +0x30 before
     // it is on the +0x24 screen stack. RemoveTopScreen (0x354758) returns
     // immediately for an empty stack, leaving that pending screen alive.
     // ProcessPending (0x3569c0-0x356a28) pushes it and clears +0x30. Do
     // that first, then pop normally; never leave the loader waiting forever
     // on a pending pause screen that has zero stacked screens.
-    if (*reinterpret_cast<uintptr_t*>(static_cast<unsigned char*>(menu) + 0x30)) {
+    uintptr_t pendingScreen = 0;
+    std::memcpy(&pendingScreen, static_cast<const unsigned char*>(menu) + 0x30, sizeof(pendingScreen));
+    if (pendingScreen) {
         if (!g_processMenuPending) {
             ENGINE_LOGE("DIAG server session: MobileMenu::ProcessPending missing");
             return;
         }
         g_processMenuPending(menu);
     }
-    for (int i = 0; i < 8 && *reinterpret_cast<int32_t*>(static_cast<unsigned char*>(menu) + 0x24) > 0; ++i)
-        g_removeTop(menu, 1, 1);
+    if (g_removeTop) {
+        for (int i = 0; i < 8; ++i) {
+            int32_t stackDepth = 0;
+            std::memcpy(&stackDepth, static_cast<const unsigned char*>(menu) + 0x24, sizeof(stackDepth));
+            if (stackDepth <= 0) break;
+            g_removeTop(menu, 1, 1);
+        }
+    }
     if (g_switchOff) g_switchOff();
 }
 

@@ -9,7 +9,7 @@
 #include <dlfcn.h>
 #endif
 namespace WorldRPG::ModelEffects {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && defined(__aarch64__)
 namespace {
 // libGTASA 2.10 arm64: Get2dEffect 0x45b5dc-0x45b6b8 uses 64-byte
 // effects, model count +0x27 and store index +0x28. Init2dEffects stores
@@ -61,14 +61,17 @@ NativeEffect* HookGet(void* model,int index) {
     auto found=states.find(model);
     if (found!=states.end() && index>=0 && static_cast<size_t>(index)<found->second->effects.size())
         return found->second->effects[index];
-    return api.original(model,index);
+    return api.original ? api.original(model,index) : nullptr;
 }
 void* Model(uint32_t id) { return api.models && id<20000 ? api.models[id]:nullptr; }
 NativeEffect* Original(void* model,unsigned index,unsigned count) {
     // Same selection as Get2dEffect; use the original count so custom entries
     // do not move the boundary between the native store and geometry plugin.
+    if (!model || !api.pluginOffset || !api.effectAtomic || !api.store) return nullptr;
     void* vtable=Read<void*>(model,0);
+    if (!vtable || (reinterpret_cast<uintptr_t>(vtable) & (alignof(void*) - 1)) != 0) return nullptr;
     auto getType=Read<int (*)(void*)>(vtable,0x50);
+    if (!getType) return nullptr;
     const int type=getType(model);
     void* object=Read<void*>(model,0x40);
     void* atomic=type==1?object:(type==2 && object?api.effectAtomic(object):nullptr);

@@ -79,6 +79,7 @@ std::atomic<bool> g_ready{false};
 
 template <size_t I>
 int32_t Gate(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
+    if (!g_original[I]) return 0;
     int32_t raw = 0;
     if constexpr (kRows[I].getter == Getter::Weapon) {
         ScopedWeaponGateCaller caller(reinterpret_cast<uintptr_t>(__builtin_return_address(0)));

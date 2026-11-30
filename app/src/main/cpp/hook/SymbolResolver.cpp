@@ -31,12 +31,15 @@ struct SymbolResolver::Impl {
     /// Parse ELF dynamic symbol table from a loaded library's base address
     uintptr_t parseDynsym(uintptr_t baseAddr, const char* symbolName) {
         if (baseAddr == 0 || !symbolName) return 0;
+        if ((baseAddr & (alignof(ElfW(Ehdr)) - 1)) != 0) return 0;
 
         auto* ehdr = reinterpret_cast<const ElfW(Ehdr)*>(baseAddr);
-        if (ehdr->e_ident[EI_MAG0] != ELFMAG0) return 0;
+        if (std::memcmp(ehdr->e_ident, ELFMAG, SELFMAG) != 0) return 0;
+        if (ehdr->e_phoff == 0 || ehdr->e_phnum == 0) return 0;
 
-        // Find .dynsym and .dynstr via program headers
-        const ElfW(Phdr)* phdr = reinterpret_cast<const ElfW(Phdr)*>(baseAddr + ehdr->e_phoff);
+        const uintptr_t phdrAddr = baseAddr + static_cast<uintptr_t>(ehdr->e_phoff);
+        if ((phdrAddr & (alignof(ElfW(Phdr)) - 1)) != 0) return 0;
+        const ElfW(Phdr)* phdr = reinterpret_cast<const ElfW(Phdr)*>(phdrAddr);
         uintptr_t dynAddr = 0;
         size_t dynSize = 0;
 
@@ -47,35 +50,56 @@ struct SymbolResolver::Impl {
                 break;
             }
         }
-        if (dynAddr == 0) return 0;
+        if (dynAddr == 0 || dynSize < sizeof(ElfW(Dyn)) || (dynAddr & (alignof(ElfW(Dyn)) - 1)) != 0) return 0;
 
-        // Parse dynamic entries to find SYMTAB and STRTAB
+        // Bionic may leave DT_* pointers unrelocated (offset < baseAddr) or relocated (>= baseAddr).
+        auto resolveDynPtr = [baseAddr](uintptr_t val) -> uintptr_t {
+            if (val == 0) return 0;
+            return val < baseAddr ? (baseAddr + val) : val;
+        };
+
+        // Parse dynamic entries to find SYMTAB, STRTAB and optional SYSV HASH (nchain bound)
         uintptr_t symtabAddr = 0;
         uintptr_t strtabAddr = 0;
+        uintptr_t hashAddr = 0;
         size_t strtabSize = 0;
 
         auto* dyn = reinterpret_cast<const ElfW(Dyn)*>(dynAddr);
         for (size_t i = 0; i < dynSize / sizeof(ElfW(Dyn)); ++i) {
             switch (dyn[i].d_tag) {
-                case DT_SYMTAB: symtabAddr = baseAddr + dyn[i].d_un.d_ptr; break;
-                case DT_STRTAB: strtabAddr = baseAddr + dyn[i].d_un.d_ptr; break;
+                case DT_SYMTAB: symtabAddr = resolveDynPtr(static_cast<uintptr_t>(dyn[i].d_un.d_ptr)); break;
+                case DT_STRTAB: strtabAddr = resolveDynPtr(static_cast<uintptr_t>(dyn[i].d_un.d_ptr)); break;
+                case DT_HASH:   hashAddr = resolveDynPtr(static_cast<uintptr_t>(dyn[i].d_un.d_ptr)); break;
                 case DT_STRSZ:  strtabSize = dyn[i].d_un.d_val; break;
                 case DT_NULL:   goto done;
             }
         }
         done:
 
-        if (symtabAddr == 0 || strtabAddr == 0) return 0;
+        if (symtabAddr == 0 || strtabAddr == 0 || strtabSize == 0) return 0;
+        if ((symtabAddr & (alignof(ElfW(Sym)) - 1)) != 0) return 0;
 
-        // Walk symbol table until we hit STN_UNDEF or exhaust strtab
+        size_t maxSyms = 0;
+        if (hashAddr != 0 && (hashAddr & (alignof(uint32_t) - 1)) == 0) {
+            // DT_HASH layout: [nbucket, nchain, ...]; nchain is the symbol table entry count.
+            const auto* hashWords = reinterpret_cast<const uint32_t*>(hashAddr);
+            maxSyms = hashWords[1];
+        }
+        // Fallback upper bound when DT_HASH is absent (GNU hash only): cap to strtabSize entries.
+        const size_t limit = (maxSyms > 0) ? maxSyms : strtabSize;
+
         auto* sym = reinterpret_cast<const ElfW(Sym)*>(symtabAddr);
-        for (size_t idx = 0; ; ++idx) {
+        for (size_t idx = 0; idx < limit; ++idx) {
             if (sym[idx].st_name >= strtabSize) break;
+            if (sym[idx].st_name == 0 && idx > 0) {
+                if (maxSyms == 0) break;
+                continue;
+            }
             const char* name = reinterpret_cast<const char*>(strtabAddr + sym[idx].st_name);
-            if (std::strcmp(name, symbolName) == 0 && sym[idx].st_value != 0) {
+            const size_t maxLen = strtabSize - sym[idx].st_name;
+            if (strnlen(name, maxLen) < maxLen && std::strcmp(name, symbolName) == 0 && sym[idx].st_value != 0) {
                 return baseAddr + sym[idx].st_value;
             }
-            if (sym[idx].st_name == 0 && idx > 0) break; // End marker
         }
 
         return 0;

@@ -52,9 +52,16 @@ bool SetMobileSetting(int index, int value) {
     if (!GetMobileSetting(index, current, min, max)) return false;
     if (value < min) value = min;
     if (value > max) value = max;
-    std::uint8_t* entry = Table() + static_cast<std::size_t>(index) * kEntrySize;
+    std::uint8_t* table = Table();
+    if (!table) return false;
+    std::uint8_t* entry = table + static_cast<std::size_t>(index) * kEntrySize;
+    std::uint8_t* valueAddr = entry + kValue;
+    if ((reinterpret_cast<std::uintptr_t>(valueAddr) & (alignof(std::int32_t) - 1)) != 0) {
+        std::memcpy(valueAddr, &value, sizeof(value));
+        return true;
+    }
     // One aligned 32-bit store; the game thread reads it the next time it uses the option.
-    __atomic_store_n(reinterpret_cast<std::int32_t*>(entry + kValue), value, __ATOMIC_RELAXED);
+    __atomic_store_n(reinterpret_cast<std::int32_t*>(valueAddr), value, __ATOMIC_RELAXED);
     return true;
 }
 

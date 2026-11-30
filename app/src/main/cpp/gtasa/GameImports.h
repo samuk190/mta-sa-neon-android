@@ -22,15 +22,25 @@ struct Import {
 // dlsym before changing the RELRO pages, before the GTA engine starts its threads.
 template <size_t N>
 bool BindImports(void* library, std::array<Import, N>& imports) {
+#if !defined(__aarch64__)
+    (void)library;
+    (void)imports;
+    return false;
+#else
+    if (!library) return false;
     const long pageSize = sysconf(_SC_PAGESIZE);
     if (pageSize <= 0) return false;
     std::array<void*, N> pages{};
     size_t numPages = 0;
     for (auto& import : imports) {
+        if (!import.symbol || !import.replacement) return false;
         import.original = dlsym(library, import.symbol);
         Dl_info info{};
-        if (!import.original || !dladdr(import.original, &info)) return false;
-        const auto addr = reinterpret_cast<uintptr_t>(info.dli_fbase) + import.offset;
+        if (!import.original || !dladdr(import.original, &info) || !info.dli_fbase) return false;
+        const auto base = reinterpret_cast<uintptr_t>(info.dli_fbase);
+        if (import.offset > UINTPTR_MAX - base) return false;
+        const auto addr = base + import.offset;
+        if ((addr & (alignof(void*) - 1)) != 0) return false;
         import.slot = reinterpret_cast<void**>(addr);
         if (*import.slot != import.original) return false;
         auto* page = reinterpret_cast<void*>(addr & ~(static_cast<uintptr_t>(pageSize) - 1));
@@ -51,6 +61,7 @@ bool BindImports(void* library, std::array<Import, N>& imports) {
             ENGINE_LOGE("Could not restore libGTASA GOT protection");
     }
     return ok;
+#endif
 }
 
 }  // namespace WorldRPG::Game

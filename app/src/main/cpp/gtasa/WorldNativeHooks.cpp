@@ -1682,6 +1682,15 @@ bool NativeIsEntityOnScreen(uint32_t id, bool& outOnScreen) {
 //   slot 51 (+0x198): CVehicle::Fix (0x83d418 - 0x83d280)
 //   slot 56 (+0x1C0): CVehicle::GetNumContactWheels (0x83d440 - 0x83d280)
 constexpr size_t kVehicleVtableFixSlot = 51;
+static void** ReadAlignedVtable(const void* obj) {
+    if (!obj) return nullptr;
+    void** vtable = nullptr;
+    std::memcpy(&vtable, obj, sizeof(vtable));
+    const auto addr = reinterpret_cast<uintptr_t>(vtable);
+    if (addr < 0x10000u || (addr & (alignof(void*) - 1)) != 0) return nullptr;
+    return vtable;
+}
+
 constexpr size_t kVehicleVtableContactWheelsSlot = 56;
 
 bool NativeGetVehicleContactWheels(uint32_t id, uint8_t& outWheels) {
@@ -1693,7 +1702,7 @@ bool NativeGetVehicleContactWheels(uint32_t id, uint8_t& outWheels) {
             if (!entity) return;
             auto* bytes = static_cast<uint8_t*>(entity);
             if ((bytes[kEntityTypeOff] & 0x07u) != 2u) return;
-            auto** vtable = *reinterpret_cast<void***>(entity);
+            auto** vtable = ReadAlignedVtable(entity);
             if (!vtable || !vtable[kVehicleVtableContactWheelsSlot]) return;
             auto fn = reinterpret_cast<VehicleNumContactWheelsFn>(vtable[kVehicleVtableContactWheelsSlot]);
             wheels = fn(entity);
@@ -1713,7 +1722,7 @@ bool NativeFixVehicle(uint32_t id) {
         if (!entity) return true;
         auto* bytes = static_cast<uint8_t*>(entity);
         if ((bytes[kEntityTypeOff] & 0x07u) != 2u) return true;
-        auto** vtable = *reinterpret_cast<void***>(entity);
+        auto** vtable = ReadAlignedVtable(entity);
         if (vtable && vtable[kVehicleVtableFixSlot]) {
             auto fn = reinterpret_cast<VehicleFixFn>(vtable[kVehicleVtableFixSlot]);
             fn(entity);
@@ -1939,7 +1948,7 @@ bool NativeSetVehicleDoorOpenRatio(uint32_t id, uint8_t door, float ratio) {
         if (!entity) return true;
         auto* bytes = static_cast<uint8_t*>(entity);
         if ((bytes[kEntityTypeOff] & 0x07u) != 2u) return true;
-        auto** vtable = *reinterpret_cast<void***>(entity);
+        auto** vtable = ReadAlignedVtable(entity);
         if (vtable && vtable[kVehicleVtableOpenDoorSlot]) {
             // GTA eCarNodes door component IDs match MTA door 0..5 -> nodes 16,17,10,8,11,9 (CAR_BONNET..CAR_DOOR_RR).
             static constexpr int32_t kDoorNodeIds[6] = {16, 17, 10, 8, 11, 9};
@@ -1958,7 +1967,7 @@ bool NativeBlowVehicle(uint32_t id, bool withExplosion) {
         if (!entity) return true;
         auto* bytes = static_cast<uint8_t*>(entity);
         if ((bytes[kEntityTypeOff] & 0x07u) != 2u) return true;
-        auto** vtable = *reinterpret_cast<void***>(entity);
+        auto** vtable = ReadAlignedVtable(entity);
         if (vtable && vtable[kVehicleVtableBlowUpSlot]) {
             auto fn = reinterpret_cast<VehicleBlowUpCarFn>(vtable[kVehicleVtableBlowUpSlot]);
             fn(entity, nullptr, withExplosion ? 0u : 1u);
@@ -1975,7 +1984,7 @@ bool NativeBurstVehicleTyre(uint32_t id, uint8_t wheelId) {
         if (!entity) return true;
         auto* bytes = static_cast<uint8_t*>(entity);
         if ((bytes[kEntityTypeOff] & 0x07u) != 2u) return true;
-        auto** vtable = *reinterpret_cast<void***>(entity);
+        auto** vtable = ReadAlignedVtable(entity);
         if (vtable && vtable[kVehicleVtableBurstTyreSlot]) {
             auto fn = reinterpret_cast<VehicleBurstTyreFn>(vtable[kVehicleVtableBurstTyreSlot]);
             fn(entity, wheelId, false);
@@ -2427,7 +2436,7 @@ bool NativeGetPedTaskChain(uint32_t id, bool secondary, int slot, int outTaskIds
                 std::memcpy(&task, taskMgr + static_cast<size_t>(slot) * sizeof(void*), sizeof(task));
             }
             while (task && count < 4) {
-                auto** vt = *reinterpret_cast<void***>(task);
+                auto** vt = ReadAlignedVtable(task);
                 if (!vt || !vt[kTaskVtableGetIdSlot]) break;
                 auto getId = reinterpret_cast<TaskGetIdFn>(vt[kTaskVtableGetIdSlot]);
                 ids[count++] = getId(task);
@@ -2459,7 +2468,7 @@ bool NativeGetPedSimplestTaskId(uint32_t id, int& outTaskId) {
             if (!intel) return;
             void* task = g_taskMgrSimplestActive(intel + kIntelTaskMgrOff);
             if (task) {
-                auto** vt = *reinterpret_cast<void***>(task);
+                auto** vt = ReadAlignedVtable(task);
                 if (vt && vt[kTaskVtableGetIdSlot]) {
                     auto getId = reinterpret_cast<TaskGetIdFn>(vt[kTaskVtableGetIdSlot]);
                     taskId = getId(task);

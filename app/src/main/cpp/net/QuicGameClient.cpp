@@ -15,21 +15,35 @@ struct InstallKey {
 };
 
 int SignDigest(uintptr_t key, const uint8_t* digest, uint8_t* der, int capacity) {
+    if (!key || !digest || !der || capacity <= 0) return 0;
     auto& signer = *reinterpret_cast<InstallKey*>(key);
+    if (!signer.vm || !signer.type || !signer.sign) return 0;
     JNIEnv* env = nullptr;
     auto status = signer.vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
     bool attach = status == JNI_EDETACHED;
-    if (attach && signer.vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return 0;
-    if (!env) return 0;
+    if (attach) {
+        if (signer.vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return 0;
+    } else if (status != JNI_OK) {
+        return 0;
+    }
+    if (!env) {
+        if (attach) signer.vm->DetachCurrentThread();
+        return 0;
+    }
     int length = 0;
     if (env->PushLocalFrame(4) == JNI_OK) {
         auto data = env->NewByteArray(32);
-        if (data) env->SetByteArrayRegion(data, 0, 32, reinterpret_cast<const jbyte*>(digest));
+        if (data && !env->ExceptionCheck()) {
+            env->SetByteArrayRegion(data, 0, 32, reinterpret_cast<const jbyte*>(digest));
+        }
         if (!env->ExceptionCheck() && data) {
             auto sig = static_cast<jbyteArray>(env->CallStaticObjectMethod(signer.type, signer.sign, data));
-            if (!env->ExceptionCheck() && sig && env->GetArrayLength(sig) <= capacity) {
-                length = env->GetArrayLength(sig);
-                env->GetByteArrayRegion(sig, 0, length, reinterpret_cast<jbyte*>(der));
+            if (!env->ExceptionCheck() && sig) {
+                const jsize sigLen = env->GetArrayLength(sig);
+                if (sigLen > 0 && sigLen <= capacity) {
+                    env->GetByteArrayRegion(sig, 0, sigLen, reinterpret_cast<jbyte*>(der));
+                    if (!env->ExceptionCheck()) length = static_cast<int>(sigLen);
+                }
             }
         }
         env->PopLocalFrame(nullptr);
@@ -52,22 +66,26 @@ QuicGameClient::~QuicGameClient() = default;
 
 std::unique_ptr<QuicGameClient> QuicGameClient::Connect(JNIEnv* env, jobject activity,
                                                          const std::string& host, uint16_t port) {
+    if (!env || !activity) return nullptr;
     auto local = env->FindClass("com/saonline/neonlauncher/network/AndroidInstallCredential");
     if (!local) { env->ExceptionClear(); return nullptr; }
     auto cert = env->GetStaticMethodID(local, "gameplayCertificate", "(Landroid/content/Context;)[B");
-    auto sign = env->GetStaticMethodID(local, "signGameplayDigest", "([B)[B");
-    auto roots = env->GetStaticMethodID(local, "gameplayServerRoots", "(Landroid/content/Context;)Ljava/lang/String;");
+    if (!cert && env->ExceptionCheck()) env->ExceptionClear();
+    auto sign = cert ? env->GetStaticMethodID(local, "signGameplayDigest", "([B)[B") : nullptr;
+    if (!sign && env->ExceptionCheck()) env->ExceptionClear();
+    auto roots = sign ? env->GetStaticMethodID(local, "gameplayServerRoots", "(Landroid/content/Context;)Ljava/lang/String;") : nullptr;
+    if (!roots && env->ExceptionCheck()) env->ExceptionClear();
     JavaVM* vm = nullptr;
-    if (!cert || !sign || !roots || env->GetJavaVM(&vm) != JNI_OK) {
+    if (!cert || !sign || !roots || env->GetJavaVM(&vm) != JNI_OK || !vm) {
         env->DeleteLocalRef(local);
-        env->ExceptionClear();
+        if (env->ExceptionCheck()) env->ExceptionClear();
         return nullptr;
     }
     auto type = static_cast<jclass>(env->NewGlobalRef(local));
     env->DeleteLocalRef(local);
     auto context = env->NewGlobalRef(activity);
     if (!type || !context) {
-        env->ExceptionClear();
+        if (env->ExceptionCheck()) env->ExceptionClear();
         if (type) env->DeleteGlobalRef(type);
         if (context) env->DeleteGlobalRef(context);
         return nullptr;
@@ -75,7 +93,7 @@ std::unique_ptr<QuicGameClient> QuicGameClient::Connect(JNIEnv* env, jobject act
     auto conn = std::make_shared<Connection>();
     std::thread([=] {
         JNIEnv* worker = nullptr;
-        if (vm->AttachCurrentThread(&worker, nullptr) != JNI_OK) {
+        if (vm->AttachCurrentThread(&worker, nullptr) != JNI_OK || !worker) {
             conn->error = "Could not attach Android credential worker";
             conn->status.store(-1);
             return;
@@ -122,16 +140,17 @@ std::unique_ptr<QuicGameClient> QuicGameClient::Connect(JNIEnv* env, jobject act
 }
 
 int QuicGameClient::Status(std::string& error) const {
+    if (!connection) return -1;
     int result = connection->status.load();
     if (result < 0) error = connection->error;
     return result;
 }
 int QuicGameClient::Poll(uint8_t* kind, uint32_t* bits, uint8_t* payload, int capacity) {
-    if (connection->status.load() != 1) return 0;
+    if (!connection || connection->status.load() != 1) return 0;
     return NeonGamePoll(connection->handle, kind, bits, payload, capacity);
 }
 bool QuicGameClient::Send(uint8_t kind, uint32_t bits, const uint8_t* payload, uint8_t mode, uint8_t channel) {
-    if (connection->status.load() != 1) return false;
+    if (!connection || connection->status.load() != 1) return false;
     return NeonGameSend(connection->handle, kind, bits, const_cast<uint8_t*>(payload), mode, channel) == 1;
 }
 }

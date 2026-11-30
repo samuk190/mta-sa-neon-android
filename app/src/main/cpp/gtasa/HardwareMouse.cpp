@@ -67,24 +67,25 @@ void SampleMouse() {
 
 int PointerType(int pointer) {
     if (pointer == 0 && g_captured.load(std::memory_order_acquire)) return 1; // mouse
-    return g_pointerType(pointer);
+    return g_pointerType ? g_pointerType(pointer) : 0;
 }
 
 int PointerButton(int pointer, int button) {
     if (pointer == 0 && button >= 0 && button < 3 && g_captured.load(std::memory_order_acquire))
         return (g_buttonStates.load(std::memory_order_relaxed) >> (2 * button)) & 3u;
-    return g_pointerButton(pointer, button);
+    return g_pointerButton ? g_pointerButton(pointer, button) : 0;
 }
 
 float PointerWheel(int pointer) {
     if (pointer == 0 && g_captured.load(std::memory_order_acquire))
         return g_wheel.load(std::memory_order_relaxed);
-    return g_pointerWheel(pointer);
+    return g_pointerWheel ? g_pointerWheel(pointer) : 0.f;
 }
 
 void UpdatePads() {
     SampleMouse();
-    g_updatePads();
+    if (g_updatePads) g_updatePads();
+    if (!g_inputType || !g_mouseDelta || !g_mouseState) return;
     if (g_inputType() != 2) return; // Preserve touch and gamepad camera input.
     // GTA's PC keyboard branch subtracts the screen center from an absolute
     // touch slot. With no real mouse in that slot it can spin the camera.
@@ -115,16 +116,20 @@ bool InstallHardwareMouse() {
     g_mouseState = static_cast<std::byte*>(dlsym(lib, "_ZN4CPad23NewMouseControllerStateE"));
     g_mouseDelta = static_cast<float*>(dlsym(lib, "_ZN4CPad13vecMouseDeltaE"));
     const auto* updateMouse = static_cast<const uint32_t*>(dlsym(lib, "_ZN4CPad11UpdateMouseEv"));
-    const bool verified = g_inputType && g_mouseState && g_mouseDelta && updateMouse
+    const bool aligned = updateMouse && ((reinterpret_cast<uintptr_t>(updateMouse) & 3u) == 0);
+    const bool verified = g_inputType && g_mouseState && g_mouseDelta && aligned
         && updateMouse[0x38 / 4] == 0x2901a289 // stp w9, w8, [x20, #0xc]
         && updateMouse[0x114 / 4] == 0xb900110b; // str w11, [x8, #0x10]
+    // Populate originals before BindImports publishes replacement GOT entries so
+    // wrappers never observe a null function pointer if another thread enters early.
+    g_updatePads = reinterpret_cast<decltype(g_updatePads)>(dlsym(lib, imports[0].symbol));
+    g_pointerType = reinterpret_cast<decltype(g_pointerType)>(dlsym(lib, imports[1].symbol));
+    g_pointerButton = reinterpret_cast<decltype(g_pointerButton)>(dlsym(lib, imports[2].symbol));
+    g_pointerWheel = reinterpret_cast<decltype(g_pointerWheel)>(dlsym(lib, imports[3].symbol));
+    const bool symbolsOk = g_updatePads && g_pointerType && g_pointerButton && g_pointerWheel;
     // JNI_OnLoad runs before the GTA game thread can reach the patched entries.
-    const bool installed = verified && BindImports(lib, imports);
+    const bool installed = verified && symbolsOk && BindImports(lib, imports);
     if (installed) {
-        g_updatePads = reinterpret_cast<decltype(g_updatePads)>(imports[0].original);
-        g_pointerType = reinterpret_cast<decltype(g_pointerType)>(imports[1].original);
-        g_pointerButton = reinterpret_cast<decltype(g_pointerButton)>(imports[2].original);
-        g_pointerWheel = reinterpret_cast<decltype(g_pointerWheel)>(imports[3].original);
         g_ready.store(true, std::memory_order_release);
     } else {
         ENGINE_LOGE("Hardware mouse unavailable: GTA 2.10 input ABI did not match");

@@ -19,7 +19,7 @@
 
 namespace WorldRPG::Game {
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && defined(__aarch64__)
 namespace {
 
 // 1.75 GB: every pointer difference inside the arena fits in a signed 32-bit value.
@@ -55,7 +55,14 @@ std::size_t g_badFrees = 0;
 bool InArena(const void* p) {
     const auto a = reinterpret_cast<std::uintptr_t>(p);
     const auto b = reinterpret_cast<std::uintptr_t>(g_base);
-    return g_base && a >= b && a < b + g_size;
+    return g_base && g_size > kHeaderBytes && a >= b + kHeaderBytes && a < b + g_size;
+}
+
+bool ValidArenaUserPtr(const void* p) {
+    if (!InArena(p)) return false;
+    const auto a = reinterpret_cast<std::uintptr_t>(p);
+    const auto b = reinterpret_cast<std::uintptr_t>(g_base);
+    return ((a - b) & (alignof(Header) - 1)) == 0;
 }
 
 Header* HeaderOf(void* user) {
@@ -188,6 +195,11 @@ void HeapFree(void* p) {
         std::free(p);  // allocated before the heap was installed, or by a system library
         return;
     }
+    if (!ValidArenaUserPtr(p)) {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        ++g_badFrees;  // misaligned interior pointer; do not read unaligned Header
+        return;
+    }
     Header* h = HeaderOf(p);
     std::lock_guard<std::mutex> lock(g_mutex);
     if (h->magic != kMagic) {
@@ -225,6 +237,7 @@ void* HeapRealloc(void* p, std::size_t bytes) {
     }
     std::size_t old = 0;
     if (InArena(p)) {
+        if (!ValidArenaUserPtr(p)) return nullptr;
         const Header* h = HeaderOf(p);
         if (h->magic != kMagic) return nullptr;
         old = UserCapacity(h);
@@ -286,6 +299,7 @@ int FindGta(struct dl_phdr_info* info, std::size_t, void* data) {
 // Rewrites the GOT slots of one relocation table. Returns the number of slots changed.
 int PatchTable(std::uintptr_t base, const ElfW(Rela)* rela, std::size_t bytes, const ElfW(Sym)* symbols,
                const char* strings) {
+    if (!base || !rela || !symbols || !strings || bytes < sizeof(ElfW(Rela))) return 0;
     const long pageLong = sysconf(_SC_PAGESIZE);
     const std::uintptr_t page = pageLong > 0 ? static_cast<std::uintptr_t>(pageLong) : 4096u;
     int changed = 0;
@@ -295,8 +309,10 @@ int PatchTable(std::uintptr_t base, const ElfW(Rela)* rela, std::size_t bytes, c
         const char* name = strings + symbols[ELF64_R_SYM(rela[i].r_info)].st_name;
         for (const Replacement& r : kReplacements) {
             if (std::strcmp(name, r.name) != 0) continue;
-            auto* slot = reinterpret_cast<void**>(base + rela[i].r_offset);
-            void* pageStart = reinterpret_cast<void*>(reinterpret_cast<std::uintptr_t>(slot) & ~(page - 1));
+            const std::uintptr_t slotAddr = base + rela[i].r_offset;
+            if ((slotAddr & (alignof(void*) - 1)) != 0) continue;
+            auto* slot = reinterpret_cast<void**>(slotAddr);
+            void* pageStart = reinterpret_cast<void*>(slotAddr & ~(page - 1));
             // The GOT is read-only after relocation (RELRO).
             if (mprotect(pageStart, page, PROT_READ | PROT_WRITE) != 0) continue;
             *slot = r.target;
@@ -393,6 +409,10 @@ void LogGameHeap(const char* reason) {
 }
 
 #else
+#ifdef __ANDROID__
+void* AllocateGameMemory(std::size_t bytes) { return std::malloc(bytes); }
+void FreeGameMemory(void* memory) { std::free(memory); }
+#endif
 bool InstallGameHeap() { return false; }
 void LogGameHeap(const char*) {}
 #endif

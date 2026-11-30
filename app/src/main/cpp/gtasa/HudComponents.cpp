@@ -52,6 +52,7 @@ bool g_crosshairVisible = true;
 std::mutex g_mutex;
 
 bool WriteWord(std::uintptr_t address, std::uint32_t word) {
+    if (address == 0 || (address & 3u) != 0) return false;
     const long pageLong = sysconf(_SC_PAGESIZE);
     const std::uintptr_t page = pageLong > 0 ? static_cast<std::uintptr_t>(pageLong) : 4096u;
     void* start = reinterpret_cast<void*>(address & ~(page - 1));
@@ -64,6 +65,11 @@ bool WriteWord(std::uintptr_t address, std::uint32_t word) {
 
 // Caller holds g_mutex.
 bool ApplyLocked(Component& c, bool visible) {
+#if !defined(__aarch64__)
+    (void)c;
+    (void)visible;
+    return false;
+#else
     if (c.applied && c.visible == visible) return true;
     const std::uintptr_t base = Hook::MemoryPatcher::getLibraryBaseAddress("libGTASA.so");
     if (!base) return false;
@@ -71,6 +77,10 @@ bool ApplyLocked(Component& c, bool visible) {
     for (int i = 0; i < 2; ++i) {
         if (!c.sites[i]) continue;
         const std::uintptr_t address = base + c.sites[i];
+        if ((address & 3u) != 0) {
+            ok = false;
+            continue;
+        }
         std::uint32_t current = 0;
         std::memcpy(&current, reinterpret_cast<const void*>(address), sizeof(current));
         if (!visible) {
@@ -91,6 +101,7 @@ bool ApplyLocked(Component& c, bool visible) {
     c.applied = ok;
     if (ok) c.visible = visible;
     return ok;
+#endif
 }
 
 bool SetCrosshairLocked(bool visible) {
@@ -102,7 +113,8 @@ bool SetCrosshairLocked(bool visible) {
     const std::uint32_t expected = visible ? kRet : kCrosshairPrologue;
     // CHud::DrawCrossHairs at 0x51c694 (2.10 ARM64). Ret at the entry
     // leaves the stack intact and can be swapped with a single aligned store.
-    const bool applied = draw && draw[0] == expected && draw[1] == 0x6D023BEFu
+    const bool aligned = draw && ((reinterpret_cast<std::uintptr_t>(draw) & 3u) == 0);
+    const bool applied = aligned && draw[0] == expected && draw[1] == 0x6D023BEFu
         && WriteWord(reinterpret_cast<uintptr_t>(draw), visible ? kCrosshairPrologue : kRet);
     dlclose(lib);
     if (applied) g_crosshairVisible = visible;

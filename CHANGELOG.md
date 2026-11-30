@@ -8,6 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed — JNI null-pointer/exception safety & ARMv7/ARM64 hook/alignment hardening (2026-11-30)
+
+- **JNI bridges (`jni/JNI_OnLoad.cpp`, `jni/JNI_HUD.cpp`, `net/QuicGameClient.cpp`)**:
+  - Guarded all JNI entry points and helpers against null `JNIEnv*`, null `jobject`/`jstring`/array arguments, `jsize` overflow (`> 0x7FFFFFFF`), empty-array element access, and `(nullptr, len > 0)` callbacks (`nativeSoundAnalysis`).
+  - Checked and cleared pending JNI exceptions (`ExceptionCheck` / `ExceptionClear`) between consecutive `FindClass` / `GetMethodID` / `GetStaticMethodID` / `New*` / `Get*Region` calls to prevent CheckJNI/ART fatal aborts on missing classes, methods, or OOM.
+- **ARMv7/ARM64 hooks, ELF/GOT patching & alignment safety (`hook/MemoryPatcher.cpp`, `hook/SymbolResolver.cpp`, `gtasa/GameImports.h`, `gtasa/GameEngine.cpp`, `gtasa/HardwareMouse.cpp`, `gtasa/VehiclePaint.cpp`, `gtasa/HudComponents.cpp`, `gtasa/ControlMask.cpp`, `gtasa/RenderGuard.cpp`, `gtasa/PlayerPedPort.cpp`, `gtasa/ModelEffectsNative.cpp`, `gtasa/GameHeap.cpp`, `gtasa/MobileSettings.cpp`, `gtasa/SpatialNative.cpp`, `gtasa/WorldNativeHooks.cpp`)**:
+  - Enforced `#if defined(__aarch64__)` guards around ARM64-only instruction patches, inline assembly thunks, and `R_AARCH64_JUMP_SLOT` GOT binders so ARMv7 builds never execute ARM64 opcodes or misaligned relocations.
+  - Added 4-byte instruction alignment checks, `alignof(void*)`/`alignof(int32_t)` checks before `__atomic_store_n` (`STLR`), W^X trampoline allocation (`PROT_READ|PROT_WRITE` -> `PROT_READ|PROT_EXEC`), duplicate-hook and integer-overflow guards in `MemoryPatcher`, and safe `DT_HASH`-bounded ELF parsing in `SymbolResolver`.
+  - Populated original function pointers **before** publishing GOT hook slots in `HardwareMouse` and `GameEngine::InstallServerSessionHook` (rolling back on failure) and added null/alignment guards on all wrapper callbacks, `GameHeap` arena headers (`ValidArenaUserPtr`), `RenderGuard` chain walks, and `WorldNativeHooks` vtable dereferences.
+
 ### Fixed — Network & multiplayer sync concurrency/race condition and memory leak audit (2026-11-30)
 
 - **Game thread `g_remotePeds` UAF & data races** (`gtasa/GameEngine.cpp`):

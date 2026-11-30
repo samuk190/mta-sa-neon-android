@@ -21,13 +21,16 @@ namespace WorldRPG::Hook {
 PageGuard::PageGuard(uintptr_t address, size_t size, int newProtection)
     : address_(address), size_(size), originalProtection_(-1), valid_(false)
 {
-    if (size == 0) return;
+    if (address == 0 || size == 0) return;
 
     long pageSize = sysconf(_SC_PAGESIZE);
     if (pageSize <= 0) pageSize = 4096;
+    const auto page = static_cast<uintptr_t>(pageSize);
+    if (size > UINTPTR_MAX - address || address + size > UINTPTR_MAX - (page - 1)) return;
 
-    uintptr_t pageStart = address & ~(static_cast<uintptr_t>(pageSize) - 1);
-    uintptr_t pageEnd = (address + size + pageSize - 1) & ~(static_cast<uintptr_t>(pageSize) - 1);
+    uintptr_t pageStart = address & ~(page - 1);
+    uintptr_t pageEnd = (address + size + page - 1) & ~(page - 1);
+    if (pageEnd <= pageStart) return;
     size_t alignedSize = pageEnd - pageStart;
 
     // Read current protection via /proc/self/maps would be ideal, but for simplicity
@@ -108,8 +111,10 @@ bool MemoryPatcher::patchAddress(uintptr_t baseAddr, uintptr_t offset,
                                   const uint8_t* newData, size_t size)
 {
     if (!newData || size == 0) return false;
+    if (offset > UINTPTR_MAX - baseAddr) return false;
 
     uintptr_t target = baseAddr + offset;
+    if (target == 0 || size > UINTPTR_MAX - target) return false;
 
 #ifdef __ANDROID__
     PageGuard guard(target, size, PROT_READ | PROT_WRITE | PROT_EXEC);
@@ -132,12 +137,38 @@ bool MemoryPatcher::patchAddress(uintptr_t baseAddr, uintptr_t offset,
 HookResult MemoryPatcher::installHook(uintptr_t targetAddr, uintptr_t hookFunc)
 {
     HookResult result{};
+    if (targetAddr == 0 || hookFunc == 0) {
+        result.success = false;
+        result.errorMessage = "null target or hook address";
+        HOOK_LOGE("installHook: %s", result.errorMessage.c_str());
+        return result;
+    }
 
 #ifdef __ANDROID__
+    for (const auto& existing : pImpl_->hooks) {
+        if (existing.targetAddress == targetAddr) {
+            result.success = false;
+            result.errorMessage = "target address already hooked";
+            HOOK_LOGE("installHook: %s at %p", result.errorMessage.c_str(), reinterpret_cast<void*>(targetAddr));
+            return result;
+        }
+    }
 #if defined(__aarch64__)
+    // ARM64 instructions must be 4-byte aligned.
+    if ((targetAddr & 3u) != 0 || (hookFunc & 3u) != 0) {
+        result.success = false;
+        result.errorMessage = "unaligned ARM64 target or hook address";
+        HOOK_LOGE("installHook: %s (%p -> %p)", result.errorMessage.c_str(),
+                  reinterpret_cast<void*>(targetAddr), reinterpret_cast<void*>(hookFunc));
+        return result;
+    }
     // ARM64 inline hook: replace first 16 bytes with LDR X16, #8; BR X16; <addr>
     constexpr size_t kPatchSize = 16;
-    uint8_t trampolineCode[kPatchSize];
+    if (targetAddr > UINTPTR_MAX - kPatchSize) {
+        result.success = false;
+        result.errorMessage = "target address overflow";
+        return result;
+    }
 
     // Save original bytes
     Impl::HookEntry entry{};
@@ -145,9 +176,10 @@ HookResult MemoryPatcher::installHook(uintptr_t targetAddr, uintptr_t hookFunc)
     entry.patchSize = kPatchSize;
     std::memcpy(entry.originalBytes, reinterpret_cast<const void*>(targetAddr), kPatchSize);
 
-    // Allocate executable trampoline (original bytes + jump back)
-    // For simplicity, use mmap for trampoline
-    void* trampoline = mmap(nullptr, 64, PROT_READ | PROT_WRITE | PROT_EXEC,
+    // Allocate trampoline as RW first, write instructions, flush icache, then switch to RX (W^X).
+    const long pageLong = sysconf(_SC_PAGESIZE);
+    const size_t trampPageSize = pageLong > 0 ? static_cast<size_t>(pageLong) : 4096u;
+    void* trampoline = mmap(nullptr, trampPageSize, PROT_READ | PROT_WRITE,
                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (trampoline == MAP_FAILED) {
         result.success = false;
@@ -170,12 +202,22 @@ HookResult MemoryPatcher::installHook(uintptr_t targetAddr, uintptr_t hookFunc)
     std::memcpy(trampJump + 4, &brX16, 4);
     std::memcpy(trampJump + 8, &returnAddr, 8);
 
+    if (mprotect(trampoline, trampPageSize, PROT_READ | PROT_EXEC) != 0) {
+        munmap(trampoline, trampPageSize);
+        result.success = false;
+        result.errorMessage = "mprotect RX failed for trampoline";
+        HOOK_LOGE("installHook: %s", result.errorMessage.c_str());
+        return result;
+    }
+    __builtin___clear_cache(static_cast<char*>(trampoline),
+                            static_cast<char*>(trampoline) + kPatchSize + 16);
+
     entry.trampolineAddress = reinterpret_cast<uintptr_t>(trampoline);
 
     // Patch target: LDR X16, #8; BR X16; <hookFunc>
     PageGuard guard(targetAddr, kPatchSize, PROT_READ | PROT_WRITE | PROT_EXEC);
     if (!guard.isValid()) {
-        munmap(trampoline, 64);
+        munmap(trampoline, trampPageSize);
         result.success = false;
         result.errorMessage = "mprotect failed for hook target";
         return result;
@@ -189,8 +231,6 @@ HookResult MemoryPatcher::installHook(uintptr_t targetAddr, uintptr_t hookFunc)
 
     __builtin___clear_cache(reinterpret_cast<char*>(targetAddr),
                             reinterpret_cast<char*>(targetAddr + kPatchSize));
-    __builtin___clear_cache(static_cast<char*>(trampoline),
-                            static_cast<char*>(trampoline) + kPatchSize + 16);
 
     pImpl_->hooks.push_back(entry);
 
@@ -202,9 +242,11 @@ HookResult MemoryPatcher::installHook(uintptr_t targetAddr, uintptr_t hookFunc)
               trampoline);
 
 #elif defined(__arm__)
-    // ARMv7 thumb/ARM hook stub — requires different trampoline logic
+    // ARMv7 thumb/ARM hook stub — reject misaligned ARM targets and report unimplemented
     result.success = false;
-    result.errorMessage = "ARMv7 hooking not yet implemented";
+    result.errorMessage = ((targetAddr & 1u) != 0)
+        ? "ARMv7 Thumb hooking not yet implemented"
+        : "ARMv7 hooking not yet implemented";
     HOOK_LOGE("installHook: %s", result.errorMessage.c_str());
 #else
     result.success = false;
@@ -232,7 +274,9 @@ bool MemoryPatcher::uninstallHook(uintptr_t targetAddr)
                                         reinterpret_cast<char*>(targetAddr + it->patchSize));
             }
             if (it->trampolineAddress) {
-                munmap(reinterpret_cast<void*>(it->trampolineAddress), 64);
+                const long pageLong = sysconf(_SC_PAGESIZE);
+                const size_t trampPageSize = pageLong > 0 ? static_cast<size_t>(pageLong) : 4096u;
+                munmap(reinterpret_cast<void*>(it->trampolineAddress), trampPageSize);
             }
             pImpl_->hooks.erase(it);
             HOOK_LOGI("uninstallHook: restored %p", reinterpret_cast<void*>(targetAddr));
@@ -319,7 +363,7 @@ bool MemoryPatcher::isExecutableAddress(uintptr_t addr)
             // Check permissions field (after spaces): rwxp or r-xp
             char* perms = std::strchr(line, ' ');
             while (perms && *perms == ' ') ++perms;
-            if (perms && perms[2] == 'x') {
+            if (perms && perms[0] != '\0' && perms[1] != '\0' && perms[2] == 'x') {
                 found = true;
             }
             break;
