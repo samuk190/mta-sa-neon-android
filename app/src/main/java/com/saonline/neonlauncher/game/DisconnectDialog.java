@@ -236,11 +236,16 @@ final class DisconnectDialog {
     }
 
     void dismiss() {
+        mainHandler.removeCallbacksAndMessages(null);
         if (dialog == null) return;
         Dialog old = dialog;
         dialog = null;
         releaseWebView();
-        old.dismiss();
+        try {
+            if (old.isShowing()) old.dismiss();
+        } catch (IllegalArgumentException ignored) {
+            // Activity window was already torn down before dismiss ran.
+        }
         nativePanel = null;
         pageReady = false;
         content = null;

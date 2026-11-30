@@ -87,7 +87,7 @@ public final class MtaDxView extends View {
      * the dxCreateFont file when one is given.
      */
     public static float measureLine(String line, float pixelSize, String fontFile, boolean bold) {
-        if (line == null || line.isEmpty() || !(pixelSize > 0f)) return 0f;
+        if (line == null || line.isEmpty() || !(pixelSize > 0f) || !Float.isFinite(pixelSize)) return 0f;
         Typeface typeface = typefaceFor(fontFile, bold);
         synchronized (MEASURE) {
             MEASURE.setTypeface(typeface);
@@ -914,7 +914,12 @@ public final class MtaDxView extends View {
     }
 
     private static float f(String value) {
-        try { return Float.parseFloat(value); } catch (NumberFormatException error) { return 0f; }
+        try {
+            float parsed = Float.parseFloat(value);
+            return Float.isFinite(parsed) ? parsed : 0f;
+        } catch (NumberFormatException error) {
+            return 0f;
+        }
     }
 
     private static long l(String value) {

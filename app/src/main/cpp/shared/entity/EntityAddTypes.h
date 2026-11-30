@@ -4,6 +4,7 @@
 // Layout follows mta_neon_source Client/mods/deathmatch/logic/CPacketHandler.cpp
 // Packet_EntityAdd, for the 0x0030 peer bitstream that NeonJoinProtocol pins.
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -267,7 +268,7 @@ inline bool ReadFixed24(Net::BitStreamReader& reader, float& out) {
 
 // SPositionSync(false): two fixed24 components, then a float Z.
 inline bool ReadPosition(Net::BitStreamReader& reader, float& x, float& y, float& z) {
-    return ReadFixed24(reader, x) && ReadFixed24(reader, y) && reader.Read(z);
+    return ReadFixed24(reader, x) && ReadFixed24(reader, y) && reader.Read(z) && std::isfinite(z);
 }
 
 // SPosition2DSync(false): two fixed24 components.

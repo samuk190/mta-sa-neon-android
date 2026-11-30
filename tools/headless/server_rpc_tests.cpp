@@ -9,6 +9,7 @@
 #include "shared/LuaWorldObjectApi.h"
 #include "shared/MtaIds.h"
 #include "shared/PacketHandler.h"
+#include "shared/ResourceFiles.h"
 #include "shared/ServerRpc.h"
 #include "shared/ServerWorld.h"
 #include "shared/entity/EntityAddTypes.h"
@@ -16,6 +17,7 @@
 #include "net/raknet/RakNetWrapper.h"
 
 #include "lua.hpp"
+#include <zlib.h>
 
 #include <cmath>
 #include <cstdio>
@@ -562,6 +564,20 @@ void Attach() {
     Check(f.Send(EPkt(Rpc::DetachElements, kObject).U8(8).w), "DETACH with no payload after the context");
     f.Pump();
     Check(ServerWorld::ElementPose(kObject, x, y, z) && Near(x, 50), "a zero position leaves the element in place");
+
+    // DETACH_ELEMENTS on remote player and vehicle updates ServerWorld heading and vehicle rotation (CElementRPCs.cpp:399-419).
+    constexpr uint32_t kRemotePlayer = 4321;
+    ServerWorld::NotePlayerSeen(kRemotePlayer);
+    SetGlobalElement("rp", kRemotePlayer);
+    Check(f.Send(EPkt(Rpc::DetachElements, kRemotePlayer).U8(9).F(10.f).F(20.f).F(30.f).F(0.f).F(0.f).F(90.f).w),
+          "DETACH_ELEMENTS on remote player decodes");
+    Check(f.Send(EPkt(Rpc::DetachElements, kVehicle).U8(10).F(100.f).F(200.f).F(30.f).F(15.f).F(25.f).F(180.f).w),
+          "DETACH_ELEMENTS on vehicle decodes");
+    f.Pump();
+    f.Lua("local rx, ry, rz = getElementRotation(rp) assert(math.abs(rz - 90) < 0.1, 'ped detach heading synced to ServerWorld')");
+    f.Lua("local vx, vy, vz = getElementPosition(veh) assert(math.abs(vx - 100) < 0.1 and math.abs(vy - 200) < 0.1, 'veh detach pos')");
+    f.Lua("local vrx, vry, vrz = getElementRotation(veh) "
+          "assert(math.abs(vrx - 15) < 0.1 and math.abs(vry - 25) < 0.1 and math.abs(vrz - 180) < 0.1, 'veh detach rot synced to ServerWorld')");
 }
 
 void Vehicle() {
@@ -715,6 +731,38 @@ void ExtendedGlobalAndElementRpcs() {
         Check(f.Send(p.w), "SET_TRAFFIC_LIGHT_STATE");
     }
     {
+        // CWaterRPCs::SetWorldWaterLevel (CWaterRPCs.cpp:27-40) passes pElements=nullptr:
+        // world water updates without overwriting custom water polygon elements.
+        Net::ResourceStartInfo info;
+        info.name = "waterrpc";
+        info.resourceId = 91;
+        info.entityId = 0x3910;
+        info.dynamicEntityId = 0x3911;
+        info.noClientCacheScripts = 1;
+        info.startCounter = 1;
+        Script::ActiveVmOnResourceStart(info);
+        const std::string src =
+            "local w = createWater(0, 0, 5, 10, 0, 5, 0, 10, 5, 10, 10, 5) "
+            "addEvent('sampleWater') "
+            "addEventHandler('sampleWater', root, function() "
+            "local _, _, wz = getWaterVertexPosition(w, 1) "
+            "setElementData(root, 'customWaterZ', wz, false) end)";
+        uLongf packedLen = compressBound(src.size());
+        std::vector<uint8_t> packed(packedLen);
+        compress2(packed.data(), &packedLen, reinterpret_cast<const Bytef*>(src.data()), src.size(),
+                  Z_DEFAULT_COMPRESSION);
+        packed.resize(packedLen);
+        const uint32_t orig = static_cast<uint32_t>(src.size());
+        std::vector<uint8_t> item = {static_cast<uint8_t>(orig >> 24), static_cast<uint8_t>(orig >> 16),
+                                     static_cast<uint8_t>(orig >> 8), static_cast<uint8_t>(orig)};
+        item.insert(item.end(), packed.begin(), packed.end());
+        const uint32_t itemLen = static_cast<uint32_t>(item.size());
+        std::vector<uint8_t> body = {91, 0, 1, 0,
+                                     static_cast<uint8_t>(itemLen & 0xFF), static_cast<uint8_t>((itemLen >> 8) & 0xFF),
+                                     static_cast<uint8_t>((itemLen >> 16) & 0xFF), static_cast<uint8_t>((itemLen >> 24) & 0xFF)};
+        body.insert(body.end(), item.begin(), item.end());
+        Check(Script::ActiveVmFeedScripts(body.data(), body.size(), body.size() * 8), "waterrpc script fed");
+        Script::ActiveVmPulseResources();
         Pkt p(Rpc::SetWorldWaterLevel);
         p.F(12.5f).Bit(true).Bit(true).Bit(false);
         Check(f.Send(p.w), "SET_WORLD_WATER_LEVEL");
@@ -738,6 +786,12 @@ void ExtendedGlobalAndElementRpcs() {
     f.Pump();
 
     Check(LuaNumber(f, "getPlayerWantedLevel()") == 4, "wanted level applied");
+    f.Lua("triggerEvent('sampleWater', root) local wz = getElementData(root, 'customWaterZ') "
+          "assert(type(wz) == 'number' and math.abs(wz - 5) < 0.01, 'SET_WORLD_WATER_LEVEL must not overwrite custom water elements')");
+    Check(f.Send(Pkt(Rpc::SetAllElementWaterLevel).F(8.5f).w), "SET_ALL_ELEMENT_WATER_LEVEL updates custom water");
+    f.Pump();
+    f.Lua("triggerEvent('sampleWater', root) local wz = getElementData(root, 'customWaterZ') "
+          "assert(type(wz) == 'number' and math.abs(wz - 8.5) < 0.01, 'SET_ALL_ELEMENT_WATER_LEVEL updates custom water elements')");
     f.Lua("local tr, tg, tb, br, bg, bb = getSkyGradient() assert(tr == 10 and tg == 20 and tb == 30 and br == 40 and bg == 50 and bb == 60)");
     Check(LuaNumber(f, "getFPSLimit()") == 60, "fps limit applied");
     f.Lua("assert(isGarageOpen(5) == true, 'garage opened')");
@@ -952,6 +1006,9 @@ void AllRemaining84Rpcs() {
     Check(f.Send(EPkt(Rpc::SetVehicleSireneOn, vehId).U8(1).w), "SET_VEHICLE_SIRENE_ON");
     Check(f.Send(EPkt(Rpc::SetVehicleLandingGearDown, vehId).U8(0).w), "SET_VEHICLE_LANDING_GEAR_DOWN");
     Check(f.Send(EPkt(Rpc::SetHelicopterRotorSpeed, vehId).U8(50).w), "SET_HELICOPTER_ROTOR_SPEED");
+    // CVehicleRPCs::SetVehicleDamageState (CVehicleRPCs.cpp:322-324): door (obj=0) requires spawnFlyingComponent bit.
+    Check(!f.Send(EPkt(Rpc::SetVehicleDamageState, vehId).U8(0).U8(2).U8(3).w),
+          "SET_VEHICLE_DAMAGE_STATE door without spawnFlyingComponent bit is malformed");
     Check(f.Send(EPkt(Rpc::SetVehicleDamageState, vehId).U8(0).U8(2).U8(3).Bit(false).w), "SET_VEHICLE_DAMAGE_STATE");
     Check(f.Send(EPkt(Rpc::SetVehicleOverrideLights, vehId).U8(2).w), "SET_VEHICLE_OVERRIDE_LIGHTS");
     Check(f.Send(EPkt(Rpc::SetVehicleDirtLevel, vehId).F(7.5f).w), "SET_VEHICLE_DIRT_LEVEL");

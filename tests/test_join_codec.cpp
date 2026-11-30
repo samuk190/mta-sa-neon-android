@@ -10,10 +10,12 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <sstream>
@@ -608,9 +610,76 @@ static void TestJoinedNetClearedOnResetAndDestruction() {
     CHECK(!Net::SendGamePacket(payload, true), "SendGamePacket fails safely after ~NeonJoinClient");
 }
 
+static void TestPositionAndVehicleSyncNonFiniteGuards() {
+    using namespace WorldRPG;
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+
+    // Entity::ReadPosition rejects non-finite Z (NaN / Inf).
+    for (float badZ : {nan, inf, -inf}) {
+        BitStreamWriter w;
+        const uint8_t zero[3] = {0, 0, 0};
+        w.WriteBits(zero, 24);
+        w.WriteBits(zero, 24);
+        w.Write(badZ);
+        BitStreamReader r(w.GetData(), w.GetBitLength());
+        float x = 0.f, y = 0.f, z = 0.f;
+        CHECK(!Entity::ReadPosition(r, x, y, z), "Entity::ReadPosition rejects non-finite Z");
+    }
+
+    // VehicleSync::WriteUnoccupiedEntry sanitizes non-finite Z on write to 0.0f.
+    VehicleSync::UnoccupiedUpdate out;
+    out.vehicleId = 42;
+    out.timeContext = 1;
+    out.syncPosition = true;
+    out.position = {10.f, 20.f, nan};
+    BitStreamWriter uw;
+    CHECK(VehicleSync::WriteUnoccupiedEntry(uw, out), "WriteUnoccupiedEntry succeeds with sanitized Z");
+    BitStreamReader ur(uw.GetData(), uw.GetBitLength());
+    VehicleSync::UnoccupiedUpdate in;
+    CHECK(VehicleSync::ReadUnoccupiedEntry(ur, in) && std::isfinite(in.position.z) && in.position.z == 0.f,
+          "ReadUnoccupiedEntry receives finite 0.0f Z from sanitized write");
+
+    // VehicleSync::ReadOccupiedSync rejects non-finite trainPosition / trainSpeed in driver block.
+    auto writeTrainPacket = [](BitStreamWriter& tw, float trainPos, float trainSpeed) {
+        tw.Write(static_cast<uint8_t>(1));  // timeContext
+        tw.WriteCompressed(static_cast<uint32_t>(10), 2);  // latency
+        const uint8_t zero8 = 0;
+        tw.WriteBits(&zero8, 8);  // FullKeys buttons
+        tw.WriteBits(&zero8, 1);  // hasSquare=false
+        tw.WriteBits(&zero8, 1);  // hasCross=false
+        tw.Write(zero8);          // stickX
+        tw.Write(zero8);          // stickY
+        tw.Write(static_cast<int32_t>(538));  // Brown Streak train model
+        const uint8_t z24[3] = {0, 0, 0};
+        tw.WriteBits(z24, 24);
+        tw.WriteBits(z24, 24);
+        tw.Write(10.f);           // finite Z
+        tw.Write(trainPos);
+        tw.WriteBits(&zero8, 1);  // trainDirection
+        tw.Write(trainSpeed);
+        tw.Write(zero8);          // trainTrack
+    };
+    {
+        BitStreamWriter tw;
+        writeTrainPacket(tw, nan, 0.f);
+        BitStreamReader tr(tw.GetData(), tw.GetBitLength());
+        VehicleSync::OccupiedSync occ;
+        CHECK(!VehicleSync::ReadOccupiedSync(tr, 0, occ), "ReadOccupiedSync rejects NaN trainPosition");
+    }
+    {
+        BitStreamWriter tw;
+        writeTrainPacket(tw, 10.f, inf);
+        BitStreamReader tr(tw.GetData(), tw.GetBitLength());
+        VehicleSync::OccupiedSync occ;
+        CHECK(!VehicleSync::ReadOccupiedSync(tr, 0, occ), "ReadOccupiedSync rejects Inf trainSpeed");
+    }
+}
+
 int main() {
     TestPassengerTrigger();
     TestJoinedNetClearedOnResetAndDestruction();
+    TestPositionAndVehicleSyncNonFiniteGuards();
     TestWaterEntityWire();
     TestNetworkJoinEnvelope();
     TestJoinProfilesAndData();

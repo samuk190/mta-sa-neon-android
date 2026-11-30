@@ -91,9 +91,9 @@ public final class ConnectionLoadingView extends View {
 
     private void setState(String newStatus, float newFill, float newSegStart, float newSegEnd) {
         status = newStatus == null ? "" : newStatus;
-        barFill = Math.max(0f, Math.min(newFill, 1f));
-        segStart = newSegStart;
-        segEnd = newSegEnd;
+        barFill = Float.isFinite(newFill) ? Math.max(0f, Math.min(newFill, 1f)) : 0f;
+        segStart = Float.isFinite(newSegStart) ? Math.max(-1f, Math.min(newSegStart, 1f)) : -1f;
+        segEnd = Float.isFinite(newSegEnd) ? Math.max(-1f, Math.min(newSegEnd, 1f)) : -1f;
     }
 
     /** EndConnectionLoading: hide and free the artwork. */
@@ -192,7 +192,7 @@ public final class ConnectionLoadingView extends View {
 
         rect(canvas, 0, 0, vw, vh, 0xFF020303);
 
-        if (artwork != null && artwork.getWidth() > 0 && artwork.getHeight() > 0) {
+        if (artwork != null && !artwork.isRecycled() && artwork.getWidth() > 0 && artwork.getHeight() > 0) {
             // Aspect-fill without stretching (CGraphics.cpp:2582-2598).
             float tw = artwork.getWidth();
             float th = artwork.getHeight();

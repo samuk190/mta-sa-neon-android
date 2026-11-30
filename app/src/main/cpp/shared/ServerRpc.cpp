@@ -273,13 +273,15 @@ Result HandleWorld(uint8_t func, BitStreamReader& reader) {
         }
         case Rpc::ResetWaterColor: return ResetRpc([] { Script::RpcResetWaterColor(); });
         case Rpc::SetWorldWaterLevel: {
+            // CWaterRPCs::SetWorldWaterLevel (CWaterRPCs.cpp:27-40) passes pElements=nullptr
+            // (world water only; SET_ALL_ELEMENT_WATER_LEVEL updates custom water polygons).
             float level = 0.f;
             bool nonSea = true, sea = true, outside = false;
             if (!ReadFiniteFloat(reader, level) || !ReadBit(reader, nonSea)) return Result::Malformed;
             if (reader.GetRemainingBits() >= 1) ReadBit(reader, sea);
             if (reader.GetRemainingBits() >= 1) ReadBit(reader, outside);
             Enqueue([level, nonSea, sea, outside] {
-                Script::RpcSetWorldWaterLevel(level, nonSea, true, sea, outside);
+                Script::RpcSetWorldWaterLevel(level, nonSea, false, sea, outside);
             });
             return Result::Handled;
         }
@@ -664,26 +666,32 @@ Result HandleDetach(uint32_t id, BitStreamReader& reader) {
         }
         ServerWorld::SetSyncTimeContext(id, context);
         ServerWorld::NoteAttachTo(id, 0xFFFFFFFFu);
+        const char* kind = ServerWorld::ElementKindName(id);
+        const bool isPedLike = kind && (std::strcmp(kind, "ped") == 0 || std::strcmp(kind, "player") == 0);
+        const bool isVehicle = kind && std::strcmp(kind, "vehicle") == 0;
         const bool hasPosition = position[0] != 0.f || position[1] != 0.f || position[2] != 0.f;
+        const bool hasRotation = rotation[0] != 0.f || rotation[1] != 0.f || rotation[2] != 0.f;
         if (hasPosition && std::isfinite(position[0]) && std::isfinite(position[1]) && std::isfinite(position[2])) {
             ServerWorld::NoteElementPosition(id, position[0], position[1], position[2]);
-            const char* kind = ServerWorld::ElementKindName(id);
-            if (kind && (std::strcmp(kind, "ped") == 0 || std::strcmp(kind, "player") == 0))
+            if (isPedLike)
                 Game::RpcSetPosition(id, position[0], position[1], position[2]);
-            else if (kind && std::strcmp(kind, "vehicle") == 0)
+            else if (isVehicle)
                 Game::RpcSetVehiclePosition(id, position[0], position[1], position[2]);
         }
-        const bool hasRotation = rotation[0] != 0.f || rotation[1] != 0.f || rotation[2] != 0.f;
         if (hasRotation) {
             constexpr float kDegToRad = 0.017453292519943295f;
-            const char* kind = ServerWorld::ElementKindName(id);
-            if (kind && std::strcmp(kind, "vehicle") == 0) {
+            if (isVehicle) {
                 Game::RpcSetVehicleRotation(id, rotation[0], rotation[1], rotation[2]);
-            } else if (kind && (std::strcmp(kind, "ped") == 0 || std::strcmp(kind, "player") == 0)) {
-                Game::RpcSetRotation(id, rotation[2] * kDegToRad);
+            } else if (isPedLike) {
+                const float headingRad = rotation[2] * kDegToRad;
+                ServerWorld::NoteElementHeading(id, headingRad);
+                Game::RpcSetRotation(id, headingRad);
             } else {
                 Script::ServerSetObjectRotation(id, rotation[0] * kDegToRad, rotation[1] * kDegToRad, rotation[2] * kDegToRad);
             }
+        }
+        if (isVehicle && (hasPosition || hasRotation)) {
+            ServerWorld::NoteVehiclePose(id, hasPosition, position, hasRotation, rotation, false, 0.f);
         }
     });
     return Result::Handled;
@@ -1271,10 +1279,12 @@ Result HandleElementExtended(uint8_t func, uint32_t id, BitStreamReader& reader)
             return Result::Handled;
         }
         case Rpc::SetVehicleDamageState: {
+            // CVehicleRPCs::SetVehicleDamageState (CVehicleRPCs.cpp:305-363): door (obj=0)
+            // requires the trailing spawnFlyingComponent bit before calling SetDoorStatus.
             uint8_t obj = 0, part = 0, state = 0;
             if (!reader.Read(obj) || !reader.Read(part) || !reader.Read(state)) return Result::Malformed;
             bool dummy = false;
-            if (obj == 0 && reader.GetRemainingBits() >= 1) ReadBit(reader, dummy);
+            if (obj == 0 && !ReadBit(reader, dummy)) return Result::Malformed;
             if (obj == 3) {
                 if (reader.GetRemainingBits() >= 1) ReadBit(reader, dummy);
                 if (reader.GetRemainingBits() >= 1) ReadBit(reader, dummy);

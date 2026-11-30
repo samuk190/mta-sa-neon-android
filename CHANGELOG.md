@@ -8,6 +8,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed — Water/detach/damage RPC parity, position/train NaN guards & Android UI polish (2026-11-30)
+
+- **Server RPC parity (`shared/ServerRpc.cpp`)**:
+  - Fixed `Rpc::SetWorldWaterLevel` (`CWaterRPCs::SetWorldWaterLevel`, `CWaterRPCs.cpp:27-40`) to pass `includeAllWaterElements = false` (matching desktop `pElements = nullptr` so custom water polygons are only changed by `SET_ALL_ELEMENT_WATER_LEVEL`).
+  - Updated `HandleDetach` (`CElementRPCs::DetachElements`, `CElementRPCs.cpp:362-422`) to also sync ped/player heading into `ServerWorld::NoteElementHeading` and vehicle position/rotation into `ServerWorld::NoteVehiclePose`.
+  - Updated `Rpc::SetVehicleDamageState` (`CVehicleRPCs::SetVehicleDamageState`, `CVehicleRPCs.cpp:305-363`) to require the trailing `spawnFlyingComponent` bit for door (`obj == 0`) updates, matching desktop `CVehicleRPCs.cpp:322-324`.
+- **Wire position & vehicle sync safety (`shared/entity/EntityAddTypes.h`, `shared/VehicleSync.cpp`)**:
+  - Guarded `Entity::ReadPosition` (`SPositionSync(false)`) with `std::isfinite(z)` so non-finite Z values are rejected at the wire boundary across `ENTITY_ADD` and `VehicleSync`.
+  - Added `std::isfinite` guards for `trainPosition` and `trainSpeed` in `VehicleSync::ReadOccupiedSync` (`ReadDriverBlock`) and sanitized non-finite Z to `0.0f` in `VehicleSync::WriteVec3Position`.
+- **Android game UI polish (`game/MtaDxView.java`, `game/MtaChatView.java`, `game/ConnectionLoadingView.java`, `game/DisconnectDialog.java`)**:
+  - Guarded `MtaDxView.measureLine` and `MtaDxView.f()` against `NaN`/`Infinity`.
+  - Switched `MtaChatView` fade timing to monotonic `SystemClock.uptimeMillis()`, made `clearLines()` UI-thread-safe while cancelling both `tick` and `scrollResetRunnable`, and reset `hasDrawnContent` when empty.
+  - Guarded `ConnectionLoadingView.setState` against non-finite `barFill`/`segStart`/`segEnd` and checked `!artwork.isRecycled()` before drawing.
+  - Cancelled pending `mainHandler` callbacks and guarded `old.dismiss()` against detached windows in `DisconnectDialog.dismiss()`.
+- Added regression tests in `tools/headless/server_rpc_tests.cpp`, `tests/test_join_codec.cpp`, and `tools/headless/java/DxViewRegressionTest.java`.
+
 ### Fixed — Element health, spawn dimension/rotation, vehicle sirens/rotors, NaN guards & map view polish (2026-11-30)
 
 - **Element RPCs, spawn & wasted parity (`shared/PacketHandler.cpp`)**:

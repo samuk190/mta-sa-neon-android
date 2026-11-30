@@ -174,8 +174,10 @@ bool ReadDriverBlock(Reader& r, OccupiedSync& o) {
     o.trainBlock = VM::IsTrainModel(static_cast<uint32_t>(o.remoteModel));
     if (o.trainBlock) {
         VS_TRY(r.Read(o.trainPosition));
+        VS_TRY(std::isfinite(o.trainPosition));
         VS_TRY(ReadFlag(r, o.trainDirection));
         VS_TRY(r.Read(o.trainSpeed));
+        VS_TRY(std::isfinite(o.trainSpeed));
         VS_TRY(r.Read(o.trainTrack));
     }
 
@@ -302,7 +304,7 @@ void WriteFixed24(Writer& w, float value) {
 void WriteVec3Position(Writer& w, const Vec3& in) {
     WriteFixed24(w, in.x);
     WriteFixed24(w, in.y);
-    w.Write(in.z);
+    w.Write(std::isfinite(in.z) ? in.z : 0.0f);
 }
 
 // Inverse of ReadRotationDegrees: one uint16 per axis, 360 / 65536 degrees per step, wrapped to [0, 360).

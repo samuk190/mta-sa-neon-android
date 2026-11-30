@@ -5,6 +5,8 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Typeface;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.StaticLayout;
@@ -34,7 +36,7 @@ public final class MtaChatView extends View {
 
     private static final class Line {
         final CharSequence text;
-        final long born = System.currentTimeMillis();
+        final long born = SystemClock.uptimeMillis();
         Line(CharSequence text) { this.text = text; }
     }
 
@@ -99,8 +101,20 @@ public final class MtaChatView extends View {
             lines.clear();
             scrollOffset = 0;
         }
-        removeCallbacks(scrollResetRunnable);
-        postInvalidate();
+        Runnable uiClear = () -> {
+            synchronized (lines) {
+                if (!lines.isEmpty()) return;
+            }
+            hasDrawnContent = false;
+            removeCallbacks(tick);
+            removeCallbacks(scrollResetRunnable);
+            invalidate();
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            uiClear.run();
+        } else {
+            post(uiClear);
+        }
     }
 
     public void push(String raw) {
@@ -122,7 +136,7 @@ public final class MtaChatView extends View {
             removeCallbacks(tick);
             postDelayed(tick, 400);
         };
-        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
             uiUpdate.run();
         } else {
             post(uiUpdate);
@@ -169,7 +183,7 @@ public final class MtaChatView extends View {
 
     /** 0 = nothing visible, 1 = visible (steady), 2 = at least one line actively fading. */
     private int visibilityState() {
-        long now = System.currentTimeMillis();
+        long now = SystemClock.uptimeMillis();
         int state = 0;
         synchronized (lines) {
             for (Line line : lines) {
@@ -339,12 +353,15 @@ public final class MtaChatView extends View {
         if (width <= 0) return;
         float lineHeight = lineHeight();
         paint.setTextSize(lineHeight * 0.72f);
-        long now = System.currentTimeMillis();
+        long now = SystemClock.uptimeMillis();
 
         List<Line> drawList = new ArrayList<>();
         int currentOffset;
         synchronized (lines) {
-            if (lines.isEmpty()) return;
+            if (lines.isEmpty()) {
+                hasDrawnContent = false;
+                return;
+            }
             currentOffset = scrollOffset;
             int total = lines.size();
             int endIdx = total - 1 - currentOffset;

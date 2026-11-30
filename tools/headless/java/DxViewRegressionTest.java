@@ -211,6 +211,17 @@ public final class DxViewRegressionTest {
         check(scaled.onTouchEvent(touch)); touch.recycle();
         check(Float.isFinite(touched[1]) && Float.isFinite(touched[2]));
 
+        // Non-finite pixel sizes and DX coordinates must sanitize safely instead of propagating NaN/Infinity.
+        check(MtaDxView.measureLine("hello", Float.POSITIVE_INFINITY, "", false) == 0f);
+        check(MtaDxView.measureLine("hello", Float.NaN, "", false) == 0f);
+        Canvas.rectangles.clear();
+        view.setFrame("R NaN Infinity 10 10 4294967295\n");
+        view.onDraw(new Canvas());
+        check(Canvas.rectangles.size() == 1);
+        Canvas.RectDraw sanitizedRect = Canvas.rectangles.get(0);
+        check(Float.isFinite(sanitizedRect.left) && Float.isFinite(sanitizedRect.top)
+                && Float.isFinite(sanitizedRect.right) && Float.isFinite(sanitizedRect.bottom));
+
         System.out.println("DxViewRegressionTest: " + checks + " checks, 0 failures");
     }
 }
