@@ -11,7 +11,10 @@
 struct lua_State;
 
 namespace WorldRPG::ServerWorld { struct ElementDataChange; }
-namespace WorldRPG::Entity { struct VehicleSpawn; }
+namespace WorldRPG::Entity {
+struct VehicleHandlingSync;
+struct VehicleSpawn;
+}
 namespace WorldRPG::VehicleSync { struct OccupiedSync; }
 
 namespace WorldRPG::Script {
@@ -95,6 +98,14 @@ void VehicleRpcSetSirenPoint(uint32_t id, uint8_t point, float x, float y, float
                              uint8_t a, uint32_t minAlpha, bool f360, bool los, bool rnd, bool silent);
 void VehicleRpcSetPlateText(uint32_t id, const std::string& text);
 void VehicleRpcSetNitroActivated(uint32_t id, bool activated);
+// CHandlingRPCs.cpp:25-532. Thread-safe via g_vehicleFlagsLock.
+void VehicleRpcSetHandling(uint32_t id, const Entity::VehicleHandlingSync& handling);
+void VehicleRpcSetHandlingPropertyFloat(uint32_t id, uint8_t property, float value);
+void VehicleRpcSetHandlingPropertyUint(uint32_t id, uint8_t property, uint32_t value);
+void VehicleRpcSetHandlingPropertyU8(uint32_t id, uint8_t property, uint8_t value);
+void VehicleRpcSetHandlingPropertyVec3(uint32_t id, uint8_t property, float x, float y, float z);
+void VehicleRpcResetHandlingProperty(uint32_t id, uint8_t property);
+void VehicleRpcResetHandling(uint32_t id);
 // CPacketHandler::Packet_EntityAdd case VEHICLE (CPacketHandler.cpp:3428-3773): hydrate vehicle flags from spawn.
 void VehicleApplyEntityAdd(uint32_t id, const Entity::VehicleSpawn& spawn, bool frozen, bool engineOn);
 // Drops per-vehicle cached flags on ENTITY_REMOVE so recycled element IDs start clean.

@@ -898,6 +898,7 @@ bool CopyObjectFields(uint32_t id, ObjectFields& out) {
     out.broken = visual.objectBroken;
     out.respawnable = visual.objectRespawnable;
     out.frozen = visual.objectFrozen;
+    out.allDimensions = visual.objectAllDimensions;
     return true;
 }
 
@@ -909,6 +910,17 @@ void UpdateObjectScale(uint32_t id, float sx, float sy, float sz) {
     found->second.objectScaleX = sx;
     found->second.objectScaleY = sy;
     found->second.objectScaleZ = sz;
+}
+
+// CClientObject::SetVisibleInAllDimensions (CClientObject.cpp:1173-1189).
+void UpdateObjectAllDimensions(uint32_t id, bool visible, uint16_t newDimension) {
+    if (id == 0 || id == 0xFFFFFFFFu) return;
+    const uint16_t localDim = g_localDimension.load(std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(g_lock);
+    auto found = g_visuals.find(id);
+    if (found == g_visuals.end() || found->second.kind != 3) return;
+    found->second.objectAllDimensions = visible;
+    found->second.dimension = visible ? localDim : newDimension;
 }
 
 void SetMaxPlayers(uint32_t maxPlayers) { g_maxPlayers.store(maxPlayers, std::memory_order_relaxed); }
@@ -1579,9 +1591,11 @@ void NoteElementDimension(uint32_t id, uint16_t dimension) {
 
 uint16_t DimensionOf(uint32_t id) {
     std::lock_guard<std::mutex> lock(g_lock);
-    if(id==g_local) return g_localDimension;
+    if (id == g_local) return g_localDimension;
     auto found = g_visuals.find(id);
-    return found != g_visuals.end() ? found->second.dimension : g_localDimension.load();
+    if (found == g_visuals.end()) return g_localDimension.load();
+    if (found->second.kind == 3 && found->second.objectAllDimensions) return g_localDimension.load();
+    return found->second.dimension;
 }
 
 uint8_t InteriorOf(uint32_t id) {
@@ -2110,6 +2124,9 @@ static void PublishServerObjects() {
             state.rx = visual.rotX;
             state.ry = visual.rotY;
             state.rz = visual.heading;
+            state.scaleX = visual.objectScaleX;
+            state.scaleY = visual.objectScaleY;
+            state.scaleZ = visual.objectScaleZ;
             state.dimension = visual.dimension;
             state.interior = visual.interior;
             state.alpha = static_cast<uint8_t>(std::clamp(visual.a, 0, 255));

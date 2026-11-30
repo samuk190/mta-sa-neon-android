@@ -1484,53 +1484,73 @@ Result HandleElementExtended(uint8_t func, uint32_t id, BitStreamReader& reader)
             return Result::Handled;
         }
 
-        // ---- Handling RPCs (CHandlingRPCs.cpp, SyncStructures.h:1981-2002) ----
+        // ---- Handling RPCs (CHandlingRPCs.cpp:25-532, SyncStructures.h:1981-2002) ----
         case Rpc::SetVehicleHandling: {
-            float f = 0.f;
-            uint8_t u8 = 0;
-            uint32_t u32 = 0;
-            bool b = false;
-            if (!ReadFloat(reader, f) || !ReadFloat(reader, f) || !ReadFloat(reader, f) ||
-                !ReadFloat(reader, f) || !ReadFloat(reader, f) || !ReadFloat(reader, f) ||
-                !reader.Read(u8) || !ReadFloat(reader, f) || !reader.Read(u8) || !reader.Read(u8) ||
-                !reader.Read(u8) || !ReadFloat(reader, f) || !ReadFloat(reader, f) || !ReadFloat(reader, f) ||
-                !ReadFloat(reader, f) || !ReadFloat(reader, f) || !ReadBit(reader, b) ||
-                !ReadFloat(reader, f) || !ReadFloat(reader, f) || !ReadFloat(reader, f) ||
-                !ReadFloat(reader, f) || !ReadFloat(reader, f) || !ReadFloat(reader, f) ||
-                !ReadFloat(reader, f) || !ReadFloat(reader, f) || !ReadFloat(reader, f) ||
-                !ReadFloat(reader, f) || !ReadFloat(reader, f) || !reader.Read(u32) || !reader.Read(u32) ||
-                !ReadFloat(reader, f) || !reader.Read(u8))
+            Entity::VehicleHandlingSync h;
+            uint8_t percentSubmerged = 0;
+            if (!ReadFiniteFloat(reader, h.mass) || !ReadFiniteFloat(reader, h.turnMass) ||
+                !ReadFiniteFloat(reader, h.dragCoeff) ||
+                !ReadFiniteFloat(reader, h.centerOfMassX) || !ReadFiniteFloat(reader, h.centerOfMassY) ||
+                !ReadFiniteFloat(reader, h.centerOfMassZ) ||
+                !reader.Read(percentSubmerged) || !ReadFiniteFloat(reader, h.tractionMultiplier) ||
+                !reader.Read(h.driveType) || !reader.Read(h.engineType) || !reader.Read(h.numberOfGears) ||
+                !ReadFiniteFloat(reader, h.engineAcceleration) || !ReadFiniteFloat(reader, h.engineInertia) ||
+                !ReadFiniteFloat(reader, h.maxVelocity) || !ReadFiniteFloat(reader, h.brakeDeceleration) ||
+                !ReadFiniteFloat(reader, h.brakeBias) || !ReadBit(reader, h.abs) ||
+                !ReadFiniteFloat(reader, h.steeringLock) || !ReadFiniteFloat(reader, h.tractionLoss) ||
+                !ReadFiniteFloat(reader, h.tractionBias) ||
+                !ReadFiniteFloat(reader, h.suspensionForceLevel) || !ReadFiniteFloat(reader, h.suspensionDamping) ||
+                !ReadFiniteFloat(reader, h.suspensionHighSpeedDamping) || !ReadFiniteFloat(reader, h.suspensionUpperLimit) ||
+                !ReadFiniteFloat(reader, h.suspensionLowerLimit) || !ReadFiniteFloat(reader, h.suspensionFrontRearBias) ||
+                !ReadFiniteFloat(reader, h.suspensionAntiDiveMultiplier) ||
+                !ReadFiniteFloat(reader, h.collisionDamageMultiplier) ||
+                !reader.Read(h.modelFlags) || !reader.Read(h.handlingFlags) ||
+                !ReadFiniteFloat(reader, h.seatOffsetDistance) || !reader.Read(h.animGroup)) {
                 return Result::Malformed;
+            }
+            h.percentSubmerged = percentSubmerged;
+            Script::VehicleRpcSetHandling(id, h);
             return Result::Handled;
         }
         case Rpc::SetVehicleHandlingProperty: {
             uint8_t prop = 0;
             if (!reader.Read(prop)) return Result::Malformed;
-            float f = 0.f;
-            uint32_t u32 = 0;
-            uint8_t u8 = 0;
             switch (prop) {
-                case 4:  // HANDLING_CENTEROFMASS
-                    if (!ReadFloat(reader, f) || !ReadFloat(reader, f) || !ReadFloat(reader, f))
+                case 4: {  // HANDLING_CENTEROFMASS
+                    float x = 0.f, y = 0.f, z = 0.f;
+                    if (!ReadFiniteFloat(reader, x) || !ReadFiniteFloat(reader, y) || !ReadFiniteFloat(reader, z))
                         return Result::Malformed;
+                    Script::VehicleRpcSetHandlingPropertyVec3(id, prop, x, y, z);
                     break;
+                }
                 case 5:   // HANDLING_PERCENTSUBMERGED
                 case 29:  // HANDLING_HANDLINGFLAGS
                 case 30:  // HANDLING_MODELFLAGS
+                {
+                    uint32_t u32 = 0;
                     if (!reader.Read(u32)) return Result::Malformed;
+                    Script::VehicleRpcSetHandlingPropertyUint(id, prop, u32);
                     break;
+                }
                 case 7:   // HANDLING_DRIVETYPE
                 case 8:   // HANDLING_ENGINETYPE
                 case 9:   // HANDLING_NUMOFGEARS
                 case 15:  // HANDLING_ABS
                 case 33:  // HANDLING_ANIMGROUP
+                {
+                    uint8_t u8 = 0;
                     if (!reader.Read(u8)) return Result::Malformed;
+                    Script::VehicleRpcSetHandlingPropertyU8(id, prop, u8);
                     break;
+                }
                 case 1: case 2: case 3: case 6: case 10: case 11: case 12: case 13: case 14: case 16:
                 case 17: case 18: case 19: case 20: case 21: case 22: case 23: case 24: case 25: case 26:
-                case 27:
-                    if (!ReadFloat(reader, f)) return Result::Malformed;
+                case 27: {
+                    float f = 0.f;
+                    if (!ReadFiniteFloat(reader, f)) return Result::Malformed;
+                    Script::VehicleRpcSetHandlingPropertyFloat(id, prop, f);
                     break;
+                }
                 default:
                     break;
             }
@@ -1539,9 +1559,11 @@ Result HandleElementExtended(uint8_t func, uint32_t id, BitStreamReader& reader)
         case Rpc::ResetVehicleHandlingProperty: {
             uint8_t prop = 0;
             if (!reader.Read(prop)) return Result::Malformed;
+            Script::VehicleRpcResetHandlingProperty(id, prop);
             return Result::Handled;
         }
         case Rpc::ResetVehicleHandling: {
+            Script::VehicleRpcResetHandling(id);
             return Result::Handled;
         }
 

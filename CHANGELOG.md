@@ -8,6 +8,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed — Vehicle handling/train/nitro RPC & sync parity, object all-dimensions/scale streaming, and PlayerMapView projection (2026-11-30)
+
+- **Vehicle handling RPCs, spawn hydration, and Lua API (`shared/entity/EntityAddTypes.h`, `shared/entity/EntityAddVehicle.cpp`, `shared/LuaApiExtra.h`, `shared/ServerRpc.cpp`, `shared/LuaVehicleApi.cpp`)**:
+  - Replaced `SkipHandling` in `ReadEntityBodyVehicle` (`CPacketHandler.cpp:3675-3684`, `SyncStructures.h:1981-2002`) with `ReadHandling` storing `Entity::VehicleHandlingSync` on `VehicleSpawn`, hydrated in `VehicleApplyEntityAdd`.
+  - Wired `Rpc::SetVehicleHandling`, `Rpc::SetVehicleHandlingProperty`, `Rpc::ResetVehicleHandlingProperty`, and `Rpc::ResetVehicleHandling` (`CHandlingRPCs.cpp:25-532`) into `LuaVehicleApi` per-vehicle handling state, gating suspension properties on `Automobile`/`Monster Truck` (`IsCar() || IsMonsterTruck()`), validating suspension upper/lower limit bounds, and preserving desktop invalid `driveType`/`engineType` fallbacks (`'R'`/`'P'`).
+  - Implemented `getVehicleHandling` and `setVehicleHandling` (`CLuaVehicleDefs.cpp:2750-3140`, `CStaticFunctionDefinitions.cpp:9141-9544`) supporting full 33-field table reads, single-property reads/writes, single-property reset (`nil`), and full reset (`nil`). Native `CVehicle::m_pHandlingData` write remains unported (logged via `DIAG`).
+- **Train track & nitro sync parity (`shared/LuaVehicleApi.cpp`, `shared/LuaOopApi.cpp`)**:
+  - Persisted `trainTrack` in `VehicleRpcSetTrainTrack` (`CVehicleRPCs.cpp:525-536`), applied `sync.trainBlock` (`trainPosition`, `trainDirection`, `trainSpeed`, `trainTrack`) in `VehicleApplyOccupiedSync` (`CNetAPI.cpp:1449-1455`), and registered `getTrainTrack` / `setTrainTrack` (`CLuaVehicleDefs.cpp:1531-1539, 2595-2609`) plus Vehicle OOP methods/property.
+  - Updated `VehicleRpcSetNitroActivated` (`CVehicleRPCs.cpp:675-694`) to require an installed nitro upgrade, skip redundant state changes, update `nitroActivated` and `nitroLevel`, forward state to `WorldNative::SetVehicleNitroState`, and fire `onClientVehicleNitroStateChange`.
+- **Server object all-dimensions & scale feed parity (`shared/ServerWorld.{h,cpp}`, `shared/LuaWorldObjectApi.cpp`)**:
+  - Added `ServerWorld::UpdateObjectAllDimensions` (`CObjectRPCs.cpp:92-103`, `CClientObject.cpp:1173-1189`) and updated `ServerWorld::DimensionOf` so objects marked `visibleInAllDimensions` track the local player's dimension while enabled and restore `newDimension` when disabled.
+  - Forwarded `objectScaleX/Y/Z` in `ServerWorld::PublishServerObjects` and preserved `allDimensions` on adopted/overridden server objects in `LuaWorldObjectApi::PublishClientObjects`.
+- **Android full-screen radar map polish (`game/PlayerMapView.java`)**:
+  - Unified `PlayerMapView` projection, pan, and pinch-zoom around an isotropic `pixelsPerWorldUnit` scale using `max(worldSpanX, worldSpanY)` and proportional `mapBounds`, preventing aspect distortion and vertical drag/zoom drift on non-square extended radar worlds.
+- Added Pass 5 regression coverage in `tools/headless/server_rpc_tests.cpp` verifying vehicle handling RPCs/Lua API, bike suspension gating, train track RPC/occupied sync/Lua API, nitro RPC gating/level update, and server object scale + `allDimensions` streaming. Not yet run on a device.
+
 ### Fixed — Server marker/radar cache & RPC parity, audio RPC threading, and Android transfer/voice polish (2026-11-30)
 
 - **Server marker & radar RPC/cache parity (`shared/entity/EntityAddMarker.cpp`, `shared/ServerWorld.{h,cpp}`, `shared/ServerRpc.cpp`, `shared/LuaMarkerApi.cpp`, `shared/LuaRadarApi.cpp`)**:

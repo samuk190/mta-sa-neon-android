@@ -954,6 +954,8 @@ addMethods(Vehicle, {
     setTrainDirection = "setTrainDirection",
     getTrainSpeed = "getTrainSpeed",
     setTrainSpeed = "setTrainSpeed",
+    getTrainTrack = "getTrainTrack",
+    setTrainTrack = "setTrainTrack",
     getTrainPosition = "getTrainPosition",
     setTrainPosition = "setTrainPosition",
 })
@@ -982,6 +984,7 @@ addProps(Vehicle, {
     derailable = { "isTrainDerailable", "setTrainDerailable" },
     trainDirection = { "getTrainDirection", "setTrainDirection" },
     trainSpeed = { "getTrainSpeed", "setTrainSpeed" },
+    trainTrack = { "getTrainTrack", "setTrainTrack" },
     trainPosition = { "getTrainPosition", "setTrainPosition" },
 })
 

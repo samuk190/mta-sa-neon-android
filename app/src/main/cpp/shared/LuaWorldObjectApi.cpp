@@ -82,6 +82,7 @@ struct Object {
     Vec3 rot{};
     Vec3 scale{1.f, 1.f, 1.f};
     bool frozen = false;
+    bool allDimensions = false;
     bool breakDisabled = false;
     bool respawn = true;
     bool respawning = false;
@@ -387,6 +388,7 @@ Object* Adopt(uint32_t id) {
         created.lowLod = fields.lowLod;
         created.lowLodId = fields.lowLodId == 0xFFFFFFFFu ? 0 : fields.lowLodId;
         created.frozen = fields.frozen;
+        created.allDimensions = fields.allDimensions;
         created.breakDisabled = !fields.breakable;
         created.respawn = fields.respawnable;
     } else {
@@ -1229,6 +1231,7 @@ void PublishClientObjects() {
             state.dimension = ServerWorld::DimensionOf(id);
             state.interior = ServerWorld::InteriorOf(id);
         }
+        state.allDimensions = object.allDimensions;
         state.frozen = state.frozen || object.frozen;
         states.push_back(state);
     }
@@ -1381,10 +1384,14 @@ bool WorldObjectNoteBreak(uint32_t proxyId, uint32_t attackerId) {
     return ActiveVmFireElementEvent(L, "onClientWorldObjectBreak", proxyId, 1);
 }
 
+// CObjectRPCs::SetObjectVisibleInAllDimensions (CObjectRPCs.cpp:92-103) ->
+// CClientObject::SetVisibleInAllDimensions (CClientObject.cpp:1173-1189).
 void ServerSetObjectVisibleInAllDimensions(uint32_t id, bool visible, uint16_t newDimension) {
     if (!id) return;
-    (void)visible;
-    ServerWorld::NoteElementDimension(id, newDimension);
+    ServerWorld::UpdateObjectAllDimensions(id, visible, newDimension);
+    if (Object* obj = Find(id)) {
+        obj->allDimensions = visible;
+    }
 }
 
 void ServerSetObjectBreakable(uint32_t id, bool breakable) {

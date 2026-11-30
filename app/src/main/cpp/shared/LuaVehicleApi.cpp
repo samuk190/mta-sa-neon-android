@@ -743,7 +743,10 @@ struct VehicleFlags {
     bool trainDirection = false;
     float trainSpeed = 0.f;
     float trainPosition = -1.f;
+    uint8_t trainTrack = 0;
     bool chainEngine = false;
+    Entity::VehicleHandlingSync handling;
+    Entity::VehicleHandlingSync originalHandling;
     int nitroCount = -1;       // -1 = derive default count from installed nitro upgrade (1008->5, 1009->2, 1010->10)
     float nitroLevel = 1.f;
     bool nitroActivated = false;
@@ -1761,6 +1764,36 @@ int SetTrainSpeed(lua_State* L) {
     return 1;
 }
 
+int GetTrainTrack(lua_State* L) {
+    int model = 0;
+    uint32_t id = 0;
+    if (!ReadVehicleId(L, "getTrainTrack", id, model)) return Fail(L);
+    if (!IsTrainModel(model)) return Fail(L);
+    const auto flags = CopyFlags(id);
+    if (flags.derailed) return Fail(L);
+    lua_pushinteger(L, flags.trainTrack);
+    return 1;
+}
+
+int SetTrainTrack(lua_State* L) {
+    int model = 0;
+    uint32_t id = 0;
+    double rawTrack = 0;
+    if (!ReadVehicleId(L, "setTrainTrack", id, model)) return Fail(L);
+    if (!ReadFinite(L, "setTrainTrack", 2, rawTrack)) return Fail(L);
+    if (rawTrack < 0.0 || rawTrack > 3.0) {
+        return luaL_error(L, "Invalid track number range (0-3)");
+    }
+    if (!IsTrainModel(model)) return Fail(L);
+    auto flags = CopyFlags(id);
+    if (flags.derailed) return Fail(L);
+    NoteNativeVehicleGap();
+    flags.trainTrack = static_cast<uint8_t>(rawTrack);
+    UpdateFlags(id, flags);
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
 int GetTrainPosition(lua_State* L) {
     int model = 0;
     uint32_t id = 0;
@@ -1941,16 +1974,175 @@ int SetVehicleSmokeTrailEnabled(lua_State* L) {
     return 1;
 }
 
-bool KnownHandling(const char* name) {
-    static const char* names[] = {
+// HandlingProperty enum values 1..33 (Shared/sdk/enums/HandlingProperty.h:14-52).
+uint8_t HandlingPropertyFromName(const char* name) {
+    static const char* const kNames[] = {
         "mass", "turnMass", "dragCoeff", "centerOfMass", "percentSubmerged", "tractionMultiplier", "driveType", "engineType",
         "numberOfGears", "engineAcceleration", "engineInertia", "maxVelocity", "brakeDeceleration", "brakeBias", "ABS",
         "steeringLock", "tractionLoss", "tractionBias", "suspensionForceLevel", "suspensionDamping", "suspensionHighSpeedDamping",
         "suspensionUpperLimit", "suspensionLowerLimit", "suspensionFrontRearBias", "suspensionAntiDiveMultiplier",
         "collisionDamageMultiplier", "seatOffsetDistance", "monetary", "handlingFlags", "modelFlags", "headLight", "tailLight", "animGroup",
     };
-    for (const char* item : names) if (std::strcmp(item, name) == 0) return true;
-    return false;
+    if (!name) return 0;
+    for (uint8_t i = 0; i < 33; ++i) {
+        if (std::strcmp(kNames[i], name) == 0) return static_cast<uint8_t>(i + 1);
+    }
+    return 0;
+}
+
+bool SupportsSuspensionHandling(int model) {
+    if (model <= 0) return true;
+    const char* type = VehicleTypeOf(model);
+    return std::strcmp(type, "Automobile") == 0 || std::strcmp(type, "Monster Truck") == 0;
+}
+
+const char* DriveTypeName(uint8_t code) {
+    if (code == 'F') return "fwd";
+    if (code == 'R') return "rwd";
+    if (code == '4') return "awd";
+    return nullptr;
+}
+
+const char* EngineTypeName(uint8_t code) {
+    if (code == 'P') return "petrol";
+    if (code == 'D') return "diesel";
+    if (code == 'E') return "electric";
+    return nullptr;
+}
+
+const char* LightTypeName(uint8_t code) {
+    if (code == 0) return "long";
+    if (code == 1) return "small";
+    if (code == 2) return "big";
+    return nullptr;
+}
+
+// CHandlingRPCs::SetVehicleHandling (CHandlingRPCs.cpp:41-77).
+void ApplyHandlingSync(Entity::VehicleHandlingSync& dst, const Entity::VehicleHandlingSync& src, bool readSuspension) {
+    dst.mass = src.mass;
+    dst.turnMass = src.turnMass;
+    dst.dragCoeff = src.dragCoeff;
+    dst.centerOfMassX = src.centerOfMassX;
+    dst.centerOfMassY = src.centerOfMassY;
+    dst.centerOfMassZ = src.centerOfMassZ;
+    dst.percentSubmerged = src.percentSubmerged;
+    dst.tractionMultiplier = src.tractionMultiplier;
+    dst.driveType = src.driveType;
+    dst.engineType = src.engineType;
+    dst.numberOfGears = src.numberOfGears;
+    dst.engineAcceleration = src.engineAcceleration;
+    dst.engineInertia = src.engineInertia;
+    dst.maxVelocity = src.maxVelocity;
+    dst.brakeDeceleration = src.brakeDeceleration;
+    dst.brakeBias = src.brakeBias;
+    dst.abs = src.abs;
+    dst.steeringLock = src.steeringLock;
+    dst.tractionLoss = src.tractionLoss;
+    dst.tractionBias = src.tractionBias;
+    if (readSuspension) {
+        dst.suspensionForceLevel = src.suspensionForceLevel;
+        dst.suspensionDamping = src.suspensionDamping;
+        dst.suspensionHighSpeedDamping = src.suspensionHighSpeedDamping;
+        dst.suspensionUpperLimit = src.suspensionUpperLimit;
+        dst.suspensionLowerLimit = src.suspensionLowerLimit;
+        dst.suspensionFrontRearBias = src.suspensionFrontRearBias;
+        dst.suspensionAntiDiveMultiplier = src.suspensionAntiDiveMultiplier;
+    }
+    dst.collisionDamageMultiplier = src.collisionDamageMultiplier;
+    dst.modelFlags = src.modelFlags;
+    dst.handlingFlags = src.handlingFlags;
+    dst.seatOffsetDistance = src.seatOffsetDistance;
+}
+
+bool ApplyHandlingFloatProp(Entity::VehicleHandlingSync& h, uint8_t prop, float v, bool readSuspension) {
+    switch (prop) {
+        case 1: h.mass = v; return true;
+        case 2: h.turnMass = v; return true;
+        case 3: h.dragCoeff = v; return true;
+        case 6: h.tractionMultiplier = v; return true;
+        case 10: h.engineAcceleration = v; return true;
+        case 11: h.engineInertia = v; return true;
+        case 12: h.maxVelocity = v; return true;
+        case 13: h.brakeDeceleration = v; return true;
+        case 14: h.brakeBias = v; return true;
+        case 15: h.abs = (v != 0.f); return true;
+        case 16: h.steeringLock = v; return true;
+        case 17: h.tractionLoss = v; return true;
+        case 18: h.tractionBias = v; return true;
+        case 19: if (readSuspension) h.suspensionForceLevel = v; return true;
+        case 20: if (readSuspension) h.suspensionDamping = v; return true;
+        case 21: if (readSuspension) h.suspensionHighSpeedDamping = v; return true;
+        case 22:
+            if (readSuspension && v >= -50.f && v <= 50.f && v > h.suspensionLowerLimit + 0.01f &&
+                (v >= 0.0001f || v <= -0.0001f)) {
+                h.suspensionUpperLimit = v;
+            }
+            return true;
+        case 23:
+            if (readSuspension && v >= -50.f && v <= 50.f && v < h.suspensionUpperLimit - 0.01f &&
+                (v >= 0.0001f || v <= -0.0001f)) {
+                h.suspensionLowerLimit = v;
+            }
+            return true;
+        case 24: if (readSuspension) h.suspensionFrontRearBias = v; return true;
+        case 25: if (readSuspension) h.suspensionAntiDiveMultiplier = v; return true;
+        case 26: h.collisionDamageMultiplier = v; return true;
+        case 27: h.seatOffsetDistance = v; return true;
+        default: return false;
+    }
+}
+
+bool ResetHandlingProp(Entity::VehicleHandlingSync& h, const Entity::VehicleHandlingSync& orig, uint8_t prop) {
+    switch (prop) {
+        case 1: h.mass = orig.mass; return true;
+        case 2: h.turnMass = orig.turnMass; return true;
+        case 3: h.dragCoeff = orig.dragCoeff; return true;
+        case 4:
+            h.centerOfMassX = orig.centerOfMassX;
+            h.centerOfMassY = orig.centerOfMassY;
+            h.centerOfMassZ = orig.centerOfMassZ;
+            return true;
+        case 5: h.percentSubmerged = orig.percentSubmerged; return true;
+        case 6: h.tractionMultiplier = orig.tractionMultiplier; return true;
+        case 7: h.driveType = orig.driveType; return true;
+        case 8: h.engineType = orig.engineType; return true;
+        case 9: h.numberOfGears = orig.numberOfGears; return true;
+        case 10: h.engineAcceleration = orig.engineAcceleration; return true;
+        case 11: h.engineInertia = orig.engineInertia; return true;
+        case 12: h.maxVelocity = orig.maxVelocity; return true;
+        case 13: h.brakeDeceleration = orig.brakeDeceleration; return true;
+        case 14: h.brakeBias = orig.brakeBias; return true;
+        case 15: h.abs = orig.abs; return true;
+        case 16: h.steeringLock = orig.steeringLock; return true;
+        case 17: h.tractionLoss = orig.tractionLoss; return true;
+        case 18: h.tractionBias = orig.tractionBias; return true;
+        case 19: h.suspensionForceLevel = orig.suspensionForceLevel; return true;
+        case 20: h.suspensionDamping = orig.suspensionDamping; return true;
+        case 21: h.suspensionHighSpeedDamping = orig.suspensionHighSpeedDamping; return true;
+        case 22: h.suspensionUpperLimit = orig.suspensionUpperLimit; return true;
+        case 23: h.suspensionLowerLimit = orig.suspensionLowerLimit; return true;
+        case 24: h.suspensionFrontRearBias = orig.suspensionFrontRearBias; return true;
+        case 25: h.suspensionAntiDiveMultiplier = orig.suspensionAntiDiveMultiplier; return true;
+        case 26: h.collisionDamageMultiplier = orig.collisionDamageMultiplier; return true;
+        case 27: h.seatOffsetDistance = orig.seatOffsetDistance; return true;
+        case 29: h.handlingFlags = orig.handlingFlags; return true;
+        case 30: h.modelFlags = orig.modelFlags; return true;
+        case 33: h.animGroup = orig.animGroup; return true;
+        default: return false;
+    }
+}
+
+void PushHandlingCenterOfMass(lua_State* L, const Entity::VehicleHandlingSync& h) {
+    lua_createtable(L, 3, 0);
+    lua_pushnumber(L, 1);
+    lua_pushnumber(L, h.centerOfMassX);
+    lua_settable(L, -3);
+    lua_pushnumber(L, 2);
+    lua_pushnumber(L, h.centerOfMassY);
+    lua_settable(L, -3);
+    lua_pushnumber(L, 3);
+    lua_pushnumber(L, h.centerOfMassZ);
+    lua_settable(L, -3);
 }
 
 bool KnownAudio(const char* name) {
@@ -2168,27 +2360,214 @@ int GetOriginalHandling(lua_State* L) {
     return 1;
 }
 
+// CLuaVehicleDefs::GetVehicleHandling (CLuaVehicleDefs.cpp:2919-3140).
 int GetVehicleHandling(lua_State* L) {
     int model = 0;
     uint32_t id = 0;
     if (!ReadVehicleId(L, "getVehicleHandling", id, model)) return Fail(L);
-    (void)id;
     (void)model;
-    if (lua_type(L, 2) == LUA_TSTRING && !KnownHandling(lua_tostring(L, 2) ? lua_tostring(L, 2) : "")) return Fail(L);
-    NoteMissingModelData("getVehicleHandling");
-    lua_pushboolean(L, 0);
+    const Entity::VehicleHandlingSync h = CopyFlags(id).handling;
+    if (lua_type(L, 2) == LUA_TSTRING) {
+        const uint8_t prop = HandlingPropertyFromName(lua_tostring(L, 2));
+        switch (prop) {
+            case 1: lua_pushnumber(L, h.mass); return 1;
+            case 2: lua_pushnumber(L, h.turnMass); return 1;
+            case 3: lua_pushnumber(L, h.dragCoeff); return 1;
+            case 4: PushHandlingCenterOfMass(L, h); return 1;
+            case 5: lua_pushnumber(L, h.percentSubmerged); return 1;
+            case 6: lua_pushnumber(L, h.tractionMultiplier); return 1;
+            case 7:
+                if (const char* s = DriveTypeName(h.driveType)) lua_pushstring(L, s);
+                else lua_pushstring(L, "");
+                return 1;
+            case 8:
+                if (const char* s = EngineTypeName(h.engineType)) lua_pushstring(L, s);
+                else lua_pushstring(L, "");
+                return 1;
+            case 9: lua_pushnumber(L, h.numberOfGears); return 1;
+            case 10: lua_pushnumber(L, h.engineAcceleration); return 1;
+            case 11: lua_pushnumber(L, h.engineInertia); return 1;
+            case 12: lua_pushnumber(L, h.maxVelocity); return 1;
+            case 13: lua_pushnumber(L, h.brakeDeceleration); return 1;
+            case 14: lua_pushnumber(L, h.brakeBias); return 1;
+            case 15: lua_pushnumber(L, h.abs ? 1.0 : 0.0); return 1;
+            case 16: lua_pushnumber(L, h.steeringLock); return 1;
+            case 17: lua_pushnumber(L, h.tractionLoss); return 1;
+            case 18: lua_pushnumber(L, h.tractionBias); return 1;
+            case 19: lua_pushnumber(L, h.suspensionForceLevel); return 1;
+            case 20: lua_pushnumber(L, h.suspensionDamping); return 1;
+            case 21: lua_pushnumber(L, h.suspensionHighSpeedDamping); return 1;
+            case 22: lua_pushnumber(L, h.suspensionUpperLimit); return 1;
+            case 23: lua_pushnumber(L, h.suspensionLowerLimit); return 1;
+            case 24: lua_pushnumber(L, h.suspensionFrontRearBias); return 1;
+            case 25: lua_pushnumber(L, h.suspensionAntiDiveMultiplier); return 1;
+            case 26: lua_pushnumber(L, h.collisionDamageMultiplier); return 1;
+            case 27: lua_pushnumber(L, h.seatOffsetDistance); return 1;
+            case 28: lua_pushnumber(L, h.monetary); return 1;
+            case 29: lua_pushnumber(L, h.handlingFlags); return 1;
+            case 30: lua_pushnumber(L, h.modelFlags); return 1;
+            case 31:
+                if (const char* s = LightTypeName(h.headLight)) lua_pushstring(L, s);
+                else lua_pushstring(L, "");
+                return 1;
+            case 32:
+                if (const char* s = LightTypeName(h.tailLight)) lua_pushstring(L, s);
+                else lua_pushstring(L, "");
+                return 1;
+            case 33: lua_pushnumber(L, h.animGroup); return 1;
+            default:
+                LogFull("getVehicleHandling", "Bad usage", "Invalid property");
+                return Fail(L);
+        }
+    }
+
+    lua_newtable(L);
+    auto setNum = [&](const char* k, double v) { lua_pushnumber(L, v); lua_setfield(L, -2, k); };
+    setNum("mass", h.mass);
+    setNum("turnMass", h.turnMass);
+    setNum("dragCoeff", h.dragCoeff);
+    PushHandlingCenterOfMass(L, h);
+    lua_setfield(L, -2, "centerOfMass");
+    setNum("percentSubmerged", h.percentSubmerged);
+    setNum("tractionMultiplier", h.tractionMultiplier);
+    if (const char* s = DriveTypeName(h.driveType)) lua_pushstring(L, s); else lua_pushnil(L);
+    lua_setfield(L, -2, "driveType");
+    if (const char* s = EngineTypeName(h.engineType)) lua_pushstring(L, s); else lua_pushnil(L);
+    lua_setfield(L, -2, "engineType");
+    setNum("numberOfGears", h.numberOfGears);
+    setNum("engineAcceleration", h.engineAcceleration);
+    setNum("engineInertia", h.engineInertia);
+    setNum("maxVelocity", h.maxVelocity);
+    setNum("brakeDeceleration", h.brakeDeceleration);
+    setNum("brakeBias", h.brakeBias);
+    lua_pushboolean(L, h.abs ? 1 : 0);
+    lua_setfield(L, -2, "ABS");
+    setNum("steeringLock", h.steeringLock);
+    setNum("tractionLoss", h.tractionLoss);
+    setNum("tractionBias", h.tractionBias);
+    setNum("suspensionForceLevel", h.suspensionForceLevel);
+    setNum("suspensionDamping", h.suspensionDamping);
+    setNum("suspensionHighSpeedDamping", h.suspensionHighSpeedDamping);
+    setNum("suspensionUpperLimit", h.suspensionUpperLimit);
+    setNum("suspensionLowerLimit", h.suspensionLowerLimit);
+    setNum("suspensionFrontRearBias", h.suspensionFrontRearBias);
+    setNum("suspensionAntiDiveMultiplier", h.suspensionAntiDiveMultiplier);
+    setNum("collisionDamageMultiplier", h.collisionDamageMultiplier);
+    setNum("seatOffsetDistance", h.seatOffsetDistance);
+    setNum("handlingFlags", h.handlingFlags);
+    setNum("modelFlags", h.modelFlags);
+    setNum("monetary", h.monetary);
+    if (const char* s = LightTypeName(h.headLight)) lua_pushstring(L, s); else lua_pushnil(L);
+    lua_setfield(L, -2, "headLight");
+    if (const char* s = LightTypeName(h.tailLight)) lua_pushstring(L, s); else lua_pushnil(L);
+    lua_setfield(L, -2, "tailLight");
+    setNum("animGroup", h.animGroup);
     return 1;
 }
 
+// CLuaVehicleDefs::SetVehicleHandling (CLuaVehicleDefs.cpp:2750-2916).
 int SetVehicleHandling(lua_State* L) {
     int model = 0;
     uint32_t id = 0;
     if (!ReadVehicleId(L, "setVehicleHandling", id, model)) return Fail(L);
-    (void)id;
-    (void)model;
-    if (lua_type(L, 2) != LUA_TSTRING || !KnownHandling(lua_tostring(L, 2) ? lua_tostring(L, 2) : "")) return Fail(L);
-    NoteMissingModelData("setVehicleHandling");
-    lua_pushboolean(L, 0);
+
+    if (lua_isnoneornil(L, 2)) {
+        NoteNativeVehicleGap();
+        auto flags = CopyFlags(id);
+        flags.handling = flags.originalHandling;
+        UpdateFlags(id, flags);
+        lua_pushboolean(L, 1);
+        return 1;
+    }
+
+    if (lua_type(L, 2) != LUA_TSTRING) return Fail(L);
+    const uint8_t prop = HandlingPropertyFromName(lua_tostring(L, 2));
+    if (prop == 0) return Fail(L);
+
+    auto flags = CopyFlags(id);
+    if (lua_isnoneornil(L, 3)) {
+        if (!ResetHandlingProp(flags.handling, flags.originalHandling, prop)) return Fail(L);
+        NoteNativeVehicleGap();
+        UpdateFlags(id, flags);
+        lua_pushboolean(L, 1);
+        return 1;
+    }
+
+    const bool readSuspension = SupportsSuspensionHandling(model);
+    switch (prop) {
+        case 1: case 2: case 3: case 6: case 10: case 11: case 12: case 13: case 14:
+        case 16: case 17: case 18: case 19: case 20: case 21: case 22: case 23:
+        case 24: case 25: case 26: case 27: {
+            double v = 0.0;
+            if (!ReadFinite(L, "setVehicleHandling", 3, v)) return Fail(L);
+            if (!ApplyHandlingFloatProp(flags.handling, prop, static_cast<float>(v), readSuspension)) return Fail(L);
+            break;
+        }
+        case 5:
+        case 29:
+        case 30: {
+            double v = 0.0;
+            if (!ReadFinite(L, "setVehicleHandling", 3, v) || v < 0.0) return Fail(L);
+            const uint32_t u = static_cast<uint32_t>(v);
+            if (prop == 5) flags.handling.percentSubmerged = u;
+            else if (prop == 29) flags.handling.handlingFlags = u;
+            else flags.handling.modelFlags = u;
+            break;
+        }
+        case 9:
+        case 33: {
+            unsigned char u = 0;
+            if (!ReadByteArg(L, "setVehicleHandling", 3, u)) return Fail(L);
+            if (prop == 9) flags.handling.numberOfGears = u;
+            else flags.handling.animGroup = u;
+            break;
+        }
+        case 4: {
+            if (!lua_istable(L, 3)) return Fail(L);
+            lua_pushnumber(L, 1); lua_gettable(L, 3);
+            const float x = static_cast<float>(lua_tonumber(L, -1)); lua_pop(L, 1);
+            lua_pushnumber(L, 2); lua_gettable(L, 3);
+            const float y = static_cast<float>(lua_tonumber(L, -1)); lua_pop(L, 1);
+            lua_pushnumber(L, 3); lua_gettable(L, 3);
+            const float z = static_cast<float>(lua_tonumber(L, -1)); lua_pop(L, 1);
+            if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return Fail(L);
+            flags.handling.centerOfMassX = x;
+            flags.handling.centerOfMassY = y;
+            flags.handling.centerOfMassZ = z;
+            break;
+        }
+        case 7: {
+            if (lua_type(L, 3) != LUA_TSTRING) return Fail(L);
+            const char* s = lua_tostring(L, 3);
+            if (!s) return Fail(L);
+            if (std::strcmp(s, "fwd") == 0) flags.handling.driveType = 'F';
+            else if (std::strcmp(s, "rwd") == 0) flags.handling.driveType = 'R';
+            else if (std::strcmp(s, "awd") == 0) flags.handling.driveType = '4';
+            else return Fail(L);
+            break;
+        }
+        case 8: {
+            if (lua_type(L, 3) != LUA_TSTRING) return Fail(L);
+            const char* s = lua_tostring(L, 3);
+            if (!s) return Fail(L);
+            if (std::strcmp(s, "petrol") == 0) flags.handling.engineType = 'P';
+            else if (std::strcmp(s, "diesel") == 0) flags.handling.engineType = 'D';
+            else if (std::strcmp(s, "electric") == 0) flags.handling.engineType = 'E';
+            else return Fail(L);
+            break;
+        }
+        case 15: {
+            bool b = false;
+            if (!ReadBoolArg(L, "setVehicleHandling", 3, b)) return Fail(L);
+            flags.handling.abs = b;
+            break;
+        }
+        default:
+            return Fail(L);
+    }
+    NoteNativeVehicleGap();
+    UpdateFlags(id, flags);
+    lua_pushboolean(L, 1);
     return 1;
 }
 
@@ -3268,6 +3647,8 @@ void Register(lua_State* L) {
         {"isTrainChainEngine", IsTrainChainEngine},
         {"getTrainSpeed", GetTrainSpeed},
         {"setTrainSpeed", SetTrainSpeed},
+        {"getTrainTrack", GetTrainTrack},
+        {"setTrainTrack", SetTrainTrack},
         {"getTrainPosition", GetTrainPosition},
         {"setTrainPosition", SetTrainPosition},
         {"getVehicleColor", GetVehicleColor},
@@ -3607,10 +3988,9 @@ void VehicleRpcSetTrainSpeed(uint32_t id, float speed) {
 }
 
 void VehicleRpcSetTrainTrack(uint32_t id, uint8_t track) {
-    if (!id) return;
-    (void)track;
+    if (!id || track > 3) return;
     std::lock_guard<std::mutex> lock(g_vehicleFlagsLock);
-    (void)g_vehicleFlags[id];
+    g_vehicleFlags[id].trainTrack = track;
 }
 
 void VehicleRpcSetTrainPosition(uint32_t id, float position) {
@@ -3702,12 +4082,98 @@ void VehicleRpcSetPlateText(uint32_t id, const std::string& text) {
     g_vehicleFlags[id].plate = text.size() > 8 ? text.substr(0, 8) : text;
 }
 
+// CVehicleRPCs::SetVehicleNitroActivated (CVehicleRPCs.cpp:675-694).
 void VehicleRpcSetNitroActivated(uint32_t id, bool activated) {
     if (!id) return;
+    const uint16_t upgrade = ServerWorld::VehicleNitroUpgrade(id);
+    if (upgrade == 0) return;
+    int count = 0;
+    float level = 1.f;
+    {
+        std::lock_guard<std::mutex> lock(g_vehicleFlagsLock);
+        VehicleFlags& f = g_vehicleFlags[id];
+        if (f.nitroActivated == activated) return;
+        f.nitroActivated = activated;
+        const float nextLevel = activated ? (f.nitroLevel - 1.0001f) : (f.nitroLevel + 1.0001f);
+        f.nitroLevel = std::max(-1.f, std::min(1.f, nextLevel));
+        count = f.nitroCount >= 0 ? f.nitroCount : DefaultNitroCount(upgrade);
+        level = f.nitroLevel;
+    }
+    WorldNative::SetVehicleNitroState(id, count, level);
     if (lua_State* L = ActiveVmState()) {
         lua_pushboolean(L, activated ? 1 : 0);
         ActiveVmFireElementEvent(L, "onClientVehicleNitroStateChange", id, 1);
     }
+}
+
+// CHandlingRPCs::SetVehicleHandling (CHandlingRPCs.cpp:25-80).
+void VehicleRpcSetHandling(uint32_t id, const Entity::VehicleHandlingSync& handling) {
+    if (!id) return;
+    const bool readSuspension = SupportsSuspensionHandling(ServerWorld::ModelOf(id));
+    std::lock_guard<std::mutex> lock(g_vehicleFlagsLock);
+    ApplyHandlingSync(g_vehicleFlags[id].handling, handling, readSuspension);
+}
+
+// CHandlingRPCs::SetVehicleHandlingProperty (CHandlingRPCs.cpp:82-352).
+void VehicleRpcSetHandlingPropertyFloat(uint32_t id, uint8_t property, float value) {
+    if (!id) return;
+    const bool readSuspension = SupportsSuspensionHandling(ServerWorld::ModelOf(id));
+    std::lock_guard<std::mutex> lock(g_vehicleFlagsLock);
+    ApplyHandlingFloatProp(g_vehicleFlags[id].handling, property, value, readSuspension);
+}
+
+void VehicleRpcSetHandlingPropertyUint(uint32_t id, uint8_t property, uint32_t value) {
+    if (!id) return;
+    std::lock_guard<std::mutex> lock(g_vehicleFlagsLock);
+    auto& h = g_vehicleFlags[id].handling;
+    if (property == 5) h.percentSubmerged = value;
+    else if (property == 29) h.handlingFlags = value;
+    else if (property == 30) h.modelFlags = value;
+}
+
+void VehicleRpcSetHandlingPropertyU8(uint32_t id, uint8_t property, uint8_t value) {
+    if (!id) return;
+    std::lock_guard<std::mutex> lock(g_vehicleFlagsLock);
+    auto& h = g_vehicleFlags[id].handling;
+    if (property == 7) {
+        if (value != '4' && value != 'R' && value != 'F') value = 'R';
+        h.driveType = value;
+    } else if (property == 8) {
+        if (value != 'D' && value != 'E' && value != 'P') value = 'P';
+        h.engineType = value;
+    } else if (property == 9) {
+        h.numberOfGears = value;
+    } else if (property == 15) {
+        h.abs = (value != 0);
+    } else if (property == 33) {
+        // CHandlingRPCs.cpp:344-346 reads animGroup without applying it to the entry; keep wire parity.
+        (void)value;
+    }
+}
+
+void VehicleRpcSetHandlingPropertyVec3(uint32_t id, uint8_t property, float x, float y, float z) {
+    if (!id || property != 4) return;
+    std::lock_guard<std::mutex> lock(g_vehicleFlagsLock);
+    auto& h = g_vehicleFlags[id].handling;
+    h.centerOfMassX = x;
+    h.centerOfMassY = y;
+    h.centerOfMassZ = z;
+}
+
+// CHandlingRPCs::RestoreVehicleHandlingProperty (CHandlingRPCs.cpp:354-509).
+void VehicleRpcResetHandlingProperty(uint32_t id, uint8_t property) {
+    if (!id) return;
+    std::lock_guard<std::mutex> lock(g_vehicleFlagsLock);
+    VehicleFlags& f = g_vehicleFlags[id];
+    ResetHandlingProp(f.handling, f.originalHandling, property);
+}
+
+// CHandlingRPCs::RestoreVehicleHandling (CHandlingRPCs.cpp:511-532).
+void VehicleRpcResetHandling(uint32_t id) {
+    if (!id) return;
+    std::lock_guard<std::mutex> lock(g_vehicleFlagsLock);
+    VehicleFlags& f = g_vehicleFlags[id];
+    f.handling = f.originalHandling;
 }
 
 void VehicleApplyEntityAdd(uint32_t id, const Entity::VehicleSpawn& spawn, bool frozen, bool engineOn) {
@@ -3755,6 +4221,9 @@ void VehicleApplyEntityAdd(uint32_t id, const Entity::VehicleSpawn& spawn, bool 
             f.headG = spawn.headG;
             f.headB = spawn.headB;
         }
+        if (spawn.hasHandling) {
+            ApplyHandlingSync(f.handling, spawn.handling, SupportsSuspensionHandling(ServerWorld::ModelOf(id)));
+        }
         if (spawn.hasSirens) {
             f.sirenCount = spawn.sirenCount <= 8 ? spawn.sirenCount : 8;
             f.sirenType = spawn.sirenType;
@@ -3796,6 +4265,12 @@ void VehicleApplyOccupiedSync(uint32_t id, const VehicleSync::OccupiedSync& sync
         f.landingGearDown = sync.flags.landingGearDown;
         f.onGround = sync.flags.onGround;
         f.derailed = sync.flags.derailed;
+        if (sync.trainBlock) {
+            f.trainPosition = sync.trainPosition;
+            f.trainDirection = sync.trainDirection;
+            f.trainSpeed = sync.trainSpeed;
+            if (sync.trainTrack <= 3) f.trainTrack = sync.trainTrack;
+        }
         if (sync.hasTurret) {
             f.turretH = sync.turretX;
             f.turretV = sync.turretY;

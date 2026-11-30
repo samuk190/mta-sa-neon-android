@@ -90,11 +90,9 @@ public final class PlayerMapView extends View {
                 float oldZoom = zoom;
                 float newZoom = Math.max(0.5f, Math.min(6f, oldZoom * detector.getScaleFactor()));
                 if (newZoom != oldZoom) {
-                    float minDim = Math.min(getWidth(), getHeight());
-                    if (minDim > 0f) {
-                        float worldSpan = Math.max(1f, worldMaxX - worldMinX);
-                        float oldPpu = (minDim * oldZoom) / worldSpan;
-                        float newPpu = (minDim * newZoom) / worldSpan;
+                    float oldPpu = pixelsPerWorldUnit(oldZoom);
+                    float newPpu = pixelsPerWorldUnit(newZoom);
+                    if (oldPpu > 0f && newPpu > 0f) {
                         float focusDx = detector.getFocusX() - getWidth() * 0.5f;
                         float focusDy = detector.getFocusY() - getHeight() * 0.5f;
                         panX += focusDx * (1f / oldPpu - 1f / newPpu);
@@ -177,10 +175,11 @@ public final class PlayerMapView extends View {
                 float dy = event.getY() - lastY;
                 if (!dragging && Math.hypot(dx, dy) > dp(4f)) dragging = true;
                 if (dragging) {
-                    float worldSpan = Math.max(1f, worldMaxX - worldMinX);
-                    float worldPerPixel = worldSpan / Math.max(1f, mapSize());
-                    panX -= dx * worldPerPixel;
-                    panY += dy * worldPerPixel;
+                    float ppu = pixelsPerWorldUnit(zoom);
+                    if (ppu > 0f) {
+                        panX -= dx / ppu;
+                        panY += dy / ppu;
+                    }
                     lastX = event.getX();
                     lastY = event.getY();
                     invalidate();
@@ -247,15 +246,15 @@ public final class PlayerMapView extends View {
         worldMinY = nextMinY;
         worldMaxY = nextMaxY;
 
-        float size = mapSize();
-        if (size <= 0f) return;
-        float worldSpan = Math.max(1f, worldMaxX - worldMinX);
-        float pixelsPerWorldUnit = size / worldSpan;
+        float pixelsPerWorldUnit = pixelsPerWorldUnit(zoom);
+        if (pixelsPerWorldUnit <= 0f) return;
+        float worldSpanX = Math.max(1f, worldMaxX - worldMinX);
+        float worldSpanY = Math.max(1f, worldMaxY - worldMinY);
         panX = Math.max(worldMinX, Math.min(worldMaxX, panX));
         panY = Math.max(worldMinY, Math.min(worldMaxY, panY));
         float left = getWidth() * 0.5f - (panX - worldMinX) * pixelsPerWorldUnit;
         float top = getHeight() * 0.5f - (worldMaxY - panY) * pixelsPerWorldUnit;
-        mapBounds.set(left, top, left + size, top + size);
+        mapBounds.set(left, top, left + worldSpanX * pixelsPerWorldUnit, top + worldSpanY * pixelsPerWorldUnit);
         if (mapImage != null && !mapImage.isRecycled()) {
             float[] stockTL = project(-STOCK_WORLD_HALF, STOCK_WORLD_HALF);
             float[] stockBR = project(STOCK_WORLD_HALF, -STOCK_WORLD_HALF);
@@ -401,8 +400,11 @@ public final class PlayerMapView extends View {
         return value * density;
     }
 
-    private float mapSize() {
-        return Math.min(getWidth(), getHeight()) * zoom;
+    private float pixelsPerWorldUnit(float zoomValue) {
+        float minDim = Math.min(getWidth(), getHeight());
+        if (minDim <= 0f) return 0f;
+        float worldSpan = Math.max(1f, Math.max(worldMaxX - worldMinX, worldMaxY - worldMinY));
+        return (minDim * zoomValue) / worldSpan;
     }
 
     private float[] project(float x, float y) {

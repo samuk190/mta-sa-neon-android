@@ -27,6 +27,8 @@
 // SVehicleHandlingSync reads its suspension fields unconditionally; the reference only gates
 // their application, so no car-class check is needed for the read.
 
+#include <cmath>
+
 #include "EntityAddTypes.h"
 #include "EntitySyncReaders.h"
 #include "EntityVehicleModels.h"
@@ -63,29 +65,32 @@ bool ReadPartStates(Net::BitStreamReader& reader, uint8_t* out, unsigned count, 
     return true;
 }
 
-// SVehicleHandlingSync::Read, every field in order.
-bool SkipHandling(Net::BitStreamReader& reader) {
-    // 3 floats mass/turnMass/drag, centre of mass (3 floats), percent submerged (uchar)
-    for (int i = 0; i < 3; ++i) { float f = 0; if (!reader.Read(f)) return false; }
-    for (int i = 0; i < 3; ++i) { float f = 0; if (!reader.Read(f)) return false; }
-    uint8_t u8 = 0;
-    if (!reader.Read(u8)) return false;                 // ucPercentSubmerged
-    float f = 0;
-    if (!reader.Read(f)) return false;                  // fTractionMultiplier
-    if (!reader.Read(u8) || !reader.Read(u8) || !reader.Read(u8)) return false;  // drive type, engine type, gears
-    // fEngineAcceleration, fEngineInertia, fMaxVelocity, fBrakeDeceleration, fBrakeBias
-    for (int i = 0; i < 5; ++i) { if (!reader.Read(f)) return false; }
-    bool abs = false;
-    if (!ReadFlag(reader, abs)) return false;           // bABS (1 bit)
-    // fSteeringLock, fTractionLoss, fTractionBias
-    for (int i = 0; i < 3; ++i) { if (!reader.Read(f)) return false; }
-    // suspension: force, damping, high speed damping, upper, lower, front/rear bias, anti-dive
-    for (int i = 0; i < 7; ++i) { if (!reader.Read(f)) return false; }
-    if (!reader.Read(f)) return false;                  // fCollisionDamageMultiplier
-    uint32_t u32 = 0;
-    if (!reader.Read(u32) || !reader.Read(u32)) return false;  // uiModelFlags, uiHandlingFlags
-    if (!reader.Read(f)) return false;                  // fSeatOffsetDistance
-    return reader.Read(u8);                             // ucAnimGroup
+// SVehicleHandlingSync::Read (Shared/sdk/net/SyncStructures.h:1981-2002), every field in order.
+bool ReadHandling(Net::BitStreamReader& reader, VehicleHandlingSync& out) {
+    auto readFinite = [&](float& v) { return reader.Read(v) && std::isfinite(v); };
+    uint8_t percentSubmerged = 0;
+    if (!readFinite(out.mass) || !readFinite(out.turnMass) || !readFinite(out.dragCoeff)) return false;
+    if (!readFinite(out.centerOfMassX) || !readFinite(out.centerOfMassY) || !readFinite(out.centerOfMassZ)) return false;
+    if (!reader.Read(percentSubmerged)) return false;
+    out.percentSubmerged = percentSubmerged;
+    if (!readFinite(out.tractionMultiplier)) return false;
+    if (!reader.Read(out.driveType) || !reader.Read(out.engineType) || !reader.Read(out.numberOfGears)) return false;
+    if (!readFinite(out.engineAcceleration) || !readFinite(out.engineInertia) ||
+        !readFinite(out.maxVelocity) || !readFinite(out.brakeDeceleration) || !readFinite(out.brakeBias)) {
+        return false;
+    }
+    if (!ReadFlag(reader, out.abs)) return false;
+    if (!readFinite(out.steeringLock) || !readFinite(out.tractionLoss) || !readFinite(out.tractionBias)) return false;
+    if (!readFinite(out.suspensionForceLevel) || !readFinite(out.suspensionDamping) ||
+        !readFinite(out.suspensionHighSpeedDamping) || !readFinite(out.suspensionUpperLimit) ||
+        !readFinite(out.suspensionLowerLimit) || !readFinite(out.suspensionFrontRearBias) ||
+        !readFinite(out.suspensionAntiDiveMultiplier)) {
+        return false;
+    }
+    if (!readFinite(out.collisionDamageMultiplier)) return false;
+    if (!reader.Read(out.modelFlags) || !reader.Read(out.handlingFlags)) return false;
+    if (!readFinite(out.seatOffsetDistance)) return false;
+    return reader.Read(out.animGroup);
 }
 
 } // namespace
@@ -209,7 +214,10 @@ bool ReadEntityBodyVehicle(Net::BitStreamReader& reader, const EntityCommon& com
 
     bool hasHandling = false;
     if (!ReadFlag(reader, hasHandling)) ENTITY_BODY_FAIL();
-    if (hasHandling && !SkipHandling(reader)) ENTITY_BODY_FAIL();
+    if (hasHandling) {
+        if (!ReadHandling(reader, spawn->handling)) ENTITY_BODY_FAIL();
+        spawn->hasHandling = true;
+    }
 
     bool hasSirenSync = false;
     if (!ReadFlag(reader, hasSirenSync)) ENTITY_BODY_FAIL();

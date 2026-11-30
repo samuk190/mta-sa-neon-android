@@ -12,6 +12,8 @@
 #include "shared/ResourceFiles.h"
 #include "shared/ServerRpc.h"
 #include "shared/ServerWorld.h"
+#include "shared/VehicleSync.h"
+#include "shared/WorldObjectFeed.h"
 #include "shared/entity/EntityAddTypes.h"
 #include "gtasa/HudComponents.h"
 #include "net/raknet/RakNetWrapper.h"
@@ -1205,6 +1207,162 @@ void AllRemaining84Rpcs() {
     f.Lua("local rx, ry, rz = getElementAngularVelocity(veh) "
           "assert(math.abs(rx - 0.1) < 0.01 and math.abs(ry - 0.2) < 0.01 and math.abs(rz - 0.3) < 0.01, 'angVel')");
 }
+
+void Pass5HandlingTrainObjectParity() {
+    Fixture f;
+    const uint32_t carId = 810;
+    const uint32_t bikeId = 811;
+    const uint32_t trainId = 812;
+    const uint32_t objId = 813;
+    ServerWorld::NoteVehicle(carId, 411);    // Infernus (Automobile)
+    ServerWorld::NoteVehicle(bikeId, 522);   // NRG-500 (Bike)
+    ServerWorld::NoteVehicle(trainId, 538);  // Brown Streak (Train)
+    AddObject(objId, 1338);
+    SetGlobalElement("car", carId);
+    SetGlobalElement("bike", bikeId);
+    SetGlobalElement("trn", trainId);
+    SetGlobalElement("obj", objId);
+
+    // 1. SET_VEHICLE_HANDLING + SET_VEHICLE_HANDLING_PROPERTY + RESET_* (CHandlingRPCs.cpp:25-532)
+    {
+        EPkt p(Rpc::SetVehicleHandling, carId);
+        p.F(1400.f).F(2800.f).F(1.8f).F(0.1f).F(-0.2f).F(-0.3f).U8(80).F(0.9f).U8('4').U8('D').U8(6);
+        p.F(12.5f).F(9.f).F(240.f).F(11.f).F(0.55f).Bit(true).F(32.f).F(0.9f).F(0.48f);
+        p.F(1.6f).F(0.22f).F(0.05f).F(0.35f).F(-0.2f).F(0.45f).F(0.4f).F(0.6f).U32(0x10).U32(0x20).F(0.25f).U8(2);
+        Check(f.Send(p.w), "pass5 SET_VEHICLE_HANDLING car");
+    }
+    f.Lua("local h = getVehicleHandling(car)\n"
+          "assert(type(h) == 'table', 'handling table')\n"
+          "assert(math.abs(h.mass - 1400) < 0.01, 'mass')\n"
+          "assert(math.abs(h.maxVelocity - 240) < 0.01, 'maxVelocity')\n"
+          "assert(h.driveType == 'awd' and h.engineType == 'diesel' and h.numberOfGears == 6, 'drive/engine/gears')\n"
+          "assert(h.ABS == true and getVehicleHandling(car, 'ABS') == 1, 'ABS table bool / prop num')\n"
+          "assert(math.abs(h.centerOfMass[1] - 0.1) < 0.001 and math.abs(h.centerOfMass[3] + 0.3) < 0.001, 'com')\n"
+          "assert(math.abs(h.suspensionForceLevel - 1.6) < 0.001, 'car suspension applied')\n"
+          "assert(h.modelFlags == 0x10 and h.handlingFlags == 0x20, 'flags')\n"
+          "assert(getVehicleHandling(car, 'driveType') == 'awd', 'single prop driveType')\n"
+          "assert(getVehicleHandling(car, 'nonexistent') == false, 'unknown prop returns false')\n");
+
+    // Non-car (Bike) must skip suspension fields (CHandlingRPCs.cpp:36-37, 59-68).
+    {
+        EPkt p(Rpc::SetVehicleHandling, bikeId);
+        p.F(500.f).F(900.f).F(1.1f).F(0.f).F(0.f).F(0.f).U8(60).F(1.2f).U8('R').U8('P').U8(5);
+        p.F(18.f).F(5.f).F(220.f).F(15.f).F(0.5f).Bit(false).F(35.f).F(0.8f).F(0.5f);
+        p.F(9.9f).F(0.99f).F(0.5f).F(0.9f).F(-0.9f).F(0.9f).F(0.9f).F(0.4f).U32(0).U32(0).F(0.1f).U8(0);
+        Check(f.Send(p.w), "pass5 SET_VEHICLE_HANDLING bike");
+    }
+    f.Lua("assert(math.abs(getVehicleHandling(bike, 'mass') - 500) < 0.01, 'bike mass')\n"
+          "assert(math.abs(getVehicleHandling(bike, 'suspensionForceLevel') - 1.2) < 0.01, 'bike skips suspension')\n");
+
+    // SET_VEHICLE_HANDLING_PROPERTY invalid drive/engine fallbacks + upper limit guard + reset.
+    Check(f.Send(EPkt(Rpc::SetVehicleHandlingProperty, carId).U8(7).U8('X').w), "invalid driveType -> RWD");
+    Check(f.Send(EPkt(Rpc::SetVehicleHandlingProperty, carId).U8(8).U8('Z').w), "invalid engineType -> PETROL");
+    Check(f.Send(EPkt(Rpc::SetVehicleHandlingProperty, carId).U8(22).F(0.0f).w), "suspensionUpperLimit 0 rejected");
+    Check(f.Send(EPkt(Rpc::SetVehicleHandlingProperty, carId).U8(22).F(0.5f).w), "suspensionUpperLimit 0.5 accepted");
+    f.Lua("assert(getVehicleHandling(car, 'driveType') == 'rwd', 'invalid driveType fallback')\n"
+          "assert(getVehicleHandling(car, 'engineType') == 'petrol', 'invalid engineType fallback')\n"
+          "assert(math.abs(getVehicleHandling(car, 'suspensionUpperLimit') - 0.5) < 0.001, 'upperLimit')\n");
+    Check(f.Send(EPkt(Rpc::ResetVehicleHandlingProperty, carId).U8(1).w), "reset mass");
+    f.Lua("assert(math.abs(getVehicleHandling(car, 'mass') - 1500) < 0.01, 'reset single prop')\n"
+          "assert(math.abs(getVehicleHandling(car, 'maxVelocity') - 240) < 0.01, 'other prop kept')\n");
+    Check(f.Send(EPkt(Rpc::ResetVehicleHandling, carId).w), "reset all");
+    f.Lua("assert(math.abs(getVehicleHandling(car, 'maxVelocity') - 160) < 0.01, 'reset all handling')\n");
+
+    // Lua setVehicleHandling / reset property / reset all.
+    f.Lua("assert(setVehicleHandling(car, 'maxVelocity', 275) == true, 'lua set float')\n"
+          "assert(setVehicleHandling(car, 'driveType', 'fwd') == true, 'lua set driveType')\n"
+          "assert(setVehicleHandling(car, 'centerOfMass', {0.2, 0.3, -0.1}) == true, 'lua set com')\n"
+          "assert(math.abs(getVehicleHandling(car, 'maxVelocity') - 275) < 0.01, 'lua read float')\n"
+          "assert(getVehicleHandling(car, 'driveType') == 'fwd', 'lua read driveType')\n"
+          "assert(setVehicleHandling(car, 'maxVelocity', nil) == true, 'lua reset prop')\n"
+          "assert(math.abs(getVehicleHandling(car, 'maxVelocity') - 160) < 0.01, 'lua reset prop effect')\n"
+          "assert(setVehicleHandling(car, nil) == true, 'lua reset all')\n"
+          "assert(getVehicleHandling(car, 'driveType') == 'rwd', 'lua reset all effect')\n");
+
+    // 2. Train track RPC + Lua getTrainTrack/setTrainTrack + VehicleApplyOccupiedSync trainBlock
+    Check(f.Send(EPkt(Rpc::SetTrainTrack, trainId).U8(2).w), "pass5 SET_TRAIN_TRACK");
+    f.Lua("assert(getTrainTrack(trn) == 2, 'getTrainTrack from RPC')\n"
+          "assert(getTrainTrack(car) == false, 'non-train track false')\n"
+          "assert(setTrainTrack(trn, 3) == true and getTrainTrack(trn) == 3, 'setTrainTrack')\n"
+          "assert(trn:getTrainTrack() == 3 and trn.trainTrack == 3, 'OOP trainTrack')\n"
+          "local ok = pcall(setTrainTrack, trn, 4) assert(not ok, 'track > 3 errors')\n");
+    VehicleSync::OccupiedSync occ;
+    occ.trainBlock = true;
+    occ.trainPosition = 321.5f;
+    occ.trainDirection = true;
+    occ.trainSpeed = 0.75f;
+    occ.trainTrack = 1;
+    Script::VehicleApplyOccupiedSync(trainId, occ);
+    f.Lua("assert(getTrainTrack(trn) == 1, 'occupied sync trainTrack')\n"
+          "assert(math.abs(getTrainPosition(trn) - 321.5) < 0.01, 'occupied sync trainPosition')\n"
+          "assert(getTrainDirection(trn) == true, 'occupied sync trainDirection')\n"
+          "assert(math.abs(getTrainSpeed(trn) - 0.75) < 0.001, 'occupied sync trainSpeed')\n");
+    Check(f.Send(EPkt(Rpc::SetTrainDerailed, trainId).Bit(true).w), "derail train");
+    f.Lua("assert(getTrainTrack(trn) == false and setTrainTrack(trn, 0) == false, 'derailed trainTrack false')\n");
+
+    // 3. Nitro RPC requires nitro upgrade installed, updates state + level, skips duplicate
+    f.Lua("g_nitroCount = 0\n"
+          "addEventHandler('onClientVehicleNitroStateChange', car, function(s) g_nitroCount = g_nitroCount + 1 end)\n");
+    Check(f.Send(EPkt(Rpc::SetVehicleNitroActivated, carId).Bit(true).w), "nitro on without upgrade");
+    f.Pump();
+    f.Lua("assert(g_nitroCount == 0, 'nitro ignored without upgrade installed')\n");
+    ServerWorld::SetVehicleNitroUpgrade(carId, 1009, true);
+    Check(f.Send(EPkt(Rpc::SetVehicleNitroActivated, carId).Bit(true).w), "nitro on");
+    f.Pump();
+    Check(f.Send(EPkt(Rpc::SetVehicleNitroActivated, carId).Bit(true).w), "nitro on duplicate");
+    f.Pump();
+    f.Lua("assert(isVehicleNitroActivated(car) == true, 'nitro activated flag')\n"
+          "assert(getVehicleNitroLevel(car) < 0, 'nitro level decremented')\n"
+          "assert(g_nitroCount == 1, 'duplicate nitro state skipped')\n");
+
+    // 4. Server object scale + SET_OBJECT_VISIBLE_IN_ALL_DIMENSIONS + WorldObjectFeed parity
+    ServerWorld::UpdateObjectScale(objId, 2.f, 3.f, 4.f);
+    ServerWorld::SetLocalDimension(3);
+
+    Check(f.Send(EPkt(Rpc::SetObjectVisibleInAllDimensions, objId).Bit(true).U16(9).w),
+          "pass5 SET_OBJECT_VISIBLE_IN_ALL_DIMENSIONS true");
+    f.Pump();
+    ServerWorld::ObjectFields of;
+    Check(ServerWorld::CopyObjectFields(objId, of) && of.allDimensions, "ServerWorld allDimensions true");
+    Check(ServerWorld::DimensionOf(objId) == 3, "allDimensions object follows local dim 3");
+    ServerWorld::SetLocalDimension(11);
+    Check(ServerWorld::DimensionOf(objId) == 11, "allDimensions object tracks updated local dim 11");
+
+    // Force ServerWorld::PublishServerObjects (every 30 ticks) and verify scale + allDimensions.
+    for (int i = 0; i < 30; ++i) ServerWorld::Tick(0.f, 0.f, 0.f);
+    std::vector<WorldObjects::State> feed;
+    WorldObjects::Copy(feed);
+    bool foundServerObj = false;
+    for (const auto& s : feed) {
+        if (s.id == objId) {
+            foundServerObj = true;
+            Check(std::fabs(s.scaleX - 2.f) < 0.001f && std::fabs(s.scaleY - 3.f) < 0.001f &&
+                      std::fabs(s.scaleZ - 4.f) < 0.001f,
+                  "PublishServerObjects forwards scale");
+            Check(s.allDimensions, "PublishServerObjects forwards allDimensions");
+        }
+    }
+    Check(foundServerObj, "server object published to WorldObjectFeed");
+
+    // Locally overriding the adopted server object must preserve allDimensions in PublishClientObjects.
+    f.Lua("assert(setObjectScale(obj, 1.5, 2.5, 3.5) == true, 'adopt + override server object')");
+    Script::PublishClientObjects();
+    WorldObjects::Copy(feed);
+    bool foundClientOverride = false;
+    for (const auto& s : feed) {
+        if (s.id == objId && std::fabs(s.scaleX - 1.5f) < 0.001f) {
+            foundClientOverride = true;
+            Check(s.allDimensions, "PublishClientObjects preserves allDimensions on adopted server object");
+        }
+    }
+    Check(foundClientOverride, "client override published to WorldObjectFeed");
+
+    Check(f.Send(EPkt(Rpc::SetObjectVisibleInAllDimensions, objId).Bit(false).U16(9).w),
+          "pass5 SET_OBJECT_VISIBLE_IN_ALL_DIMENSIONS false");
+    f.Pump();
+    Check(ServerWorld::CopyObjectFields(objId, of) && !of.allDimensions, "ServerWorld allDimensions cleared");
+    Check(ServerWorld::DimensionOf(objId) == 9, "restored object dimension to newDimension=9");
+}
 }  // namespace
 
 int main() {
@@ -1218,6 +1376,7 @@ int main() {
     QueueAndSession();
     ExtendedGlobalAndElementRpcs();
     AllRemaining84Rpcs();
+    Pass5HandlingTrainObjectParity();
     std::printf("server RPC tests passed (%u checks)\n", checks);
     return 0;
 }

@@ -160,9 +160,12 @@ struct ObjectFields {
     bool broken = false;
     bool respawnable = true;
     bool frozen = false;
+    bool allDimensions = false;
 };
 bool CopyObjectFields(uint32_t id, ObjectFields& out);
 void UpdateObjectScale(uint32_t id, float sx, float sy, float sz);
+// CClientObject::SetVisibleInAllDimensions (CClientObject.cpp:1173-1189).
+void UpdateObjectAllDimensions(uint32_t id, bool visible, uint16_t newDimension);
 struct TeamFields {
     uint32_t id = 0;
     std::string name;

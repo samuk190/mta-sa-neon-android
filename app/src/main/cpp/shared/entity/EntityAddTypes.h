@@ -81,6 +81,45 @@ struct WaterPolygon {
     bool visible = true;
 };
 
+// SVehicleHandlingSync payload (Shared/sdk/net/SyncStructures.h:1981-2002, CHandlingEntry.h:69-89).
+struct VehicleHandlingSync {
+    float mass = 1500.f;
+    float turnMass = 3000.f;
+    float dragCoeff = 2.f;
+    float centerOfMassX = 0.f;
+    float centerOfMassY = 0.f;
+    float centerOfMassZ = 0.f;
+    uint32_t percentSubmerged = 75;
+    float tractionMultiplier = 0.7f;
+    uint8_t driveType = 'R';   // CHandlingEntry::RWD ('R'), FWD ('F'), FOURWHEEL ('4')
+    uint8_t engineType = 'P';  // CHandlingEntry::PETROL ('P'), DIESEL ('D'), ELECTRIC ('E')
+    uint8_t numberOfGears = 5;
+    float engineAcceleration = 10.f;
+    float engineInertia = 10.f;
+    float maxVelocity = 160.f;
+    float brakeDeceleration = 10.f;
+    float brakeBias = 0.5f;
+    bool abs = false;
+    float steeringLock = 30.f;
+    float tractionLoss = 0.85f;
+    float tractionBias = 0.5f;
+    float suspensionForceLevel = 1.2f;
+    float suspensionDamping = 0.1f;
+    float suspensionHighSpeedDamping = 0.f;
+    float suspensionUpperLimit = 0.25f;
+    float suspensionLowerLimit = -0.15f;
+    float suspensionFrontRearBias = 0.5f;
+    float suspensionAntiDiveMultiplier = 0.f;
+    float collisionDamageMultiplier = 0.5f;
+    uint32_t modelFlags = 0;
+    uint32_t handlingFlags = 0;
+    float seatOffsetDistance = 0.2f;
+    uint32_t monetary = 25000;
+    uint8_t headLight = 1;  // CHandlingEntry::SMALL
+    uint8_t tailLight = 1;  // CHandlingEntry::SMALL
+    uint8_t animGroup = 0;
+};
+
 // ENTITY_ADD vehicle body beyond pose/model/colors (CPacketHandler.cpp:3428-3773).
 struct VehicleSpawn {
     uint8_t blowState = 0;
@@ -112,6 +151,8 @@ struct VehicleSpawn {
     bool taxiLightOn = false;
     bool hasHeadlightColor = false;
     uint8_t headR = 255, headG = 255, headB = 255;
+    bool hasHandling = false;
+    VehicleHandlingSync handling;
     bool hasSirens = false;
     uint8_t sirenCount = 0;
     uint8_t sirenType = 0;
