@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Release — v1.0.0-alpha.9 (2026-11-30)
+
+- **Release bump**: `app/build.gradle.kts` updated to `versionCode = 9`, `versionName = "1.0.0-alpha.9"`. Includes all multiplayer sync, protocol/RPC parity, JNI/hook safety, CDN/download, DX/GUI/CEF, and Android UI fixes landed since `v1.0.0-alpha.8`.
+
 ### Fixed — RakNet WriteVector/ReadVector wire parity, vehicle trailer truncation, weapon/building element RPCs, and WebView/chat lifecycle polish (2026-11-30)
 
 - **RakNet `ReadVector` wire desync in all three desktop `WriteVector` callers (`shared/ServerRpc.cpp`, `shared/PacketHandler.cpp`, `shared/entity/EntityAddObject.cpp`, `net/raknet/RakNetWrapper.cpp`)**:
