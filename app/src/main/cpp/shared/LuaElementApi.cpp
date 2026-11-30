@@ -843,6 +843,8 @@ std::string ElementTypeName(uint32_t id) {
     if (SoundElementAlive(id)) return "sound";
     if (const char* stored = StoredElementType(id)) return stored;
     if (Game::ScriptPedAlive(id)) return "ped";
+    std::string serverType;
+    if (ServerWorld::CopyElementTypeName(id, serverType)) return serverType;
     const char* kind = ServerWorld::ElementKindName(id);
     return kind ? kind : "element";
 }

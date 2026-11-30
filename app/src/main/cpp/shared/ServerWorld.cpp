@@ -1035,6 +1035,7 @@ const char* ElementKindName(uint32_t id) {
     auto found = g_visuals.find(id);
     if (found == g_visuals.end()) return id == g_resourceRoot ? "resource" : "element";
     switch (found->second.kind) {
+        case 0: return found->second.dummyType.empty() ? (id == g_resourceRoot ? "resource" : "element") : "dummy";
         case 1: return "player";
         case 2: return "vehicle";
         case 3: return "object";
@@ -1050,6 +1051,66 @@ const char* ElementKindName(uint32_t id) {
         case 13: return "team";
         case 23: return "building";
         default: return "element";
+    }
+}
+
+static const char* KindToTypeName(int kind) {
+    switch (kind) {
+        case 1: return "player";
+        case 2: return "vehicle";
+        case 3: return "object";
+        case 4: return "marker";
+        case 5: return "blip";
+        case 6: return "pickup";
+        case 7: return "radararea";
+        case 13: return "team";
+        case 14: return "ped";
+        case 15: return "colshape";
+        case 16: return "scriptfile";
+        case 17: return "water";
+        case 18: return "weapon";
+        case 23: return "building";
+        default: return nullptr;
+    }
+}
+
+bool CopyElementTypeName(uint32_t id, std::string& out) {
+    std::lock_guard<std::mutex> lock(g_lock);
+    if (id == g_local) {
+        out = "player";
+        return true;
+    }
+    auto found = g_visuals.find(id);
+    if (found == g_visuals.end()) {
+        if (id == g_resourceRoot) {
+            out = "resource";
+            return true;
+        }
+        return false;
+    }
+    if (found->second.kind == 0 && !found->second.dummyType.empty()) {
+        out = found->second.dummyType;
+        return true;
+    }
+    if (const char* name = KindToTypeName(found->second.kind)) {
+        out = name;
+        return true;
+    }
+    out = (id == g_resourceRoot) ? "resource" : "element";
+    return true;
+}
+
+void CopyElementsByType(const char* typeName, std::vector<uint32_t>& out) {
+    out.clear();
+    if (!typeName || !typeName[0]) return;
+    std::lock_guard<std::mutex> lock(g_lock);
+    for (const auto& [id, visual] : g_visuals) {
+        if (visual.kind == 0) {
+            if (!visual.dummyType.empty() && visual.dummyType == typeName) out.push_back(id);
+            continue;
+        }
+        const char* name = KindToTypeName(visual.kind);
+        if (name && std::strcmp(name, typeName) == 0) out.push_back(id);
     }
 }
 

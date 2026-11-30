@@ -2695,10 +2695,16 @@ void TestLargeEntityAddAndCjClothes() {
         "assert(t16 == 'captruck' and m16 == 'captruck', 'localPlayer slot 16 hat applied')\n"
     );
 
-    // 3. Wardrobe preview script ped: slots 0-17 add/remove/readback + localPlayer Lua add/remove.
+    // 3. Wardrobe preview script ped: model 0 (CJ) starts with DefaultClothes, model != 0 starts empty;
+    //    slots 0-17 add/remove/readback + localPlayer Lua add/remove.
     f.Lua(
         "local preview = createPed(0, 0, 0, 10, 0)\n"
         "assert(preview, 'wardrobe preview ped created')\n"
+        "local dt0, dm0 = getPedClothes(preview, 0)\n"
+        "assert(dt0 == 'vestblack' and dm0 == 'vest', 'CJ preview starts with DefaultClothes slot 0')\n"
+        "local nonCj = createPed(7, 0, 0, 10, 0)\n"
+        "assert(getPedClothes(nonCj, 0) == false, 'non-CJ preview ped starts with no CJ clothes')\n"
+        "assert(destroyElement(nonCj) == true, 'non-CJ ped destroyed')\n"
         "assert(addPedClothes(preview, 'tshirtwhite', 'tshirt', 0) == true, 'preview add slot 0')\n"
         "assert(addPedClothes(preview, 'captruck', 'captruck', 16) == true, 'preview add slot 16')\n"
         "local pt0, pm0 = getPedClothes(preview, 0)\n"
@@ -2713,6 +2719,74 @@ void TestLargeEntityAddAndCjClothes() {
         "assert(lt0 == 'vest' and lm0 == 'vest', 'localPlayer Lua readback')\n"
         "assert(removePedClothes(localPlayer, 0) == true and getPedClothes(localPlayer, 0) == false, 'localPlayer Lua remove')\n"
     );
+}
+
+void TestCodeReviewAndSyncParityFixes() {
+    Fixture f;
+    using namespace WorldRPG::Net::DisconnectMessages;
+
+    // 1. DisconnectMessages::DurationText ignores negative / non-numeric durations.
+    const auto negBan = ServerDisconnected(BAN, "Rule breach", "-30");
+    Check(negBan.text.find("Time Remaining:") == std::string::npos,
+          "Negative ban duration does not render Time Remaining");
+    const auto badBan = ServerDisconnected(BAN, "Rule breach", "invalid");
+    Check(badBan.text.find("Time Remaining:") == std::string::npos,
+          "Non-numeric ban duration does not render Time Remaining");
+
+    // 2. Removing an ENTITY_ADD spawn clothing piece does not fall back to stale spawn clothes.
+    {
+        Pkt ped(PktId::EntityAdd);
+        ped.Compressed(1, 4);
+        WriteEntityCommon(ped, 350, Entity::kTypePed);
+        ped.Pos(0.f, 0.f, 5.f).Compressed(0, 2).Bits(32768, 16)
+            .U8(100).U8(0).Bit(false)
+            .Bit(false).Bit(true).Bit(false).Bit(false)
+            .Compressed(0, 1).U8(0)  // moveAnim, alpha
+            .U8(2)                    // clothesCount = 2
+            .U8(11).Bytes(reinterpret_cast<const uint8_t*>("tshirtwhite"), 11)
+            .U8(6).Bytes(reinterpret_cast<const uint8_t*>("tshirt"), 6).U8(0)
+            .U8(10).Bytes(reinterpret_cast<const uint8_t*>("jeansdenim"), 10)
+            .U8(5).Bytes(reinterpret_cast<const uint8_t*>("jeans"), 5).U8(2)
+            .U8(0xFF).U8(0).Bit(false);  // weapons terminator, currentSlot, hasAnim
+        Check(f.Send(ped), "ENTITY_ADD ped with 2 clothes decoded");
+    }
+    f.Lua(
+        "local p = {id=350, element=true}\n"
+        "local t0, m0 = getPedClothes(p, 0)\n"
+        "assert(t0 == 'tshirtwhite' and m0 == 'tshirt', 'spawn clothes slot 0 readable')\n"
+        "assert(removePedClothes(p, 0) == true, 'removePedClothes on spawn ped succeeds')\n"
+        "assert(getPedClothes(p, 0) == false, 'removed spawn slot does not resurrect stale ENTITY_ADD piece')\n"
+        "local t2, m2 = getPedClothes(p, 2)\n"
+        "assert(t2 == 'jeansdenim' and m2 == 'jeans', 'untouched spawn slot 2 preserved')\n"
+    );
+
+    // 3. HandlePlayerSpawn sets interior for remote players too.
+    ServerWorld::SetLocalPlayer(700);
+    ServerWorld::NotePlayerSeen(25);
+    Pkt remoteSpawn(PktId::PlayerSpawn);
+    remoteSpawn.Id(25)
+        .U8(0)            // flags (no team)
+        .F32(12.f).F32(34.f).F32(56.f)
+        .F32(1.2f)        // rotation (rad)
+        .U16(46)          // skin
+        .U8(3)            // interior
+        .U16(9)           // dimension
+        .Id(0).U8(2);     // team=0, sync time context=2
+    Check(f.Send(remoteSpawn), "Remote PLAYER_SPAWN decoded");
+    Check(ServerWorld::InteriorOf(25) == 3, "Remote PLAYER_SPAWN updates interior");
+    Check(ServerWorld::DimensionOf(25) == 9, "Remote PLAYER_SPAWN updates dimension");
+
+    // 4. HandleKeySync clears ShockButtonL on foot and decodes cleanly for goggles slot 11.
+    Pkt keySync(31);      // PACKET_ID_PLAYER_KEYSYNC
+    keySync.Id(25)
+        .U8(0x50)         // ButtonCircle (0x10) | ShockButtonL (0x40)
+        .Bit(false).Bit(false)
+        .U8(0).U8(0)      // stickX, stickY
+        .Bits(0, 12)      // rotation
+        .Bits(0, 12)      // camera
+        .Bits(0x01, 4)    // ducked=1, choking=0, akimbo=0, syncingVehicle=0
+        .Bits(11, 4);     // weapon slot 11 (goggles; no ammo/aim bits follow)
+    Check(f.Send(keySync), "HandleKeySync slot 11 with ShockButtonL decoded");
 }
 
 }  // namespace
@@ -2739,6 +2813,7 @@ int main() {
     TestRound4CursorSyncIntervalsAndSpawnFixes();
     TestPcNetworkDisconnectMessages();
     TestLargeEntityAddAndCjClothes();
+    TestCodeReviewAndSyncParityFixes();
     std::printf("core_packets_tests: %u checks passed\n", checks);
     return 0;
 }

@@ -58,6 +58,9 @@ void SetServerBase(const std::string& baseUrl);
 // Reports bytes streamed by a platform HTTPS download callback on the current worker thread.
 void NoteTransferProgress(uint64_t deltaBytes);
 
+// True once Shutdown() has been requested so platform HTTP transfers can abort mid-stream.
+bool IsStopRequested();
+
 // Platform HTTPS download hook. Strong definition in jni/JNI_OnLoad.cpp on Android;
 // weak fallback returns false with "https not supported" for host builds.
 bool PlatformHttpDownloadToFile(

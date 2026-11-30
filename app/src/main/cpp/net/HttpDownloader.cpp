@@ -94,7 +94,7 @@ struct State {
     std::unordered_set<std::string> activePaths;
     std::vector<std::thread> workers;
     size_t active = 0;
-    bool stopping = false;
+    std::atomic<bool> stopping{false};
     bool rootWarned = false;
     bool baseWarned = false;
     std::string cacheRoot;
@@ -448,8 +448,10 @@ bool FetchToFile(ResourceConnection& pool, const HttpTarget& target, const std::
     if (status != 200) {
         const bool isRedirect = (status == 301 || status == 302 || status == 303 || status == 307 || status == 308);
         if (isRedirect && !location.empty()) {
+            std::string locationLower = location.substr(0, std::min<size_t>(location.size(), 8));
+            for (char& c : locationLower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
             std::string redirectUrl;
-            if (location.rfind("http://", 0) == 0 || location.rfind("https://", 0) == 0) {
+            if (locationLower.rfind("http://", 0) == 0 || locationLower.rfind("https://", 0) == 0) {
                 redirectUrl = location;
             } else if (location.rfind("//", 0) == 0) {
                 redirectUrl = "http:" + location;
@@ -758,6 +760,10 @@ std::string GetResourceCacheRoot() {
 void NoteTransferProgress(uint64_t deltaBytes) {
     g_transferDone += deltaBytes;
     t_transferReceived += deltaBytes;
+}
+
+bool IsStopRequested() {
+    return GetState().stopping.load(std::memory_order_acquire);
 }
 
 __attribute__((weak)) bool PlatformHttpDownloadToFile(

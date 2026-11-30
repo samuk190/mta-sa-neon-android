@@ -11,6 +11,7 @@ bool ReadEntityBodyDummy(Net::BitStreamReader& reader, const EntityCommon& commo
     // Type name: ReadCompressed ushort length, then the characters.
     std::string typeName;
     if (!ReadSizedName(reader, typeName, kMaxDummyTypeNameLength)) ENTITY_BODY_FAIL();
+    visual.dummyType = typeName;
 
     // Optional position (SPositionSync(false), 80 bits). The reference ignores its read result.
     bool hasPosition = false;

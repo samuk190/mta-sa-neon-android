@@ -188,6 +188,7 @@ final class DisconnectDialog {
             showNativeActions();
         } else {
             fellBack = true;
+            pageReady = false;
             view.loadUrl(BUNDLED);
         }
     }
@@ -210,11 +211,13 @@ final class DisconnectDialog {
         TextView heading = new TextView(activity);
         heading.setText(title);
         heading.setTextSize(24);
+        heading.setTextColor(Color.WHITE);
         panel.addView(heading);
         ScrollView scroll = new ScrollView(activity);
         scroll.setFillViewport(true);
         TextView text = new TextView(activity);
         text.setText(message);
+        text.setTextColor(0xFFDCE4EC);
         text.setGravity(Gravity.CENTER_VERTICAL);
         scroll.addView(text);
         panel.addView(scroll, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1));

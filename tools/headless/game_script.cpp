@@ -329,6 +329,15 @@ bool HostCopyClothesSlot(const HostClothesState& s, int type, char* texture, int
     return texture[0] != 0 && model[0] != 0;
 }
 
+HostClothesState HostDefaultCjClothes() {
+    HostClothesState s{};
+    HostSetClothesSlot(s, 0, "vestblack", "vest", false);
+    HostSetClothesSlot(s, 1, "PLAYER_FACE", "HEAD", false);
+    HostSetClothesSlot(s, 2, "JEANSDENIM", "JEANS", false);
+    HostSetClothesSlot(s, 3, "SNEAKERBINCBLK", "SNEAKER", false);
+    return s;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -512,6 +521,7 @@ uint32_t NoteScriptPed(int model, float x, float y, float z, float) {
         slot = {};
         slot.used = true;
         slot.model = model;
+        if (model == 0) slot.clothes = HostDefaultCjClothes();
         slot.id = g_hostNextPed++;
         if (g_hostNextPed < 0x300001u) g_hostNextPed = 0x300001u;
         PedQueries::Create(slot.id, false);
@@ -539,18 +549,33 @@ bool NotePedClothes(uint32_t id, const char* texture, const char* model, int typ
     for (auto& slot : g_hostPeds) {
         if (slot.used && slot.id == id) return HostSetClothesSlot(slot.clothes, type, texture, model, remove);
     }
-    return HostSetClothesSlot(g_hostRemoteClothes[id], type, texture, model, remove);
+    auto it = g_hostRemoteClothes.find(id);
+    if (it == g_hostRemoteClothes.end()) {
+        HostClothesState initial{};
+        Entity::PedSpawn spawn;
+        if (ServerWorld::CopyPedSpawn(id, spawn)) {
+            for (const auto& piece : spawn.clothes)
+                HostSetClothesSlot(initial, piece.type, piece.texture.c_str(), piece.model.c_str(), false);
+        }
+        it = g_hostRemoteClothes.emplace(id, initial).first;
+    }
+    return HostSetClothesSlot(it->second, type, texture, model, remove);
 }
-bool CopyPedClothes(uint32_t id, int type, char* texture, int textureBytes, char* model, int modelBytes) {
-    if (!texture || !model || textureBytes <= 0 || modelBytes <= 0 || type < 0 || type >= PlayerClothesTable::kSlots) return false;
+int QueryPedClothes(uint32_t id, int type, char* texture, int textureBytes, char* model, int modelBytes) {
+    if (!texture || !model || textureBytes <= 0 || modelBytes <= 0 || type < 0 || type >= PlayerClothesTable::kSlots) return -1;
     texture[0] = 0;
     model[0] = 0;
+    if (id == 0 || id == 0xFFFFFFFFu) return -1;
     for (const auto& slot : g_hostPeds) {
-        if (slot.used && slot.id == id) return HostCopyClothesSlot(slot.clothes, type, texture, textureBytes, model, modelBytes);
+        if (slot.used && slot.id == id)
+            return HostCopyClothesSlot(slot.clothes, type, texture, textureBytes, model, modelBytes) ? 1 : 0;
     }
     auto it = g_hostRemoteClothes.find(id);
-    if (it == g_hostRemoteClothes.end()) return false;
-    return HostCopyClothesSlot(it->second, type, texture, textureBytes, model, modelBytes);
+    if (it == g_hostRemoteClothes.end()) return -1;
+    return HostCopyClothesSlot(it->second, type, texture, textureBytes, model, modelBytes) ? 1 : 0;
+}
+bool CopyPedClothes(uint32_t id, int type, char* texture, int textureBytes, char* model, int modelBytes) {
+    return QueryPedClothes(id, type, texture, textureBytes, model, modelBytes) == 1;
 }
 void NoteScriptClothes(uint32_t id, const char* texture, const char* model, int type, bool remove) {
     NotePedClothes(id, texture, model, type, remove);

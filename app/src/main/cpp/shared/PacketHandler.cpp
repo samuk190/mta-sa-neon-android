@@ -931,10 +931,16 @@ bool HandlePlayerSpawn(const uint8_t* body, size_t length, size_t bits) {
     WorldRPG::Script::NotePedArmor(playerId, 0.f);
     WorldRPG::PedQueries::Spawn(playerId);
     WorldRPG::Script::RpcSetPedJetpack(playerId, false);
+    // Desktop CClientPed::Spawn (CClientPed.cpp:1275, 1301): stop active animation, take weapons, unfreeze.
+    WorldRPG::Game::PedRpcOp clearAnim;
+    clearAnim.kind = WorldRPG::Game::PedRpcOp::Kind::KillAnimation;
+    clearAnim.queryGeneration = WorldRPG::PedQueries::Generation(playerId);
+    WorldRPG::Game::QueuePedRpc(playerId, clearAnim);
     WorldRPG::Game::PedRpcOp clearWeapons;
     clearWeapons.kind = WorldRPG::Game::PedRpcOp::Kind::TakeAllWeapons;
     clearWeapons.queryGeneration = WorldRPG::PedQueries::Generation(playerId);
     WorldRPG::Game::QueuePedRpc(playerId, clearWeapons);
+    WorldRPG::Game::RpcSetFrozen(playerId, false);
     float heading = rotation;
     if (std::fabs(heading) > 6.5f) heading = heading * 3.14159265f / 180.f;
     if (mine) {
@@ -954,6 +960,7 @@ bool HandlePlayerSpawn(const uint8_t* body, size_t length, size_t bits) {
     if (haveDimension) {
         WorldRPG::ServerWorld::NoteElementDimension(playerId, spawnDimension);
         WorldRPG::ServerWorld::NoteElementInterior(playerId, spawnInterior);
+        WorldRPG::Game::RpcSetInterior(playerId, spawnInterior);
     }
     WorldRPG::Game::NoteRemoteSpawn(playerId);
     WorldRPG::Game::NoteRemotePed(playerId, x, y, z, heading);
@@ -1337,8 +1344,9 @@ bool HandleKeySync(const uint8_t* body, size_t length, size_t bits) {
     if (!ReadElementId(reader, id) || id == WorldRPG::ServerWorld::LocalPlayer()) return false;
     uint8_t keys = 0;
     if (!reader.Read(keys)) return false;
-    // First byte is the button bitfield: bit 0x10 = ButtonCircle, 0x02 = RightShoulder1.
-    const uint8_t buttons = keys;
+    // First byte is the button bitfield: bit 0x10 = ButtonCircle, 0x02 = RightShoulder1, 0x40 = ShockButtonL.
+    const uint8_t rawButtons = keys;
+    uint8_t buttons = rawButtons;
     bool analog = false;
     if (!ReadFlag(reader, analog) || (analog && !reader.Read(keys))) return false;
     if (!ReadFlag(reader, analog) || (analog && !reader.Read(keys))) return false;
@@ -1357,11 +1365,13 @@ bool HandleKeySync(const uint8_t* body, size_t length, size_t bits) {
     const bool ducked = (flag & 0x01u) != 0;
     // SKeysyncFlags (SyncStructures.h 930-936): bit 0 ducked, bit 1 choking.
     const bool choking = (flag & 0x02u) != 0;
-    const bool attack = WorldRPG::PlayerWeaponSync::HasAimOrFire(buttons);
+    const bool attack = WorldRPG::PlayerWeaponSync::HasAimOrFire(rawButtons);
     WorldRPG::PlayerWeaponSync::RemoteWeapon weapon;
     if (attack) {
         if (!WorldRPG::PlayerWeaponSync::ReadRelay(reader, weapon, true, true) ||
             weapon.slot >= WorldRPG::PedQueries::Slots) return false;
+        // Desktop CNetAPI::ReadKeysync (CNetAPI.cpp:602): goggles/detonator slots ignore fire.
+        if (weapon.slot == 11 || weapon.slot == 12) buttons &= static_cast<uint8_t>(~0x10u);
         if (weapon.aim.full)
             WorldRPG::PedQueries::Aim(id, weapon.aim.origin.x, weapon.aim.origin.y, weapon.aim.origin.z);
     }
@@ -1392,8 +1402,12 @@ bool HandleKeySync(const uint8_t* body, size_t length, size_t bits) {
             bool lookLeft = false, lookRight = false;
             if (!ReadFlag(reader, lookLeft) || !ReadFlag(reader, lookRight)) return false;
         }
+        // Desktop CNetAPI::ReadKeysync (CNetAPI.cpp:699-702): Rhino fire is synced via projectile/tank packet.
+        if (model == 432) buttons &= static_cast<uint8_t>(~0x10u);
         WorldRPG::PedQueries::Keys(id, false, false);
     } else {
+        // Desktop CNetAPI::ReadKeysync (CNetAPI.cpp:716): crouch is synced via bIsDucked, not ShockButtonL.
+        buttons &= static_cast<uint8_t>(~0x40u);
         WorldRPG::PedQueries::Keys(id, ducked, choking);
     }
     WorldRPG::Game::NoteRemoteAim(id, heading, camera, sx, sy, buttons,

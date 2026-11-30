@@ -8,6 +8,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed — Post-review hardening, CJ clothes races, HTTPS cancellation & multiplayer sync parity (2026-11-29)
+
+- **CJ clothes state, races & spawn fallback (`CClientPed.cpp:742, 6584-6626`, `CClientPlayerClothes.cpp:467-475`)** (`gtasa/GameEngine.{h,cpp}`, `shared/LuaPedApi.cpp`, `tools/headless/game_script.cpp`):
+  - Initialized model 0 (CJ) script peds with `DefaultCjClothes()` (keeping non-CJ script peds empty), gated script clothes rebuilds on `model == 0`, and marked clothes dirty when `NoteScriptPedModel` switches back to model 0.
+  - Added generation-guarded `RemotePed::clothesGen` and full `g_remoteMutex` locking around `clothesDirty`/`clothesWaitFrames` so concurrent `PACKET_ID_PLAYER_CLOTHES` / `REMOVE_PED_CLOTHES` updates arriving during a rebuild are never cleared or lost.
+  - Preserved pending local CJ clothes across non-CJ skin periods in `ApplyLocalPlayerClothes` and triggered a rebuild when switching back to model 0.
+  - Added `Game::QueryPedClothes` (`1` present / `0` tracked empty / `-1` untracked) so `getPedClothes` only falls back to `ENTITY_ADD` spawn clothes when untracked, preventing `removePedClothes` on a spawn piece from resurrecting the stale `ENTITY_ADD` item.
+  - Removed unused `StreamingIdle()` and moved `__builtin___clear_cache` after `mprotect(..., PROT_READ | PROT_EXEC)` in `InstallGangRegionUpdateSkip`.
+- **HTTPS downloader, `fetchRemote` & JNI hardening** (`net/HttpDownloader.{h,cpp}`, `network/NativeHttpBridge.java`, `jni/JNI_OnLoad.cpp`):
+  - Made `HttpDownloader::State::stopping` atomic and exported `IsStopRequested()` / `NativeHttpBridge.nativeIsDownloadCancelled()` so active HTTPS resource downloads abort cleanly on shutdown/disconnect.
+  - Made `HttpDownloader::FetchToFile` redirect scheme matching (`http://`/`https://`) case-insensitive.
+  - Fixed `NativeHttpBridge` stream read loops to check `!= -1` instead of `> 0`, sent `Content-Length: 0` on empty-body `POST`/`PUT`/`PATCH` requests in `fetchHop`, and hardened `JNI_OnLoad.cpp` `PlatformHttpsFetchHop` against `jBody` allocation failure and pending JNI exceptions.
+- **Multiplayer sync parity (`SyncStructures.h:578-590`, `CNetAPI.cpp:573-727, 1116-1304`, `CPacketHandler.cpp:1161-1275`, `CClientPed.cpp:1261-1312`)** (`net/NeonJoinProtocol.cpp`, `shared/PacketHandler.cpp`):
+  - Computed 3D velocity magnitude `sqrt(vx^2 + vy^2 + vz^2)` in `SendPureSync` and included vertical velocity (`|vz| > 0.02`) in `moving` so jump/fall `SVelocitySync` modulus and direction match desktop.
+  - Tracked `lastOnFootDuck` in `SendKeySync` so releasing crouch while standing still immediately sends a keysync.
+  - Updated `HandlePlayerSpawn` to stop active animations (`KillAnimation`), unfreeze the ped (`RpcSetFrozen(playerId, false)`), and apply `RpcSetInterior` for remote players as well as local player.
+  - Updated `HandleKeySync` to suppress `ButtonCircle` (`0x10`) for weapon slots 11/12 and Rhino (`model == 432`), and clear `ShockButtonL` (`0x40`) when not syncing a vehicle.
+- **Disconnect dialog & message polish** (`net/DisconnectMessages.cpp`, `game/DisconnectDialog.java`):
+  - Guarded `DisconnectMessages::DurationText` against negative/non-numeric durations (`seconds <= 0`).
+  - Reset `pageReady = false` before loading the bundled fallback page in `DisconnectDialog.handlePageFailure`, and set light text colors (`Color.WHITE` / `0xFFDCE4EC`) in `showNativeActions()` for contrast on the dark background.
+- **`ENTITY_ADD` `CClientDummy` type name & `getElementsByType` (`CPacketHandler.cpp:4189-4218`, `CLuaElementDefs.cpp:798-848`)** (`shared/entity/EntityAddTypes.h`, `shared/entity/EntityAddDummy.cpp`, `shared/ServerWorld.{h,cpp}`, `shared/LuaElementApi.cpp`, `shared/LuaVMStub.cpp`):
+  - Preserved `CClientDummy::m_strTypeName` from `ENTITY_ADD` case `DUMMY` (`Visual::dummyType`) and exposed `ServerWorld::CopyElementTypeName` so `getElementType` returns the real dummy type (`"dummy"`, `"resource"`, `"map"`, custom dummy types).
+  - Replaced the 96-element `ped`/`vehicle`-only `l_getElementsByType` implementation with `ServerWorld::CopyElementsByType`, returning all matching server elements across all element types (vehicles, peds, objects, markers, blips, pickups, teams, radarareas, water, weapons, buildings, dummies, and custom dummy types) without truncation.
+
 ### Fixed — Large `ENTITY_ADD` join drop, UDP burst stability & CJ clothes wardrobe/spawn sync (2026-11-29)
 
 - **`CPacketHandler::Packet_EntityAdd` (`CPacketHandler.cpp:2983-2995`) large world batch & `netemu` UDP burst handling** (`shared/ServerWorld.cpp`, `shared/entity/EntityAdd*`, `netemu/Win32Winsock.cpp`):

@@ -1810,7 +1810,16 @@ static int l_getElementType(lua_State* L) {
         lua_pushstring(L, "sound");
         return 1;
     }
-    lua_pushstring(L, id == 0 ? "userdata" : ServerWorld::ElementKindName(id));
+    if (id == 0) {
+        lua_pushstring(L, "userdata");
+        return 1;
+    }
+    std::string serverType;
+    if (ServerWorld::CopyElementTypeName(id, serverType)) {
+        lua_pushlstring(L, serverType.data(), serverType.size());
+        return 1;
+    }
+    lua_pushstring(L, ServerWorld::ElementKindName(id));
     return 1;
 }
 
@@ -1968,26 +1977,15 @@ static int l_getElementsByType(lua_State* L) {
         }
         return 1;
     }
-    // Desktop GetElementsByType (CLuaElementDefs.cpp 798-848) asks FindAllChildrenByType for
-    // one type name. The phone still returns at most 96 and ignores the start-element argument.
-    // The copy is that one kind, so vehicles cannot fill a "ped" query.
-    int pedLimit = -1;
-    int vehicleLimit = -1;
-    if (std::strcmp(kind, "ped") == 0) {
-        pedLimit = 96;
-        vehicleLimit = 0;
-    } else if (std::strcmp(kind, "vehicle") == 0) {
-        pedLimit = 0;
-        vehicleLimit = 96;
-    }
-    ServerWorld::ActorSpawn actors[96];
-    const int count = ServerWorld::CopyActors(actors, 96, pedLimit, vehicleLimit);
-    for (int i = 0; i < count; ++i) {
-        const bool ped = actors[i].kind == 14 && std::strcmp(kind, "ped") == 0;
-        const bool vehicle = actors[i].kind == 2 && std::strcmp(kind, "vehicle") == 0;
-        if (!ped && !vehicle) continue;
-        if (streamedInOnly && !Game::IsNativeActorStreamed(actors[i].id)) continue;
-        PushElement(L, actors[i].id);
+    // Desktop GetElementsByType (CLuaElementDefs.cpp 798-848) queries all elements of one type name
+    // (including vehicles, peds, objects, markers, blips, pickups, dummies, and custom dummy types).
+    std::vector<uint32_t> ids;
+    ServerWorld::CopyElementsByType(kind, ids);
+    const bool checkStreamed = streamedInOnly &&
+        (std::strcmp(kind, "ped") == 0 || std::strcmp(kind, "vehicle") == 0);
+    for (uint32_t id : ids) {
+        if (checkStreamed && !Game::IsNativeActorStreamed(id)) continue;
+        PushElement(L, id);
         lua_rawseti(L, -2, index++);
     }
     return 1;

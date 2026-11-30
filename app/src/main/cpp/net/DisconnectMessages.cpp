@@ -27,6 +27,7 @@ std::string Plural(long value, const char* one, const char* many) {
 std::string DurationText(const std::string& duration) {
     if (duration.empty() || duration == "0") return std::string();
     long seconds = std::strtol(duration.c_str(), nullptr, 10);
+    if (seconds <= 0) return std::string();
     const long days = seconds / 86400;
     seconds %= 86400;
     const long hours = seconds / 3600;

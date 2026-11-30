@@ -1469,6 +1469,12 @@ Java_com_saonline_neonlauncher_network_NativeHttpBridge_nativeNoteHttpDownloadPr
     }
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_saonline_neonlauncher_network_NativeHttpBridge_nativeIsDownloadCancelled(
+    JNIEnv* /*env*/, jclass /*clazz*/) {
+    return WorldRPG::Net::HttpDownloader::IsStopRequested() ? JNI_TRUE : JNI_FALSE;
+}
+
 } // extern "C"
 
 namespace WorldRPG::Net {
@@ -1604,7 +1610,8 @@ HttpsHopResult PlatformHttpsFetchHop(
         }
     }
 
-    if (jUrl && jMethod && jNames && jValues) {
+    const bool bodyOk = body.empty() || jBody != nullptr;
+    if (jUrl && jMethod && jNames && jValues && bodyOk && !env->ExceptionCheck()) {
         auto result = static_cast<jobjectArray>(env->CallStaticObjectMethod(
             g_httpBridgeClass, g_httpFetchHopMethod, jUrl, jMethod, jNames, jValues, jBody,
             static_cast<jint>(timeoutMs)));
@@ -1618,30 +1625,42 @@ HttpsHopResult PlatformHttpsFetchHop(
             auto jHeaders = static_cast<jstring>(env->GetObjectArrayElement(result, 3));
             auto jRespBody = static_cast<jbyteArray>(env->GetObjectArrayElement(result, 4));
             if (jCode) {
-                out.transportCode = static_cast<int>(env->CallIntMethod(jCode, g_integerIntValueMethod));
+                if (!env->ExceptionCheck()) {
+                    out.transportCode = static_cast<int>(env->CallIntMethod(jCode, g_integerIntValueMethod));
+                }
                 env->DeleteLocalRef(jCode);
             }
             if (jStatus) {
-                out.httpStatus = static_cast<int>(env->CallIntMethod(jStatus, g_integerIntValueMethod));
+                if (!env->ExceptionCheck()) {
+                    out.httpStatus = static_cast<int>(env->CallIntMethod(jStatus, g_integerIntValueMethod));
+                }
                 env->DeleteLocalRef(jStatus);
             }
-            out.location = JStringToUtf8(env, jLocation);
-            out.headers = JStringToUtf8(env, jHeaders);
+            if (!env->ExceptionCheck()) out.location = JStringToUtf8(env, jLocation);
+            if (!env->ExceptionCheck()) out.headers = JStringToUtf8(env, jHeaders);
             if (jLocation) env->DeleteLocalRef(jLocation);
             if (jHeaders) env->DeleteLocalRef(jHeaders);
             if (jRespBody) {
-                const jsize len = env->GetArrayLength(jRespBody);
-                if (len > 0) {
-                    out.body.resize(static_cast<size_t>(len));
-                    env->GetByteArrayRegion(jRespBody, 0, len, reinterpret_cast<jbyte*>(out.body.data()));
+                if (!env->ExceptionCheck()) {
+                    const jsize len = env->GetArrayLength(jRespBody);
+                    if (len > 0) {
+                        out.body.resize(static_cast<size_t>(len));
+                        env->GetByteArrayRegion(jRespBody, 0, len, reinterpret_cast<jbyte*>(out.body.data()));
+                    }
                 }
                 env->DeleteLocalRef(jRespBody);
+            }
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                out.transportCode = 56;
+                out.body.clear();
             }
         } else {
             out.transportCode = 56;
         }
         if (result) env->DeleteLocalRef(result);
     } else {
+        if (env->ExceptionCheck()) env->ExceptionClear();
         out.transportCode = 7;
     }
 

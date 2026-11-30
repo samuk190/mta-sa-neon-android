@@ -429,6 +429,7 @@ struct RemotePed {
     // and REMOVE_PED_CLOTHES (CPedRPCs.cpp 110-125). Starts at desktop DefaultClothes (CClientPed.cpp 742).
     PedClothesState clothes = DefaultCjClothes();
     bool clothesDirty = true;
+    uint32_t clothesGen = 0;
     int clothesWaitFrames = 0;
     // Keysync / puresync button flags (NoteRemoteButtons).
     uint8_t buttons = 0;
@@ -807,23 +808,6 @@ static void DressCj(void* ped, bool createData) {
 // post-spawn rebuilds whenever ambient map/ped streaming held 1-5 requests, so once streaming is not very busy (or
 // after a brief grace window of 20 frames) we drain non-priority requests with LoadAllRequestedModels(false), request
 // the "player" special model, and verify idle before rebuilding.
-static bool StreamingIdle() {
-    static bool (*veryBusy)() = nullptr;
-    static const int* requested = nullptr;
-    static bool looked = false;
-    if (!looked) {
-        looked = true;
-        if (void* handle = dlopen("libGTASA.so", RTLD_NOLOAD | RTLD_GLOBAL)) {
-            veryBusy = reinterpret_cast<bool (*)()>(dlsym(handle, "_ZN10CStreaming10IsVeryBusyEv"));
-            requested = static_cast<const int*>(dlsym(handle, "_ZN10CStreaming21ms_numModelsRequestedE"));
-        }
-        if (!veryBusy || !requested) ENGINE_LOGE("DIAG StreamingIdle: IsVeryBusy=%p ms_numModelsRequested=%p",
-            reinterpret_cast<void*>(veryBusy), static_cast<const void*>(requested));
-    }
-    if (!veryBusy || !requested) return false;  // unknown: never rebuild blind
-    return !veryBusy() && *requested == 0;
-}
-
 static bool PrepareStreamingForClothesRebuild(int& waitFrames, const char* who) {
     static bool (*veryBusy)() = nullptr;
     static const int* requested = nullptr;
@@ -895,25 +879,28 @@ static void DressLocalPlayer() {
 // local CJ ped on the game thread (CClientPed::RebuildModel / ProcessRebuildPlayer, CClientPed.cpp:6584-6626).
 static void ApplyLocalPlayerClothes(void* ped) {
     if (!ped) return;
+    // Only CJ (model 0) uses CClothes::RebuildPlayer; non-CJ skins keep their own model, while retaining
+    // pending clothes so switching back to CJ (model 0) rebuilds them (CClientPed::_CreateModel).
+    const int16_t modelIndex = *reinterpret_cast<const int16_t*>(static_cast<const unsigned char*>(ped) + 0x32);
+    static int16_t lastLocalModel = -1;
+    const bool transitionedToCj = (modelIndex == 0 && lastLocalModel != -1 && lastLocalModel != 0);
+    lastLocalModel = modelIndex;
+    if (modelIndex != 0) return;
+
     PedClothesState state;
     uint32_t gen = 0;
     int waitFrames = 0;
     {
         std::lock_guard<std::mutex> lock(g_remoteMutex);
+        if (transitionedToCj) {
+            g_localClothesDirty = true;
+            ++g_localClothesGen;
+            g_localClothesWaitFrames = 0;
+        }
         if (!g_localClothesDirty) return;
         state = g_localClothes;
         gen = g_localClothesGen;
         waitFrames = g_localClothesWaitFrames;
-    }
-    // Only CJ (model 0) uses CClothes::RebuildPlayer; non-CJ skins keep their own model.
-    const int16_t modelIndex = *reinterpret_cast<const int16_t*>(static_cast<const unsigned char*>(ped) + 0x32);
-    if (modelIndex != 0) {
-        std::lock_guard<std::mutex> lock(g_remoteMutex);
-        if (g_localClothesGen == gen) {
-            g_localClothesDirty = false;
-            g_localClothesWaitFrames = 0;
-        }
-        return;
     }
     auto& api = Clothes();
     if (!api.rebuild || !api.setTex) return;
@@ -3218,6 +3205,7 @@ static void ApplyPedSpawnRecord(uint32_t id, RemotePed& live) {
             for (const auto& item : spawn.clothes)
                 SetClothesSlot(live.clothes, item.type, item.texture.c_str(), item.model.c_str(), false);
             live.clothesDirty = true;
+            ++live.clothesGen;
             live.clothesWaitFrames = 0;
         }
         auto& queue = g_pedRpcOps[id];
@@ -4582,7 +4570,12 @@ static void ApplyRemotePeds() {
             body = CreateRemotePlayerPed(model, pos.x, pos.y, pos.z, ped.heading);
             if (!body) continue;
             // A new body starts undressed: the clothes are applied on the next frame (one rebuild per frame).
-            live->clothesDirty = true;
+            {
+                std::lock_guard<std::mutex> lock(g_remoteMutex);
+                live->clothesDirty = true;
+                ++live->clothesGen;
+                live->clothesWaitFrames = 0;
+            }
             RemoteBody stored;
             stored.ped = body;
             stored.spatialGeneration = ServerWorld::ElementGeneration(id);
@@ -4685,24 +4678,32 @@ static void ApplyRemotePeds() {
             }
         }
         // ProcessRebuildPlayer: at most one rebuild per frame (CClientPed.cpp 6609-6626).
-        if (model == 0 && live->clothesDirty && HasPrivatePlayerData(body)) {
+        if (model == 0 && HasPrivatePlayerData(body)) {
             static int rebuiltFrame = -1;
             if (rebuiltFrame != g_gameFrame) {
-                rebuiltFrame = g_gameFrame;
+                bool dirty = false;
                 PedClothesState clothes;
+                uint32_t gen = 0;
                 int waitFrames = 0;
                 {
                     std::lock_guard<std::mutex> lock(g_remoteMutex);
-                    clothes = live->clothes;
-                    waitFrames = live->clothesWaitFrames;
+                    dirty = live->clothesDirty;
+                    if (dirty) {
+                        clothes = live->clothes;
+                        gen = live->clothesGen;
+                        waitFrames = live->clothesWaitFrames;
+                    }
                 }
-                if (DressRemoteCj(body, clothes, waitFrames)) {
-                    std::lock_guard<std::mutex> lock(g_remoteMutex);
-                    live->clothesDirty = false;
-                    live->clothesWaitFrames = 0;
-                } else {
-                    std::lock_guard<std::mutex> lock(g_remoteMutex);
-                    live->clothesWaitFrames = waitFrames;
+                if (dirty) {
+                    rebuiltFrame = g_gameFrame;
+                    if (DressRemoteCj(body, clothes, waitFrames)) {
+                        std::lock_guard<std::mutex> lock(g_remoteMutex);
+                        live->clothesWaitFrames = 0;
+                        if (live->clothesGen == gen) live->clothesDirty = false;
+                    } else {
+                        std::lock_guard<std::mutex> lock(g_remoteMutex);
+                        live->clothesWaitFrames = waitFrames;
+                    }
                 }
             }
         }
@@ -5553,7 +5554,7 @@ void ServiceScriptStage(bool playerReady) {
         PlaceRemotePlayerPed(pose.body, pose.x, pose.y, pose.z, pose.heading);
         SetPhysicalFrozen(pose.body, pose.frozen);
     }
-    if (doDress && dress.body) {
+    if (doDress && dress.body && dress.model == 0) {
         const bool rebuilt = ApplyScriptClothes(dress.body, dress);
         std::lock_guard<std::mutex> lock(g_scriptMu);
         for (auto& slot : g_scriptPeds) {
@@ -5617,6 +5618,11 @@ uint32_t NoteScriptPed(int model, float x, float y, float z, float rotationDegre
         slot.y = y;
         slot.z = z;
         slot.heading = rad;
+        if (model == 0) {
+            // Desktop CClientPed::CClientPed (CClientPed.cpp:742): CJ starts with DefaultClothes.
+            slot.clothesState = DefaultCjClothes();
+            slot.clothes = true;
+        }
         PedQueries::Create(slot.id, false);
         return slot.id;
     }
@@ -5643,6 +5649,10 @@ bool NoteScriptPedModel(uint32_t id, int model) {
         if (!slot.used || slot.id != id || slot.drop) continue;
         if (slot.model == model) return false;
         slot.model = model;
+        if (model == 0) {
+            slot.clothes = true;
+            slot.clothesWaitFrames = 0;
+        }
         return true;
     }
     return false;
@@ -5679,31 +5689,36 @@ bool NotePedClothes(uint32_t id, const char* texture, const char* model, int typ
     RemotePed& ped = g_remotePeds[id];
     if (!SetClothesSlot(ped.clothes, type, texture, model, remove)) return false;
     ped.clothesDirty = true;
+    ++ped.clothesGen;
     ped.clothesWaitFrames = 0;
     return true;
 }
 
-bool CopyPedClothes(uint32_t id, int type, char* texture, int textureBytes, char* model, int modelBytes) {
+int QueryPedClothes(uint32_t id, int type, char* texture, int textureBytes, char* model, int modelBytes) {
     if (!texture || !model || textureBytes <= 0 || modelBytes <= 0 || type < 0 || type >= PlayerClothesTable::kSlots)
-        return false;
+        return -1;
     texture[0] = 0;
     model[0] = 0;
-    if (id == 0 || id == 0xFFFFFFFFu) return false;
+    if (id == 0 || id == 0xFFFFFFFFu) return -1;
     {
         std::lock_guard<std::mutex> lock(g_scriptMu);
         for (const auto& slot : g_scriptPeds) {
             if (!slot.used || slot.drop || slot.id != id) continue;
-            return CopyClothesSlot(slot.clothesState, type, texture, textureBytes, model, modelBytes);
+            return CopyClothesSlot(slot.clothesState, type, texture, textureBytes, model, modelBytes) ? 1 : 0;
         }
     }
     if (id == ServerWorld::LocalPlayer()) {
         std::lock_guard<std::mutex> lock(g_remoteMutex);
-        return CopyClothesSlot(g_localClothes, type, texture, textureBytes, model, modelBytes);
+        return CopyClothesSlot(g_localClothes, type, texture, textureBytes, model, modelBytes) ? 1 : 0;
     }
     std::lock_guard<std::mutex> lock(g_remoteMutex);
     const auto it = g_remotePeds.find(id);
-    if (it == g_remotePeds.end()) return false;
-    return CopyClothesSlot(it->second.clothes, type, texture, textureBytes, model, modelBytes);
+    if (it == g_remotePeds.end()) return -1;
+    return CopyClothesSlot(it->second.clothes, type, texture, textureBytes, model, modelBytes) ? 1 : 0;
+}
+
+bool CopyPedClothes(uint32_t id, int type, char* texture, int textureBytes, char* model, int modelBytes) {
+    return QueryPedClothes(id, type, texture, textureBytes, model, modelBytes) == 1;
 }
 
 void NoteScriptClothes(uint32_t id, const char* texture, const char* model, int type, bool remove) {
@@ -6528,8 +6543,6 @@ static void InstallGangRegionUpdateSkip() {
         // cbz x8, +8; strb w9, [x8, #0xb1]; ret
         const std::uint32_t stubCode[3] = {0xb4000048u, kStoreByte, 0xd65f03c0u};
         std::memcpy(nearMem, stubCode, sizeof(stubCode));
-        __builtin___clear_cache(static_cast<char*>(nearMem),
-            static_cast<char*>(nearMem) + sizeof(stubCode));
         const long pageSizeLong = sysconf(_SC_PAGESIZE);
         if (pageSizeLong <= 0 ||
             mprotect(nearMem, static_cast<size_t>(pageSizeLong), PROT_READ | PROT_EXEC) != 0) {
@@ -6537,6 +6550,8 @@ static void InstallGangRegionUpdateSkip() {
             ENGINE_LOGE("CWidgetRegionGang::Update: near stub mprotect failed");
             return;
         }
+        __builtin___clear_cache(static_cast<char*>(nearMem),
+            static_cast<char*>(nearMem) + sizeof(stubCode));
         stub = reinterpret_cast<std::uintptr_t>(nearMem);
         imm = (static_cast<std::int64_t>(stub) - static_cast<std::int64_t>(at)) >> 2;
     }
@@ -7539,6 +7554,7 @@ void NoteRemoteClothes(uint32_t id, const std::vector<WorldRPG::Entity::PedCloth
     RemotePed& ped = g_remotePeds[id];
     if (applyBatch(ped.clothes, "remote")) {
         ped.clothesDirty = true;
+        ++ped.clothesGen;
         ped.clothesWaitFrames = 0;
     }
 }
@@ -8087,6 +8103,7 @@ void ForgetPedNativeTaskState(uint32_t) {}
 void SetPedVitals(uint32_t, float, float) {}
 void NoteRemoteClothes(uint32_t, const std::vector<WorldRPG::Entity::PedClothes>&) {}
 bool NotePedClothes(uint32_t, const char*, const char*, int, bool) { return false; }
+int QueryPedClothes(uint32_t, int, char*, int, char*, int) { return -1; }
 bool CopyPedClothes(uint32_t, int, char*, int, char*, int) { return false; }
 void RpcSetPosition(uint32_t, float, float, float) {}
 void RpcSetFrozen(uint32_t, bool) {}

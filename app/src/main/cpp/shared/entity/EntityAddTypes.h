@@ -128,7 +128,8 @@ struct Visual {
     std::shared_ptr<WaterPolygon> water;
     uint64_t generation = 0, shapeRevision = 0;
     std::shared_ptr<const Spatial::Geometry> colshape;
-    int kind = 0; // 4 marker, 5 blip, 7 area, 14 ped, 1 player
+    std::string dummyType;  // CClientDummy::m_strTypeName (CPacketHandler.cpp:4190-4198)
+    int kind = 0; // 0 dummy, 4 marker, 5 blip, 7 area, 14 ped, 1 player
     int model = -1;
     float x = 0, y = 0, z = 0, w = 0, h = 0, size = 1;
     int icon = 0;

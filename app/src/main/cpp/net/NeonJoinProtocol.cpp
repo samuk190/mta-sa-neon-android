@@ -312,10 +312,11 @@ struct NeonJoinClient::Impl {
         WorldRPG::Game::AcknowledgeVehicleFire(car.firePress);
     }
     bool pureSyncSentThisPulse = false;
-    // Last on-foot sticks written by packet 32 or 31 (wire bytes, -127..127).
+    // Last on-foot sticks and duck state written by packet 32 or 31 (wire bytes, -127..127).
     // A change from non-zero to the pad's 0 is the release edge.
     int lastOnFootStickX = 0;
     int lastOnFootStickY = 0;
+    bool lastOnFootDuck = false;
     // Keysync saw the release between pure-sync samples. The next packet 32 writes a zero SVelocitySync.
     bool pendingZeroVelocity = false;
     // Previous on-foot puresync position for fallback velocity estimation (reset per connection).
@@ -542,7 +543,7 @@ struct NeonJoinClient::Impl {
         lastPureX = x;
         lastPureY = y;
         const float move = std::sqrt(moveX * moveX + moveY * moveY);
-        float speed = std::sqrt(vx * vx + vy * vy);
+        float speed = std::sqrt(vx * vx + vy * vy + vz * vz);
         // A released pad must not be rebuilt from leftover CPhysical+0x68 or from the position step.
         if (!foot.padStickZero && speed < 0.02f && move > 0.04f) {
             const float scale = move > 0.25f ? 0.20f : 0.09f;
@@ -553,7 +554,7 @@ struct NeonJoinClient::Impl {
             speed = scale;
         }
         if (!foot.padStickZero) pendingZeroVelocity = false;
-        const bool moving = !foot.padStickZero && speed > 0.02f;
+        const bool moving = (!foot.padStickZero || std::fabs(vz) > 0.02f) && speed > 0.02f;
         // Falling edge, or the keysync that already announced it: bSyncingVelocity with a zero
         // SVelocitySync so ReadPlayerPuresync calls SetMoveSpeed(0) (CNetAPI.cpp 891-896).
         const bool releaseVelocity = foot.padStickZero &&
@@ -687,6 +688,7 @@ struct NeonJoinClient::Impl {
             if (foot.jump) WorldRPG::Game::ConsumeLocalJump(foot.jumpPress);
             lastOnFootStickX = stickX;
             lastOnFootStickY = stickY;
+            lastOnFootDuck = foot.duck;
             if (releaseVelocity) pendingZeroVelocity = false;
             static float loggedX = 0, loggedY = 0;
             static int reports = 0;
@@ -729,9 +731,10 @@ struct NeonJoinClient::Impl {
         WorldRPG::Game::OnFootKeys foot;
         WorldRPG::Game::CopyOnFoot(heading, vx, vy, foot);
         const bool release = foot.padStickZero && (lastOnFootStickX != 0 || lastOnFootStickY != 0);
+        const bool duckChanged = foot.duck != lastOnFootDuck;
         const uint8_t weaponButtons = WeaponButtons(foot, localWeapon);
         const uint32_t now = NowMs();
-        if (!release) {
+        if (!release && !duckChanged) {
             if (now - lastSyncMs < 40 || now - lastKeyMs < 50) return;
             // A fire release is sent too, so desktop sees separate presses (combos start on the press edge).
             if (std::fabs(turn) < 0.05f && speed < 0.02f && !weaponButtons && !lastWeaponButtons &&
@@ -770,6 +773,7 @@ struct NeonJoinClient::Impl {
             if (foot.jump) WorldRPG::Game::ConsumeLocalJump(foot.jumpPress);
             lastOnFootStickX = foot.stickX;
             lastOnFootStickY = foot.stickY;
+            lastOnFootDuck = foot.duck;
             if (release) pendingZeroVelocity = true;
         }
     }
@@ -1376,6 +1380,7 @@ bool NeonJoinClient::Begin(RakNetWrapper& net, const std::string& nickname, cons
     pImpl_->lastSentDriverKeys = {};
     pImpl_->lastSentLookLeft = pImpl_->lastSentLookRight = false;
     pImpl_->lastOnFootStickX = pImpl_->lastOnFootStickY = 0;
+    pImpl_->lastOnFootDuck = false;
     pImpl_->pendingZeroVelocity = pImpl_->pureSyncSentThisPulse = false;
     pImpl_->lastPureX = pImpl_->lastPureY = 0.f;
     pImpl_->hasLastPure = false;

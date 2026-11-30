@@ -1890,18 +1890,21 @@ int GetPedClothes(lua_State* L) {
     }
     char texture[40];
     char model[40];
-    if (Game::CopyPedClothes(ped.id, static_cast<int>(type), texture, 40, model, 40)) {
+    const int status = Game::QueryPedClothes(ped.id, static_cast<int>(type), texture, 40, model, 40);
+    if (status == 1) {
         lua_pushstring(L, texture);
         lua_pushstring(L, model);
         return 2;
     }
-    Entity::PedSpawn spawn;
-    if (ServerWorld::CopyPedSpawn(ped.id, spawn)) {
-        for (const auto& piece : spawn.clothes) {
-            if (piece.type == type && !piece.texture.empty()) {
-                lua_pushstring(L, piece.texture.c_str());
-                lua_pushstring(L, piece.model.c_str());
-                return 2;
+    if (status < 0) {
+        Entity::PedSpawn spawn;
+        if (ServerWorld::CopyPedSpawn(ped.id, spawn)) {
+            for (const auto& piece : spawn.clothes) {
+                if (piece.type == type && !piece.texture.empty()) {
+                    lua_pushstring(L, piece.texture.c_str());
+                    lua_pushstring(L, piece.model.c_str());
+                    return 2;
+                }
             }
         }
     }

@@ -209,6 +209,8 @@ bool ScriptPedAlive(uint32_t id);
 // Routes script peds, the local player, and remote players/peds.
 bool NotePedClothes(uint32_t id, const char* texture, const char* model, int type, bool remove);
 bool CopyPedClothes(uint32_t id, int type, char* texture, int textureBytes, char* model, int modelBytes);
+// Distinguishes tracked empty slots (0) from untracked/stubbed peds (-1) and present slots (1).
+int QueryPedClothes(uint32_t id, int type, char* texture, int textureBytes, char* model, int modelBytes);
 void NoteScriptClothes(uint32_t id, const char* texture, const char* model, int type, bool remove);
 bool CopyScriptClothes(uint32_t id, int type, char* texture, int textureBytes, char* model, int modelBytes);
 // setElementRotation for a script ped: Z degrees, default order.

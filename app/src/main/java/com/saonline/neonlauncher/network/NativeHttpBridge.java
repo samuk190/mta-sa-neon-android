@@ -33,6 +33,7 @@ public final class NativeHttpBridge {
     private NativeHttpBridge() {}
 
     private static native void nativeNoteHttpDownloadProgress(int deltaBytes);
+    private static native boolean nativeIsDownloadCancelled();
 
     /**
      * Streams an HTTP/HTTPS resource file directly to {@code destPath}, following up to 5 redirects
@@ -48,6 +49,9 @@ public final class NativeHttpBridge {
         int status = 0;
         String currentUrl = urlStr;
         for (int redirect = 0; redirect <= MAX_DOWNLOAD_REDIRECTS; redirect++) {
+            if (nativeIsDownloadCancelled()) {
+                return new String[] {"0", "cancelled"};
+            }
             HttpURLConnection conn = null;
             try {
                 URL url = new URL(currentUrl);
@@ -89,7 +93,11 @@ public final class NativeHttpBridge {
                 try (InputStream in = conn.getInputStream();
                      FileOutputStream out = new FileOutputStream(destPath)) {
                     int n;
-                    while ((n = in.read(buf)) > 0) {
+                    while ((n = in.read(buf)) != -1) {
+                        if (nativeIsDownloadCancelled()) {
+                            return new String[] {"0", "cancelled"};
+                        }
+                        if (n == 0) continue;
                         out.write(buf, 0, n);
                         totalRead += n;
                         nativeNoteHttpDownloadProgress(n);
@@ -157,11 +165,13 @@ public final class NativeHttpBridge {
             if (!hasUserAgent) conn.setRequestProperty("User-Agent", "MTAMobile/1.0");
             if (!hasAcceptEncoding) conn.setRequestProperty("Accept-Encoding", "identity");
 
-            if (body != null && body.length > 0 && !"GET".equals(m) && !"HEAD".equals(m)) {
+            boolean hasBody = body != null && body.length > 0;
+            boolean wantsLength = "POST".equals(m) || "PUT".equals(m) || "PATCH".equals(m);
+            if ((hasBody && !"GET".equals(m) && !"HEAD".equals(m)) || wantsLength) {
                 conn.setDoOutput(true);
-                conn.setFixedLengthStreamingMode(body.length);
+                conn.setFixedLengthStreamingMode(hasBody ? body.length : 0);
                 try (OutputStream out = conn.getOutputStream()) {
-                    out.write(body);
+                    if (hasBody) out.write(body);
                 }
             }
 
@@ -190,7 +200,8 @@ public final class NativeHttpBridge {
                     try (InputStream in = stream) {
                         byte[] chunk = new byte[CHUNK_BYTES];
                         int n;
-                        while ((n = in.read(chunk)) > 0) {
+                        while ((n = in.read(chunk)) != -1) {
+                            if (n == 0) continue;
                             if (respBuf.size() + n > MAX_FETCH_BODY_BYTES) {
                                 return new Object[] {ERR_WRITE_ERROR, status, location, headersBlock.toString(), new byte[0]};
                             }

@@ -103,6 +103,10 @@ uint64_t ElementGeneration(uint32_t id);
 bool CopyColshape(uint32_t id,Spatial::Element& out);
 bool UpdateColshape(uint32_t id, const std::function<bool(Spatial::Geometry&)>& update);
 const char* ElementKindName(uint32_t id);
+// Exact element type string, preserving custom CClientDummy type names (CPacketHandler.cpp:4190-4198).
+bool CopyElementTypeName(uint32_t id, std::string& out);
+// Copies all server element IDs whose element type matches typeName (CLuaElementDefs::GetElementsByType).
+void CopyElementsByType(const char* typeName, std::vector<uint32_t>& out);
 int CountKind(int kind);
 // ENTITY_ADD marker body fields that Packet_EntityAdd stores on the client marker.
 struct MarkerFields {
