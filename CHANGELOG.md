@@ -8,6 +8,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed — Server marker/radar cache & RPC parity, audio RPC threading, and Android transfer/voice polish (2026-11-30)
+
+- **Server marker & radar RPC/cache parity (`shared/entity/EntityAddMarker.cpp`, `shared/ServerWorld.{h,cpp}`, `shared/ServerRpc.cpp`, `shared/LuaMarkerApi.cpp`, `shared/LuaRadarApi.cpp`)**:
+  - Updated `ReadEntityBodyMarker` (`CPacketHandler.cpp:3799-3829`) to initialize `visual.icon = 1` (`CClientCheckpoint::ICON_ARROW`) when a checkpoint/ring spawns with a target and default `markerArrowSize = size * 0.625f`.
+  - Added `icon` to `ServerWorld::MarkerFields` (`CopyMarkerFields`) and added `ServerWorld::UpdateMarkerArrow`, matching `CClientMarker::SetMarkerType` (`CClientMarker.cpp:175-230`), `CClientCheckpoint::SetSize` (`CClientCheckpoint.cpp:267-277`), and `CClientCheckpoint::SetTargetArrowProperties` (`CClientCheckpoint.cpp:402-411`).
+  - Wired `Rpc::SetMarkerTargetArrowProperties` (`CMarkerRPCs.cpp:143-159`) to apply `R, G, B, A` and `size` via `ServerWorld::UpdateMarkerArrow` instead of dropping the payload after logging.
+  - Enqueued `HandleAudio` (`CAudioRPCs::PlaySound`, `CAudioRPCs.cpp:20-27`) onto the VM/main queue so native audio probing never races on the network thread.
+  - Fixed `LuaMarkerApi::Find` and `LuaRadarApi::Find` to refresh cached server markers and radar areas from `ServerWorld` so server RPCs (`SET_MARKER_*`, `SET_RADAR_AREA_*`, `SET_ELEMENT_POSITION`) are visible after Lua first caches the element, and persisted Lua setters (`setMarker*`, `setRadarArea*`, `setElementPosition`) back into `ServerWorld`.
+- **Android UI & voice audio polish (`game/MtaTransferBox.java`, `game/VoiceAudioEngine.java`)**:
+  - Deduplicated the 50 ms transfer box icon animation timer in `MtaTransferBox` using a single scheduled `iconTickRunnable` cleared on hide/detach so rapid `setProgress` updates cannot stack redundant invalidations.
+  - Made `VoiceAudioEngine.activeRecorder` `volatile` and checked `capturing && activeRecorder == recorder` in `runCaptureLoop` so an exiting capture thread cannot continue reading if a new capture session starts after a join timeout.
+- Added Pass 4 regression coverage in `tools/headless/server_rpc_tests.cpp` verifying marker spawn icon, `SET_MARKER_TARGET_ARROW_PROPERTIES`, cross-family marker type reset, and bidirectional Lua/RPC sync for server markers and radar areas.
+
 ### Fixed — EntityAdd OOM/NaN guards, attached blip math, server pickup/object/blip parity & element cleanup (2026-11-30)
 
 - **`ENTITY_ADD` wire safety & spawn state parity (`shared/entity/EntityAddTypes.h`, `EntityAddOther.cpp`, `EntityAddObject.cpp`, `EntityAddCore.cpp`, `EntityAddMarker.cpp`, `EntityAddPed.cpp`, `EntityAddVehicle.cpp`)**:

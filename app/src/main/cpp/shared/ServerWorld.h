@@ -113,6 +113,7 @@ struct MarkerFields {
     int type = 2;
     float x = 0, y = 0, z = 0, size = 1;
     int r = 255, g = 255, b = 255, a = 255;
+    int icon = 0;
     bool ignoreAlpha = false;
     bool hasTarget = false;
     float targetX = 0, targetY = 0, targetZ = 0;
@@ -297,6 +298,7 @@ void UpdateBlip(uint32_t id, const int* icon, const int* size, const uint8_t* rg
 void UpdateRadarArea(uint32_t id, const float* sizeXY, const uint8_t* rgba4, const bool* flashing);
 void UpdateMarker(uint32_t id, const int* type, const uint8_t* rgba4, const float* size,
                   const int* icon, const bool* hasTarget, const float* targetXYZ);
+void UpdateMarkerArrow(uint32_t id, const uint8_t* rgba4, const float* size);
 void UpdatePickupType(uint32_t id, uint8_t type, float amount, uint8_t weapon, uint16_t ammo, uint16_t model);
 void UpdateTeam(uint32_t id, const std::string* name, const uint8_t* rgb3, const bool* friendlyFire);
 void NotePlayerTeam(uint32_t playerId, uint32_t teamId);

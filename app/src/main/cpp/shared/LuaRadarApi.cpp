@@ -56,8 +56,9 @@ std::string Got(lua_State* L, int index) {
         if (!element) return "table";
         const uint32_t id = ElementIdOf(L, index);
         ServerWorld::RadarFields fields;
-        if (!KnownClientElement(id) && !ServerWorld::CopyRadarFields(id, fields)) return "destroyed element";
-        if (g_areas.count(id) || ServerWorld::CopyRadarFields(id, fields)) return "radararea";
+        const bool isServerArea = ServerWorld::CopyRadarFields(id, fields);
+        if (!KnownClientElement(id) && !isServerArea) return "destroyed element";
+        if (g_areas.count(id) || isServerArea) return "radararea";
         const int top = lua_gettop(L);
         lua_getglobal(L, "getElementType");
         lua_pushvalue(L, index);
@@ -101,6 +102,18 @@ bool ReadColor(lua_State* L, const char* function, int index, float fallback, in
     return true;
 }
 
+void SyncFromFields(Area& area, const ServerWorld::RadarFields& fields) {
+    area.x = fields.x;
+    area.y = fields.y;
+    area.w = fields.w;
+    area.h = fields.h;
+    area.r = fields.r;
+    area.g = fields.g;
+    area.b = fields.b;
+    area.a = fields.a;
+    area.flashing = fields.flashing;
+}
+
 Area* Find(uint32_t id) {
     auto found = g_areas.find(id);
     if (found == g_areas.end()) return nullptr;
@@ -110,11 +123,12 @@ Area* Find(uint32_t id) {
             g_areas.erase(found);
             return nullptr;
         }
+        SyncFromFields(found->second, fields);
     } else if (!KnownClientElement(id)) {
         g_areas.erase(found);
         return nullptr;
     }
-    return &g_areas.find(id)->second;
+    return &found->second;
 }
 
 bool Resolve(uint32_t id, Area& out) {
@@ -127,15 +141,7 @@ bool Resolve(uint32_t id, Area& out) {
     out = {};
     out.id = id;
     out.server = true;
-    out.x = fields.x;
-    out.y = fields.y;
-    out.w = fields.w;
-    out.h = fields.h;
-    out.r = fields.r;
-    out.g = fields.g;
-    out.b = fields.b;
-    out.a = fields.a;
-    out.flashing = fields.flashing;
+    SyncFromFields(out, fields);
     return true;
 }
 
@@ -230,6 +236,11 @@ int SetRadarAreaColor(lua_State* L) {
     area->g = g;
     area->b = b;
     area->a = a;
+    if (area->server) {
+        const uint8_t rgba[4] = {static_cast<uint8_t>(r), static_cast<uint8_t>(g),
+                                 static_cast<uint8_t>(b), static_cast<uint8_t>(a)};
+        ServerWorld::UpdateRadarArea(area->id, nullptr, rgba, nullptr);
+    }
     lua_pushboolean(L, 1);
     return 1;
 }
@@ -242,6 +253,10 @@ int SetRadarAreaSize(lua_State* L) {
         return Bad(L, "setRadarAreaSize", "Expected vector2 at argument 2, got " + Got(L, 2));
     area->w = w;
     area->h = h;
+    if (area->server) {
+        const float size[2] = {w, h};
+        ServerWorld::UpdateRadarArea(area->id, size, nullptr, nullptr);
+    }
     lua_pushboolean(L, 1);
     return 1;
 }
@@ -251,6 +266,7 @@ int SetRadarAreaFlashing(lua_State* L) {
     if (!area) return Miss(L, "setRadarAreaFlashing");
     if (lua_type(L, 2) != LUA_TBOOLEAN) return Bad(L, "setRadarAreaFlashing", "Expected bool at argument 2, got " + Got(L, 2));
     area->flashing = lua_toboolean(L, 2) != 0;
+    if (area->server) ServerWorld::UpdateRadarArea(area->id, nullptr, nullptr, &area->flashing);
     lua_pushboolean(L, 1);
     return 1;
 }
@@ -308,6 +324,7 @@ int SetElementPositionRadar(lua_State* L) {
     area->x = x;
     area->y = y;
     (void)z;
+    if (area->server) ServerWorld::NoteElementPosition(id, x, y, 0.f);
     lua_pushboolean(L, 1);
     return 1;
 }

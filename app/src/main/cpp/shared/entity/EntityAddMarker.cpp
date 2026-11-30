@@ -42,8 +42,10 @@ bool ReadEntityBodyMarker(Net::BitStreamReader& reader, const EntityCommon& comm
     visual.a = color[3];
 
     // Checkpoints and rings may carry a target (next position, and arrow colour/size for checkpoints).
+    // Desktop CPacketHandler.cpp:3799-3829: SetNextPosition + SetIcon(ICON_ARROW) when bTarget is set.
     const uint8_t type = static_cast<uint8_t>(visual.markerType);
     if (type == kMarkerCheckpoint || type == kMarkerRing) {
+        visual.markerArrowSize = visual.size * 0.625f;
         bool hasTarget = false;
         if (!ReadFlag(reader, hasTarget)) ENTITY_BODY_FAIL();
         visual.markerHasTarget = hasTarget;
@@ -53,6 +55,7 @@ bool ReadEntityBodyMarker(Net::BitStreamReader& reader, const EntityCommon& comm
             visual.markerTargetX = tx;
             visual.markerTargetY = ty;
             visual.markerTargetZ = tz;
+            visual.icon = 1;  // CClientCheckpoint::ICON_ARROW
             if (type == kMarkerCheckpoint) {
                 uint8_t arrow[4] = {};
                 float arrowSize = 0;

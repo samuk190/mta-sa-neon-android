@@ -857,6 +857,19 @@ void ExtendedGlobalAndElementRpcs() {
             w.Write(uint8_t(1)); w.Write(uint8_t(2)); w.Write(uint8_t(3)); w.Write(uint8_t(4));
             Bits(w, 0, 1);
         });
+        addSimple(3102, 4, [](WorldRPG::Net::BitStreamWriter& w) {
+            // Marker: SPositionSync(24,24,f32), type(3)=0 checkpoint, size(f32), color(32),
+            // hasTarget(1)=1, target SPositionSync(24,24,f32), arrow RGBA(32), arrowSize(f32), ignoreAlpha(1)
+            Bits(w, 1024, 24); Bits(w, 2048, 24); w.Write(10.f);
+            Bits(w, 0, 3);  // checkpoint
+            w.Write(4.f);
+            w.Write(uint8_t(200)); w.Write(uint8_t(100)); w.Write(uint8_t(50)); w.Write(uint8_t(255));
+            Bits(w, 1, 1);  // hasTarget = true -> desktop sets ICON_ARROW (1)
+            Bits(w, 3072, 24); Bits(w, 4096, 24); w.Write(12.f);
+            w.Write(uint8_t(10)); w.Write(uint8_t(20)); w.Write(uint8_t(30)); w.Write(uint8_t(200));
+            w.Write(1.5f);
+            Bits(w, 1, 1);  // ignoreAlphaLimits
+        });
         addSimple(3103, 13, [](WorldRPG::Net::BitStreamWriter& w) {
             w.WriteCompressed(4u, 2);
             w.WriteBits(reinterpret_cast<const uint8_t*>("Blue"), 32);
@@ -867,6 +880,7 @@ void ExtendedGlobalAndElementRpcs() {
     }
     SetGlobalElement("bl", 3100);
     SetGlobalElement("ra", 3101);
+    SetGlobalElement("mk", 3102);
     SetGlobalElement("tm", 3103);
     Check(f.Send(EPkt(Rpc::SetBlipIcon, 3100).Bits(12, 6).w), "SET_BLIP_ICON");
     Check(f.Send(EPkt(Rpc::SetBlipSize, 3100).Bits(4, 5).w), "SET_BLIP_SIZE");
@@ -904,6 +918,62 @@ void ExtendedGlobalAndElementRpcs() {
     f.Lua("local r, g, b = getTeamColor(tm) assert(r == 255 and g == 215 and b == 0, 'team color')");
     f.Lua("assert(getTeamFriendlyFire(tm) == true, 'team friendly fire')");
     f.Lua("assert(getPlayerTeam(lp) == tm, 'player team set')");
+
+    // Pass 4: Server radar area Lua writes must persist to ServerWorld AND later RPCs must refresh Lua cache.
+    f.Lua("assert(setRadarAreaSize(ra, 111, 222))");
+    f.Lua("assert(setRadarAreaColor(ra, 11, 22, 33, 44))");
+    f.Lua("assert(setRadarAreaFlashing(ra, false))");
+    f.Lua("assert(setElementPosition(ra, 77, 88, 0))");
+    {
+        ServerWorld::RadarFields rf;
+        Check(ServerWorld::CopyRadarFields(3101, rf), "radar fields copied after Lua edits");
+        Check(std::fabs(rf.x - 77.f) < 0.01f && std::fabs(rf.y - 88.f) < 0.01f &&
+              std::fabs(rf.w - 111.f) < 0.01f && std::fabs(rf.h - 222.f) < 0.01f &&
+              rf.r == 11 && rf.g == 22 && rf.b == 33 && rf.a == 44 && !rf.flashing,
+              "Lua radar area edits persisted to ServerWorld");
+    }
+    Check(f.Send(EPkt(Rpc::SetRadarAreaSize, 3101).F(90.f).F(95.f).w), "SET_RADAR_AREA_SIZE after cache");
+    Check(f.Send(EPkt(Rpc::SetRadarAreaColor, 3101).U8(40).U8(50).U8(60).U8(210).w), "SET_RADAR_AREA_COLOR after cache");
+    Check(f.Send(EPkt(Rpc::SetRadarAreaFlashing, 3101).Bit(true).w), "SET_RADAR_AREA_FLASHING after cache");
+    f.Pump();
+    f.Lua("local w, h = getRadarAreaSize(ra) assert(w == 90 and h == 95, 'radar size refreshed after RPC')");
+    f.Lua("local r, g, b, a = getRadarAreaColor(ra) assert(r == 40 and g == 50 and b == 60 and a == 210, 'radar color refreshed after RPC')");
+    f.Lua("assert(isRadarAreaFlashing(ra) == true, 'radar flashing refreshed after RPC')");
+
+    // Pass 4: Server marker spawn icon + Lua write-back + subsequent marker RPCs refresh Lua cache.
+    f.Lua("assert(getMarkerIcon(mk) == 'arrow', 'server checkpoint with target starts with arrow icon')");
+    f.Lua("local ar, ag, ab, aa, asz = getMarkerTargetArrowProperties(mk) "
+          "assert(ar == 10 and ag == 20 and ab == 30 and aa == 200 and math.abs(asz - 1.5) < 0.01, 'initial arrow props')");
+    f.Lua("assert(setMarkerColor(mk, 12, 34, 56, 78))");
+    f.Lua("assert(setMarkerTargetArrowProperties(mk, 5, 6, 7, 8, 3.0))");
+    f.Lua("assert(setMarkerIcon(mk, 'finish'))");
+    {
+        ServerWorld::MarkerFields mf;
+        Check(ServerWorld::CopyMarkerFields(3102, mf), "marker fields copied after Lua edits");
+        Check(mf.r == 12 && mf.g == 34 && mf.b == 56 && mf.a == 78 && mf.icon == 2 &&
+              mf.arrowR == 5 && mf.arrowG == 6 && mf.arrowB == 7 && mf.arrowA == 8 &&
+              std::fabs(mf.arrowSize - 3.0f) < 0.01f,
+              "Lua marker edits persisted to ServerWorld");
+    }
+    Check(f.Send(EPkt(Rpc::SetMarkerIcon, 3102).U8(1).w), "SET_MARKER_ICON after cache");
+    // Desktop CMarkerRPCs.cpp:45 reads B, G, R, A.
+    Check(f.Send(EPkt(Rpc::SetMarkerColor, 3102).U8(44).U8(33).U8(22).U8(180).w), "SET_MARKER_COLOR after cache");
+    // Desktop CMarkerRPCs.cpp:143-159 reads R, G, B, A, size.
+    Check(f.Send(EPkt(Rpc::SetMarkerTargetArrowProperties, 3102).U8(11).U8(22).U8(33).U8(240).F(4.25f).w),
+          "SET_MARKER_TARGET_ARROW_PROPERTIES after cache");
+    f.Pump();
+    f.Lua("assert(getMarkerIcon(mk) == 'arrow', 'marker icon refreshed after RPC')");
+    f.Lua("local r, g, b, a = getMarkerColor(mk) assert(r == 22 and g == 33 and b == 44 and a == 180, 'marker color refreshed after RPC')");
+    f.Lua("local ar, ag, ab, aa, asz = getMarkerTargetArrowProperties(mk) "
+          "assert(ar == 11 and ag == 22 and ab == 33 and aa == 240 and math.abs(asz - 4.25) < 0.01, 'marker arrow refreshed after RPC')");
+    Check(f.Send(EPkt(Rpc::SetMarkerSize, 3102).F(6.0f).w), "SET_MARKER_SIZE after cache");
+    f.Pump();
+    f.Lua("assert(math.abs(getMarkerSize(mk) - 6.0) < 0.01, 'marker size refreshed after RPC')");
+    f.Lua("assert(math.abs(select(5, getMarkerTargetArrowProperties(mk)) - 3.75) < 0.01, 'checkpoint size scales arrowSize')");
+    Check(f.Send(EPkt(Rpc::SetMarkerType, 3102).U8(2).w), "SET_MARKER_TYPE to cylinder");
+    f.Pump();
+    f.Lua("assert(getMarkerType(mk) == 'cylinder' and getMarkerTarget(mk) == false and getMarkerIcon(mk) == false, "
+          "'cross-family marker type switch clears checkpoint target/icon')");
 
     Check(f.Send(Pkt(Rpc::DestroyAllBlips).w), "DESTROY_ALL_BLIPS");
     Check(f.Send(Pkt(Rpc::DestroyAllRadarAreas).w), "DESTROY_ALL_RADAR_AREAS");

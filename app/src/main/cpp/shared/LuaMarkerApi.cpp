@@ -164,10 +164,7 @@ bool FiniteAt(lua_State* L, int index, float& out) {
     return true;
 }
 
-Marker FromFields(uint32_t id, const ServerWorld::MarkerFields& fields) {
-    Marker marker;
-    marker.id = id;
-    marker.server = true;
+void SyncFromFields(Marker& marker, const ServerWorld::MarkerFields& fields) {
     marker.kind = static_cast<Kind>(std::clamp(fields.type, 0, 4));
     marker.x = fields.x;
     marker.y = fields.y;
@@ -178,6 +175,7 @@ Marker FromFields(uint32_t id, const ServerWorld::MarkerFields& fields) {
     marker.b = fields.b;
     marker.a = fields.a;
     marker.ignoreAlpha = fields.ignoreAlpha;
+    marker.icon = CheckpointFamily(marker.kind) ? std::clamp(fields.icon, 0, 2) : 0;
     marker.hasTarget = fields.hasTarget;
     marker.targetX = fields.targetX;
     marker.targetY = fields.targetY;
@@ -187,7 +185,14 @@ Marker FromFields(uint32_t id, const ServerWorld::MarkerFields& fields) {
     marker.arrowB = fields.arrowB;
     marker.arrowA = fields.arrowA;
     marker.arrowSize = fields.arrowSize;
-    if (marker.hasTarget && CheckpointFamily(marker.kind)) marker.icon = 1;
+    if (marker.kind != Kind::Corona) marker.reflection = false;
+}
+
+Marker FromFields(uint32_t id, const ServerWorld::MarkerFields& fields) {
+    Marker marker;
+    marker.id = id;
+    marker.server = true;
+    SyncFromFields(marker, fields);
     return marker;
 }
 
@@ -200,11 +205,12 @@ Marker* Find(uint32_t id) {
             g_markers.erase(found);
             return nullptr;
         }
+        SyncFromFields(found->second, fields);
     } else if (!KnownClientElement(id)) {
         g_markers.erase(found);
         return nullptr;
     }
-    return &g_markers.find(id)->second;
+    return &found->second;
 }
 
 Marker* Edit(uint32_t id) {
@@ -239,6 +245,10 @@ void ApplyKind(Marker& marker, Kind kind) {
     }
     // CreateOfType replaces the collision when the marker type changes, including checkpoint/ring.
     RetainMarkerColShape(marker.id, static_cast<int>(marker.kind), marker.x, marker.y, marker.z, marker.size);
+    if (marker.server) {
+        const int nextType = static_cast<int>(marker.kind);
+        ServerWorld::UpdateMarker(marker.id, &nextType, nullptr, nullptr, nullptr, nullptr, nullptr);
+    }
 }
 
 void Each(uint32_t id, const std::function<void(uint32_t)>& visit) {
@@ -455,6 +465,7 @@ int SetMarkerSize(lua_State* L) {
         if (marker->size != size && CheckpointFamily(marker->kind)) marker->arrowSize = size * 0.625f;
         marker->size = size;
         RetainMarkerColShape(marker->id, static_cast<int>(marker->kind), marker->x, marker->y, marker->z, marker->size);
+        if (marker->server) ServerWorld::UpdateMarker(marker->id, nullptr, nullptr, &marker->size, nullptr, nullptr, nullptr);
         changed = true;
     });
     lua_pushboolean(L, changed ? 1 : 0);
@@ -494,6 +505,11 @@ int SetMarkerColor(lua_State* L) {
         marker->g = static_cast<int>(channels[1]);
         marker->b = static_cast<int>(channels[2]);
         marker->a = static_cast<int>(channels[3]);
+        if (marker->server) {
+            const uint8_t rgba[4] = {static_cast<uint8_t>(marker->r), static_cast<uint8_t>(marker->g),
+                                     static_cast<uint8_t>(marker->b), static_cast<uint8_t>(marker->a)};
+            ServerWorld::UpdateMarker(marker->id, nullptr, rgba, nullptr, nullptr, nullptr, nullptr);
+        }
         changed = true;
     });
     lua_pushboolean(L, changed ? 1 : 0);
@@ -519,6 +535,10 @@ int SetMarkerTarget(lua_State* L) {
         marker->targetX = x;
         marker->targetY = y;
         marker->targetZ = z;
+        if (marker->server) {
+            const float target[3] = {x, y, z};
+            ServerWorld::UpdateMarker(marker->id, nullptr, nullptr, nullptr, &marker->icon, &marker->hasTarget, target);
+        }
         changed = true;
     });
     lua_pushboolean(L, changed ? 1 : 0);
@@ -541,6 +561,7 @@ int SetMarkerIcon(lua_State* L) {
         Marker* marker = Edit(child);
         if (!marker || !CheckpointFamily(marker->kind)) return;
         marker->icon = icon;
+        if (marker->server) ServerWorld::UpdateMarker(marker->id, nullptr, nullptr, nullptr, &marker->icon, nullptr, nullptr);
         changed = true;
     });
     lua_pushboolean(L, changed ? 1 : 0);
@@ -619,6 +640,11 @@ int SetMarkerTargetArrowProperties(lua_State* L) {
         item->arrowB = b;
         item->arrowA = a;
         item->arrowSize = size;
+        if (item->server) {
+            const uint8_t rgba[4] = {static_cast<uint8_t>(r), static_cast<uint8_t>(g),
+                                     static_cast<uint8_t>(b), static_cast<uint8_t>(a)};
+            ServerWorld::UpdateMarkerArrow(item->id, rgba, &item->arrowSize);
+        }
         changed = true;
     });
     lua_pushboolean(L, changed ? 1 : 0);

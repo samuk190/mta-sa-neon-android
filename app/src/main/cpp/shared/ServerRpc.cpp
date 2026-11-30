@@ -435,7 +435,7 @@ Result HandleAudio(uint8_t func, BitStreamReader& reader) {
     // CAudioRPCs::PlaySound (CAudioRPCs.cpp:20-27): SIntegerSync<uchar, 7>, then PlayFrontEndSound.
     uint8_t sound = 0;
     if (!reader.ReadBits(&sound, 7)) return Result::Malformed;
-    Script::AudioPlayFrontEndSound(sound);
+    Enqueue([sound] { Script::AudioPlayFrontEndSound(sound); });
     return Result::Handled;
 }
 
@@ -1624,11 +1624,14 @@ Result HandleElementExtended(uint8_t func, uint32_t id, BitStreamReader& reader)
             return Result::Handled;
         }
         case Rpc::SetMarkerTargetArrowProperties: {
+            // Desktop CMarkerRPCs::SetMarkerTargetArrowProperties (CMarkerRPCs.cpp:143-159):
+            // R, G, B, A bytes then float size.
             uint8_t rgba[4] = {};
             float size = 0.f;
-            if (!reader.ReadBits(rgba, 32) || !ReadFiniteFloat(reader, size)) return Result::Malformed;
-            LUA_LOGI("DIAG SET_MARKER_TARGET_ARROW_PROPERTIES: marker=%u rgba=(%u,%u,%u,%u) size=%.2f", id, rgba[0],
-                     rgba[1], rgba[2], rgba[3], size);
+            if (!reader.Read(rgba[0]) || !reader.Read(rgba[1]) || !reader.Read(rgba[2]) || !reader.Read(rgba[3]) ||
+                !ReadFiniteFloat(reader, size))
+                return Result::Malformed;
+            ServerWorld::UpdateMarkerArrow(id, rgba, &size);
             return Result::Handled;
         }
 

@@ -54,7 +54,14 @@ public final class MtaTransferBox extends View {
     private int iconIndex;
     private long iconTime;
 
+    private final Runnable iconTickRunnable = () -> {
+        if (getVisibility() == VISIBLE && total > 0) {
+            invalidate();
+        }
+    };
+
     private final Runnable autoHideRunnable = () -> {
+        removeCallbacks(iconTickRunnable);
         done = 0;
         total = 0;
         setVisibility(GONE);
@@ -89,6 +96,7 @@ public final class MtaTransferBox extends View {
     public void setProgress(long downloaded, long totalBytes) {
         removeCallbacks(autoHideRunnable);
         if (totalBytes <= 0) {
+            removeCallbacks(iconTickRunnable);
             done = 0;
             total = 0;
             setVisibility(GONE);
@@ -120,6 +128,7 @@ public final class MtaTransferBox extends View {
     @Override
     protected void onDetachedFromWindow() {
         removeCallbacks(autoHideRunnable);
+        removeCallbacks(iconTickRunnable);
         done = 0;
         total = 0;
         for (int i = 0; i < icons.length; ++i) {
@@ -193,8 +202,10 @@ public final class MtaTransferBox extends View {
         canvas.drawText(hint, start + ICON + iconTextGap, infoY, info);
 
         // Keep the icon moving while the box is up (desktop DoPulse, every 50 ms).
+        // Deduplicate pending callbacks so rapid setProgress calls do not stack timers.
         if (getVisibility() == VISIBLE && total > 0) {
-            postInvalidateDelayed(ICON_MILLIS);
+            removeCallbacks(iconTickRunnable);
+            postDelayed(iconTickRunnable, ICON_MILLIS);
         }
     }
 }

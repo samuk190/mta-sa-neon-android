@@ -770,6 +770,7 @@ bool CopyMarkerFields(uint32_t id, MarkerFields& out) {
     out.g = visual.g;
     out.b = visual.b;
     out.a = visual.a;
+    out.icon = visual.icon;
     out.ignoreAlpha = visual.markerIgnoreAlpha;
     out.hasTarget = visual.markerHasTarget;
     out.targetX = visual.markerTargetX;
@@ -987,11 +988,35 @@ void UpdateMarker(uint32_t id, const int* type, const uint8_t* rgba4, const floa
     auto found = g_visuals.find(id);
     if (found == g_visuals.end() || found->second.kind != 4) return;
     Visual& v = found->second;
-    if (type) v.markerType = *type;
+    if (type && *type >= 0 && *type <= 4 && *type != v.markerType) {
+        // Desktop CClientMarker::SetMarkerType (CClientMarker.cpp:175-230): switching across
+        // marker classes recreates the marker and resets checkpoint-only properties.
+        const bool oldCheckpoint = v.markerType == 0 || v.markerType == 1;
+        const bool newCheckpoint = *type == 0 || *type == 1;
+        const bool oldSolid = v.markerType == 2 || v.markerType == 3;
+        const bool newSolid = *type == 2 || *type == 3;
+        v.markerType = *type;
+        if (!((oldCheckpoint && newCheckpoint) || (oldSolid && newSolid))) {
+            v.markerIgnoreAlpha = false;
+            v.icon = 0;
+            v.markerHasTarget = false;
+            v.markerArrowR = 255;
+            v.markerArrowG = 64;
+            v.markerArrowB = 64;
+            v.markerArrowA = 255;
+            v.markerArrowSize = v.size * 0.625f;
+        }
+    }
     if (rgba4) { v.r = rgba4[0]; v.g = rgba4[1]; v.b = rgba4[2]; v.a = rgba4[3]; }
-    if (size) v.size = *size;
-    if (icon) v.icon = *icon;
-    if (hasTarget) {
+    if (size) {
+        // Desktop CClientCheckpoint::SetSize (CClientCheckpoint.cpp:267-277) scales target arrow size.
+        if (v.size != *size && (v.markerType == 0 || v.markerType == 1))
+            v.markerArrowSize = *size * 0.625f;
+        v.size = *size;
+    }
+    const bool checkpointFamily = v.markerType == 0 || v.markerType == 1;
+    if (icon && checkpointFamily) v.icon = *icon;
+    if (hasTarget && checkpointFamily) {
         v.markerHasTarget = *hasTarget;
         if (*hasTarget && targetXYZ) {
             v.markerTargetX = targetXYZ[0];
@@ -999,6 +1024,24 @@ void UpdateMarker(uint32_t id, const int* type, const uint8_t* rgba4, const floa
             v.markerTargetZ = targetXYZ[2];
         }
     }
+}
+
+void UpdateMarkerArrow(uint32_t id, const uint8_t* rgba4, const float* size) {
+    // Desktop CMarkerRPCs::SetMarkerTargetArrowProperties (CMarkerRPCs.cpp:143-159) +
+    // CClientCheckpoint::SetTargetArrowProperties (CClientCheckpoint.cpp:402-411).
+    if (id == 0 || id == 0xFFFFFFFFu) return;
+    std::lock_guard<std::mutex> lock(g_lock);
+    auto found = g_visuals.find(id);
+    if (found == g_visuals.end() || found->second.kind != 4) return;
+    Visual& v = found->second;
+    if (v.markerType != 0 && v.markerType != 1) return;
+    if (rgba4) {
+        v.markerArrowR = rgba4[0];
+        v.markerArrowG = rgba4[1];
+        v.markerArrowB = rgba4[2];
+        v.markerArrowA = rgba4[3];
+    }
+    if (size && std::isfinite(*size)) v.markerArrowSize = *size;
 }
 
 void UpdatePickupType(uint32_t id, uint8_t type, float amount, uint8_t weapon, uint16_t ammo, uint16_t model) {

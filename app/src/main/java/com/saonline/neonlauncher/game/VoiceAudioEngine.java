@@ -39,7 +39,7 @@ final class VoiceAudioEngine {
     private boolean enabled = false;
     private int sampleRate = 16000;
     private volatile boolean capturing = false;
-    private AudioRecord activeRecorder = null;
+    private volatile AudioRecord activeRecorder = null;
     private Thread captureThread = null;
 
     VoiceAudioEngine(Context context, MicCallback callback) {
@@ -162,7 +162,7 @@ final class VoiceAudioEngine {
         final short[] buffer = new short[frameSamples];
         try {
             recorder.startRecording();
-            while (capturing) {
+            while (capturing && activeRecorder == recorder) {
                 final int read = recorder.read(buffer, 0, buffer.length);
                 if (read > 0 && micCallback != null) {
                     micCallback.onMicPcm(buffer, read);
