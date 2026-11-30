@@ -1075,6 +1075,7 @@ static const char* KindToTypeName(int kind) {
 }
 
 bool CopyElementTypeName(uint32_t id, std::string& out) {
+    if (id == 0) return false;
     std::lock_guard<std::mutex> lock(g_lock);
     if (id == g_local) {
         out = "player";
@@ -1408,6 +1409,14 @@ void NoteElementPosition(uint32_t id, float x, float y, float z) {
     found->second.x = x;
     found->second.y = y;
     found->second.z = z;
+}
+
+void NoteElementHeading(uint32_t id, float headingRad) {
+    if (!std::isfinite(headingRad)) return;
+    std::lock_guard<std::mutex> lock(g_lock);
+    auto found = g_visuals.find(id);
+    if (found == g_visuals.end()) return;
+    found->second.heading = headingRad;
 }
 
 void NoteElementHealth(uint32_t id, float health) {

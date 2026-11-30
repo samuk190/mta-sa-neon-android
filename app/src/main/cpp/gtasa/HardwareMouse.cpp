@@ -132,6 +132,10 @@ bool InstallHardwareMouse() {
     if (installed) {
         g_ready.store(true, std::memory_order_release);
     } else {
+        g_updatePads = nullptr;
+        g_pointerType = nullptr;
+        g_pointerButton = nullptr;
+        g_pointerWheel = nullptr;
         ENGINE_LOGE("Hardware mouse unavailable: GTA 2.10 input ABI did not match");
     }
     dlclose(lib);

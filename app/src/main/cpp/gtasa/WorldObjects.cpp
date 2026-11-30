@@ -288,12 +288,13 @@ void Pulse(float cameraX, float cameraY, float cameraZ) {
     std::unordered_map<uint32_t, const State*> latest;
     for (const State& s : g_states) latest[s.id] = &s;
     auto resolveBasePose = [&](uint32_t rootId, float pos[3], float rotDeg[3]) -> bool {
+        constexpr float kRadToDeg = 57.29577951308232f;
         pos[0] = pos[1] = pos[2] = 0.f;
         rotDeg[0] = rotDeg[1] = rotDeg[2] = 0.f;
         float heading = 0.f;
         if (rootId == WorldRPG::ServerWorld::LocalPlayer()) {
             WorldRPG::Game::CopyPose(pos[0], pos[1], pos[2], heading);
-            rotDeg[2] = heading;
+            rotDeg[2] = heading * kRadToDeg;
             return true;
         }
         WorldRPG::Game::LocalCarState car;
@@ -310,7 +311,6 @@ void Pulse(float cameraX, float cameraY, float cameraZ) {
         }
         auto objIt = latest.find(rootId);
         if (objIt != latest.end()) {
-            constexpr float kRadToDeg = 57.29577951308232f;
             pos[0] = objIt->second->x; pos[1] = objIt->second->y; pos[2] = objIt->second->z;
             rotDeg[0] = objIt->second->rx * kRadToDeg;
             rotDeg[1] = objIt->second->ry * kRadToDeg;
@@ -320,8 +320,26 @@ void Pulse(float cameraX, float cameraY, float cameraZ) {
         WorldRPG::ServerWorld::ActorSpawn vis;
         if (WorldRPG::ServerWorld::CopyVisual(rootId, vis)) {
             pos[0] = vis.x; pos[1] = vis.y; pos[2] = vis.z;
-            WorldRPG::Game::CopyRemotePose(rootId, pos[0], pos[1], pos[2]);
-            rotDeg[0] = vis.rotX; rotDeg[1] = vis.rotY; rotDeg[2] = vis.heading;
+            float rx = 0.f, ry = 0.f, rz = 0.f;
+            if (WorldRPG::Game::CopyRemotePose(rootId, rx, ry, rz)) {
+                pos[0] = rx; pos[1] = ry; pos[2] = rz;
+            }
+            int scriptModel = 0;
+            float liveHeadingRad = 0.f;
+            bool scriptFrozen = false;
+            float vx = 0.f, vy = 0.f, vz = 0.f;
+            if (WorldRPG::Game::CopyScriptPedFacts(rootId, scriptModel, liveHeadingRad, scriptFrozen) ||
+                WorldRPG::Game::CopyRemotePedMotion(rootId, liveHeadingRad, vx, vy, vz)) {
+                rotDeg[2] = liveHeadingRad * kRadToDeg;
+            } else if (vis.kind == 2) {
+                rotDeg[0] = vis.rotX;
+                rotDeg[1] = vis.rotY;
+                rotDeg[2] = vis.heading * kRadToDeg;
+            } else {
+                rotDeg[0] = vis.rotX * kRadToDeg;
+                rotDeg[1] = vis.rotY * kRadToDeg;
+                rotDeg[2] = vis.heading * kRadToDeg;
+            }
             return true;
         }
         return WorldRPG::ServerWorld::ElementPose(rootId, pos[0], pos[1], pos[2]);

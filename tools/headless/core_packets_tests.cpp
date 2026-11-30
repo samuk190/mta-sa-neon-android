@@ -2845,6 +2845,115 @@ void TestConcurrencyAndLeakAuditFixes() {
     Check(!Net::SendGamePacket(dummy, true), "SendGamePacket returns false without active joined transport");
 }
 
+void TestSyncParityAndAttachedRotationFixes() {
+    // 1. ServerWorld::CopyElementTypeName(0) must return false even when disconnected (g_local == 0).
+    {
+        ServerWorld::ResetSession();
+        std::string typeName = "sentinel";
+        Check(!ServerWorld::CopyElementTypeName(0, typeName),
+              "CopyElementTypeName(0) returns false when LocalPlayer is 0");
+        ServerWorld::SetLocalPlayer(10);
+        Check(!ServerWorld::CopyElementTypeName(0, typeName),
+              "CopyElementTypeName(0) returns false when LocalPlayer is set");
+        Check(ServerWorld::CopyElementTypeName(10, typeName) && typeName == "player",
+              "CopyElementTypeName(local) returns player");
+    }
+
+    // 2. LIGHTSYNC must gate NotePlayerPing behind CanUpdateSync (desktop CNetAPI::ReadLightweightSync).
+    {
+        Fixture f;
+        ServerWorld::SetLocalPlayer(10);
+        ServerWorld::NotePlayerSkin(20, 7);
+        ServerWorld::NotePlayerSkin(22, 11);
+        ServerWorld::SetSyncTimeContext(22, 5);
+        ServerWorld::NotePlayerPing(22, 77);
+
+        Pkt p(PktId::Lightsync);
+        p.Id(20).U8(0).Compressed(42, 2).Bit(false).Bit(false);
+        p.Id(22).U8(4).Compressed(99, 2).Bit(false).Bit(false);  // stale context 4 != 5
+        Check(f.Send(p), "LIGHTSYNC ping/context gating packet decoded");
+        Check(ServerWorld::PlayerPing(20) == 42, "LIGHTSYNC records ping when CanUpdateSync passes");
+        Check(ServerWorld::PlayerPing(22) == 77, "LIGHTSYNC keeps old ping when CanUpdateSync rejects stale entry");
+    }
+
+    // 3. RETURN_SYNC must reject non-finite Z / rotation values without overwriting prior record.
+    {
+        Fixture f;
+        Pkt validRs(PktId::ReturnSync);
+        validRs.Bit(false).Pos(12.0f, 34.0f, 5.0f);
+        Check(f.Send(validRs), "RETURN_SYNC valid on-foot accepted");
+
+        const float qnan = std::numeric_limits<float>::quiet_NaN();
+        Pkt nanRs(PktId::ReturnSync);
+        nanRs.Bit(false).Pos(1.0f, 2.0f, qnan);
+        Check(!f.Send(nanRs), "RETURN_SYNC with NaN Z rejected");
+        const auto after = CorePackets::LastReturnSyncRecord();
+        Check(after.valid && Near(after.x, 12.0, 0.25) && Near(after.z, 5.0, 0.25),
+              "RETURN_SYNC NaN did not overwrite prior valid record");
+    }
+
+    // 4. Attached-element position/rotation/matrix must convert parent heading from radians to degrees.
+    {
+        Fixture f;
+        ServerWorld::SetLocalPlayer(10);
+        // Spawn remote player 30 at (10, 20, 3) with heading 90 deg via PLAYER_SPAWN (38).
+        Pkt spawn(PktId::PlayerSpawn);
+        spawn.Id(30)
+            .U8(0)  // flags
+            .F32(10.f).F32(20.f).F32(3.f)
+            .F32(90.f)   // degrees -> converted to pi/2 rad
+            .U16(7)      // skin
+            .U8(0)       // interior
+            .U16(0)      // dimension
+            .Id(0xFFFFFFFFu)  // team
+            .U8(1);      // sync time context
+        Check(f.Send(spawn), "PLAYER_SPAWN remote player at 90 deg accepted");
+
+        // Register vehicle 40 and attach it at local offset (2, 0, 0) to remote player 30.
+        ServerWorld::NoteVehicle(40, 411);
+        f.Lua(
+            "local remote = nil\n"
+            "for _, p in ipairs(getElementsByType('player')) do\n"
+            "  if p ~= localPlayer then remote = p end\n"
+            "end\n"
+            "assert(remote, 'remote player found')\n"
+            "local veh = getElementsByType('vehicle')[1]\n"
+            "assert(veh, 'vehicle found')\n"
+            "assert(attachElements(veh, remote, 2, 0, 0, 0, 0, 0), 'attachElements succeeded')\n"
+            "local rx, ry, rz = getElementRotation(veh)\n"
+            "assert(math.abs(rz - 90) < 0.5, 'attached rotZ expected ~90 deg, got ' .. tostring(rz))\n"
+            "local x, y, z = getElementPosition(veh)\n"
+            "assert(math.abs(x - 10) < 0.1 and math.abs(y - 22) < 0.1 and math.abs(z - 3) < 0.1,\n"
+            "       string.format('attached pos expected (10,22,3), got (%.3f,%.3f,%.3f)', x, y, z))\n"
+            "local m = getElementMatrix(veh)\n"
+            "assert(m and math.abs(m[4][1] - 10) < 0.1 and math.abs(m[4][2] - 22) < 0.1,\n"
+            "       'attached matrix pos expected (10,22)')\n");
+    }
+
+    // 5. Element RPC NaN validation: SetElementHealth, SetElementVelocity, SetElementInterior (atomic), SetPedAnimationSpeed.
+    {
+        Fixture f;
+        ServerWorld::SetLocalPlayer(10);
+        ServerWorld::NoteVehicle(500, 411);
+        ServerWorld::NoteElementInterior(10, 2);
+        const float qnan = std::numeric_limits<float>::quiet_NaN();
+
+        Pkt nanVel(PktId::LuaElementRpc);
+        nanVel.U8(MtaIds::Rpc::SetElementVelocity).Id(500).F32(qnan).F32(0.f).F32(0.f);
+        Check(!f.Send(nanVel), "SET_ELEMENT_VELOCITY with NaN rejected");
+
+        Pkt nanHp(PktId::LuaElementRpc);
+        nanHp.U8(MtaIds::Rpc::SetElementHealth).Id(10).F32(qnan).U8(1);
+        Check(!f.Send(nanHp), "SET_ELEMENT_HEALTH with NaN rejected");
+
+        Pkt nanInt(PktId::LuaElementRpc);
+        nanInt.U8(MtaIds::Rpc::SetElementInterior).Id(10).U8(7).U8(1).F32(qnan).F32(0.f).F32(0.f);
+        Check(!f.Send(nanInt), "SET_ELEMENT_INTERIOR with NaN position rejected");
+        Check(ServerWorld::InteriorOf(10) == 2,
+              "SET_ELEMENT_INTERIOR with NaN position did not mutate interior");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -2871,6 +2980,7 @@ int main() {
     TestLargeEntityAddAndCjClothes();
     TestCodeReviewAndSyncParityFixes();
     TestConcurrencyAndLeakAuditFixes();
+    TestSyncParityAndAttachedRotationFixes();
     std::printf("core_packets_tests: %u checks passed\n", checks);
     return 0;
 }

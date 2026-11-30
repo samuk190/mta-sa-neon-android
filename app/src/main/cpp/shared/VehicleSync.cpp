@@ -49,9 +49,11 @@ bool ReadVelocity(Reader& r, Vec3& out) {
     }
     float module = 0.0f;
     VS_TRY(r.Read(module));
+    if (!std::isfinite(module)) return false;
     Vec3 dir;
     VS_TRY(ReadNormVector(r, dir));
     out = Vec3{dir.x * module, dir.y * module, dir.z * module};
+    if (!std::isfinite(out.x) || !std::isfinite(out.y) || !std::isfinite(out.z)) return false;
     return true;
 }
 

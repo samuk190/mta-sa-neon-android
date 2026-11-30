@@ -313,8 +313,9 @@ bool HandleLightSync(const uint8_t* body, size_t length, size_t bits) {
             }
         }
         if (!ServerWorld::IsKnownPlayer(playerId) || playerId == ServerWorld::LocalPlayer()) continue;
-        ServerWorld::NotePlayerPing(playerId, static_cast<uint16_t>(latency));
+        // CNetAPI::ReadLightweightSync (CNetAPI.cpp:2182-2190): gate on CanUpdateSync before SetPing.
         if (!ServerWorld::CanUpdateSync(playerId, syncContext)) continue;
+        ServerWorld::NotePlayerPing(playerId, static_cast<uint16_t>(latency));
 
         if (readHealth) {
             ServerWorld::NotePlayerSeen(playerId);
@@ -1427,8 +1428,10 @@ bool HandleReturnSync(const uint8_t* body, size_t length, size_t bits) {
     float x = 0.0f, y = 0.0f, z = 0.0f;
     float rx = 0.0f, ry = 0.0f, rz = 0.0f;
     if (!Entity::ReadPosition(reader, x, y, z)) return false;
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return false;
     if (inVehicle) {
         if (!Entity::ReadRotationDegrees(reader, rx, ry, rz)) return false;
+        if (!std::isfinite(rx) || !std::isfinite(ry) || !std::isfinite(rz)) return false;
     }
 
     {

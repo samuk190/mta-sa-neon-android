@@ -258,6 +258,79 @@ void ConvertEulerZXYToOrder(const char* order, float& rx, float& ry, float& rz) 
     }
 }
 
+// Resolves an unattached root element's world position and Euler ZXY rotation in degrees
+// for ServerWorld::ResolveAttachedTransform (which expects degrees in rotDeg).
+bool CopyAttachedRootTransform(uint32_t rootId, float pos[3], float rotDeg[3]) {
+    constexpr float kRadToDeg = 57.29577951308232f;
+    pos[0] = pos[1] = pos[2] = 0.f;
+    rotDeg[0] = rotDeg[1] = rotDeg[2] = 0.f;
+    Game::LocalCarState c;
+    if (Game::CopyLocalCar(c) && c.vehicleId == rootId) {
+        pos[0] = c.x; pos[1] = c.y; pos[2] = c.z;
+        rotDeg[0] = c.rotX; rotDeg[1] = c.rotY; rotDeg[2] = c.rotZ;
+        return true;
+    }
+    Game::HostedCar t;
+    if (Game::CopyTrafficVehicleState(rootId, t)) {
+        pos[0] = t.x; pos[1] = t.y; pos[2] = t.z;
+        rotDeg[0] = t.rotX; rotDeg[1] = t.rotY; rotDeg[2] = t.rotZ;
+        return true;
+    }
+    float objPos[3] = {}, objRotRad[3] = {}, objScale[3] = {};
+    bool moving = false;
+    if (CopyObjectState(rootId, objPos, objRotRad, objScale, moving)) {
+        pos[0] = objPos[0]; pos[1] = objPos[1]; pos[2] = objPos[2];
+        rotDeg[0] = objRotRad[0] * kRadToDeg;
+        rotDeg[1] = objRotRad[1] * kRadToDeg;
+        rotDeg[2] = objRotRad[2] * kRadToDeg;
+        return true;
+    }
+    if (rootId == ServerWorld::LocalPlayer()) {
+        float hRad = 0.f;
+        Game::CopyPose(pos[0], pos[1], pos[2], hRad);
+        rotDeg[2] = Wrap360(hRad * kRadToDeg);
+        return true;
+    }
+    auto overlayRemotePose = [&](uint32_t id) {
+        float rx = 0.f, ry = 0.f, rz = 0.f;
+        if (Game::CopyRemotePose(id, rx, ry, rz)) {
+            pos[0] = rx; pos[1] = ry; pos[2] = rz;
+        }
+    };
+    ServerWorld::ActorSpawn vis;
+    if (ServerWorld::CopyVisual(rootId, vis)) {
+        pos[0] = vis.x; pos[1] = vis.y; pos[2] = vis.z;
+        overlayRemotePose(rootId);
+        float hDeg = 0.f;
+        if (HeadingOf(rootId, hDeg)) {
+            VehicleTilt(rootId, rotDeg[0], rotDeg[1]);
+            rotDeg[2] = hDeg;
+        } else if (vis.kind == 2) {
+            rotDeg[0] = vis.rotX;
+            rotDeg[1] = vis.rotY;
+            rotDeg[2] = Wrap360(vis.heading * kRadToDeg);
+        } else {
+            rotDeg[0] = vis.rotX * kRadToDeg;
+            rotDeg[1] = vis.rotY * kRadToDeg;
+            rotDeg[2] = Wrap360(vis.heading * kRadToDeg);
+        }
+        return true;
+    }
+    float zHeading = 0.f;
+    if (HeadingOf(rootId, zHeading)) {
+        rotDeg[2] = zHeading;
+        VehicleTilt(rootId, rotDeg[0], rotDeg[1]);
+        ServerWorld::ElementPose(rootId, pos[0], pos[1], pos[2]);
+        overlayRemotePose(rootId);
+        return true;
+    }
+    if (ServerWorld::ElementPose(rootId, pos[0], pos[1], pos[2])) {
+        overlayRemotePose(rootId);
+        return true;
+    }
+    return false;
+}
+
 int l_getElementRotation(lua_State* L) {
     const uint32_t id = ElementIdOf(L, 1);
     const char* order = "default";
@@ -280,55 +353,7 @@ int l_getElementRotation(lua_State* L) {
         return 3;
     };
     float attPos[3] = {}, attRot[3] = {};
-    if (id != 0 && ServerWorld::ResolveAttachedTransform(
-            id,
-            [](uint32_t rootId, float pos[3], float rotDeg[3]) -> bool {
-                pos[0] = pos[1] = pos[2] = 0.f;
-                rotDeg[0] = rotDeg[1] = rotDeg[2] = 0.f;
-                Game::LocalCarState c;
-                if (Game::CopyLocalCar(c) && c.vehicleId == rootId) {
-                    pos[0] = c.x; pos[1] = c.y; pos[2] = c.z;
-                    rotDeg[0] = c.rotX; rotDeg[1] = c.rotY; rotDeg[2] = c.rotZ;
-                    return true;
-                }
-                Game::HostedCar t;
-                if (Game::CopyTrafficVehicleState(rootId, t)) {
-                    pos[0] = t.x; pos[1] = t.y; pos[2] = t.z;
-                    rotDeg[0] = t.rotX; rotDeg[1] = t.rotY; rotDeg[2] = t.rotZ;
-                    return true;
-                }
-                float objPos[3] = {}, objRotRad[3] = {}, objScale[3] = {};
-                bool moving = false;
-                if (CopyObjectState(rootId, objPos, objRotRad, objScale, moving)) {
-                    constexpr float kRadToDeg = 57.29577951308232f;
-                    pos[0] = objPos[0]; pos[1] = objPos[1]; pos[2] = objPos[2];
-                    rotDeg[0] = objRotRad[0] * kRadToDeg;
-                    rotDeg[1] = objRotRad[1] * kRadToDeg;
-                    rotDeg[2] = objRotRad[2] * kRadToDeg;
-                    return true;
-                }
-                float zHeading = 0.f;
-                if (rootId == ServerWorld::LocalPlayer()) {
-                    Game::CopyPose(pos[0], pos[1], pos[2], zHeading);
-                    rotDeg[2] = zHeading;
-                    return true;
-                }
-                ServerWorld::ActorSpawn vis;
-                if (ServerWorld::CopyVisual(rootId, vis)) {
-                    pos[0] = vis.x; pos[1] = vis.y; pos[2] = vis.z;
-                    Game::CopyRemotePose(rootId, pos[0], pos[1], pos[2]);
-                    rotDeg[0] = vis.rotX; rotDeg[1] = vis.rotY; rotDeg[2] = vis.heading;
-                    return true;
-                }
-                if (HeadingOf(rootId, zHeading)) {
-                    rotDeg[2] = zHeading;
-                    VehicleTilt(rootId, rotDeg[0], rotDeg[1]);
-                    ServerWorld::ElementPose(rootId, pos[0], pos[1], pos[2]);
-                    return true;
-                }
-                return false;
-            },
-            attPos, attRot)) {
+    if (id != 0 && ServerWorld::ResolveAttachedTransform(id, CopyAttachedRootTransform, attPos, attRot)) {
         return pushRot(attRot[0], attRot[1], attRot[2]);
     }
     Game::LocalCarState car;
@@ -385,48 +410,7 @@ int l_getElementMatrix(lua_State* L) {
     float rx = 0.f, ry = 0.f, degrees = 0.f;
     bool havePose = false;
     float attPos[3] = {}, attRot[3] = {};
-    if (id != 0 && ServerWorld::ResolveAttachedTransform(
-            id,
-            [](uint32_t rootId, float pos[3], float rotDeg[3]) -> bool {
-                pos[0] = pos[1] = pos[2] = 0.f;
-                rotDeg[0] = rotDeg[1] = rotDeg[2] = 0.f;
-                Game::LocalCarState c;
-                if (Game::CopyLocalCar(c) && c.vehicleId == rootId) {
-                    pos[0] = c.x; pos[1] = c.y; pos[2] = c.z;
-                    rotDeg[0] = c.rotX; rotDeg[1] = c.rotY; rotDeg[2] = c.rotZ;
-                    return true;
-                }
-                Game::HostedCar t;
-                if (Game::CopyTrafficVehicleState(rootId, t)) {
-                    pos[0] = t.x; pos[1] = t.y; pos[2] = t.z;
-                    rotDeg[0] = t.rotX; rotDeg[1] = t.rotY; rotDeg[2] = t.rotZ;
-                    return true;
-                }
-                float objPos[3] = {}, objRotRad[3] = {}, objScale[3] = {};
-                bool moving = false;
-                if (CopyObjectState(rootId, objPos, objRotRad, objScale, moving)) {
-                    constexpr float kRadToDeg = 57.29577951308232f;
-                    pos[0] = objPos[0]; pos[1] = objPos[1]; pos[2] = objPos[2];
-                    rotDeg[0] = objRotRad[0] * kRadToDeg;
-                    rotDeg[1] = objRotRad[1] * kRadToDeg;
-                    rotDeg[2] = objRotRad[2] * kRadToDeg;
-                    return true;
-                }
-                if (rootId == ServerWorld::LocalPlayer()) {
-                    float h = 0.f;
-                    Game::CopyPose(pos[0], pos[1], pos[2], h);
-                    rotDeg[2] = h * 57.29577951308232f;
-                    return true;
-                }
-                if (ServerWorld::ElementPose(rootId, pos[0], pos[1], pos[2])) {
-                    float h = 0.f;
-                    if (HeadingOf(rootId, h)) rotDeg[2] = h;
-                    VehicleTilt(rootId, rotDeg[0], rotDeg[1]);
-                    return true;
-                }
-                return false;
-            },
-            attPos, attRot)) {
+    if (id != 0 && ServerWorld::ResolveAttachedTransform(id, CopyAttachedRootTransform, attPos, attRot)) {
         x = attPos[0]; y = attPos[1]; z = attPos[2];
         rx = attRot[0]; ry = attRot[1]; degrees = attRot[2];
         havePose = true;

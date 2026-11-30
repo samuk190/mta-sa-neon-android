@@ -88,8 +88,7 @@ bool FindSeatOccupant(uint32_t vehicleId, uint8_t seat, uint32_t& playerId) {
 // whether this vehicle or its sync time context is still current.
 void ApplyUnoccupied(const VehicleSync::UnoccupiedUpdate& update) {
     if (std::strcmp(ServerWorld::ElementKindName(update.vehicleId), "vehicle") != 0) return;
-    const uint8_t local = ServerWorld::SyncTimeContext(update.vehicleId);
-    if (local && update.timeContext && local != update.timeContext) return;
+    if (!ServerWorld::CanUpdateSync(update.vehicleId, update.timeContext)) return;
     const float pos[3] = {update.position.x, update.position.y, update.position.z};
     const float rot[3] = {update.rotation.x, update.rotation.y, update.rotation.z};
     ServerWorld::NoteVehiclePose(update.vehicleId, update.syncPosition, pos,

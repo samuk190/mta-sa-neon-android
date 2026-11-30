@@ -1824,13 +1824,14 @@ static int l_getElementType(lua_State* L) {
 }
 
 static bool CopyUnattachedElementTransform(uint32_t id, float pos[3], float rotDeg[3]) {
+    constexpr float kRadToDeg = 57.29577951308232f;
     pos[0] = pos[1] = pos[2] = 0.f;
     rotDeg[0] = rotDeg[1] = rotDeg[2] = 0.f;
     float heading = 0.f;
     Game::LocalCarState car;
     if (id == 0 || id == ServerWorld::LocalPlayer()) {
         Game::CopyPose(pos[0], pos[1], pos[2], heading);
-        rotDeg[2] = heading;
+        rotDeg[2] = heading * kRadToDeg;
         return true;
     }
     if (Game::CopyLocalCar(car) && car.vehicleId == id) {
@@ -1855,7 +1856,6 @@ static bool CopyUnattachedElementTransform(uint32_t id, float pos[3], float rotD
     float objPos[3] = {}, objRotRad[3] = {}, objScale[3] = {};
     bool moving = false;
     if (CopyObjectState(id, objPos, objRotRad, objScale, moving)) {
-        constexpr float kRadToDeg = 57.29577951308232f;
         pos[0] = objPos[0];
         pos[1] = objPos[1];
         pos[2] = objPos[2];
@@ -1878,26 +1878,48 @@ static bool CopyUnattachedElementTransform(uint32_t id, float pos[3], float rotD
         pos[2] = projectile.position.z;
         return true;
     }
+    auto fillRotationDeg = [&](const ServerWorld::ActorSpawn* vis) {
+        int scriptModel = 0;
+        float liveHeadingRad = 0.f;
+        bool scriptFrozen = false;
+        if (Game::CopyScriptPedFacts(id, scriptModel, liveHeadingRad, scriptFrozen)) {
+            rotDeg[2] = liveHeadingRad * kRadToDeg;
+            return;
+        }
+        float vx = 0.f, vy = 0.f, vz = 0.f;
+        if (Game::CopyRemotePedMotion(id, liveHeadingRad, vx, vy, vz)) {
+            rotDeg[2] = liveHeadingRad * kRadToDeg;
+            return;
+        }
+        if (!vis) return;
+        if (vis->kind == 2) {
+            rotDeg[0] = vis->rotX;
+            rotDeg[1] = vis->rotY;
+            rotDeg[2] = vis->heading * kRadToDeg;
+        } else {
+            rotDeg[0] = vis->rotX * kRadToDeg;
+            rotDeg[1] = vis->rotY * kRadToDeg;
+            rotDeg[2] = vis->heading * kRadToDeg;
+        }
+    };
     ServerWorld::ActorSpawn vis;
     const bool hasVisual = ServerWorld::CopyVisual(id, vis);
     if (Game::CopyRemotePose(id, pos[0], pos[1], pos[2])) {
-        if (hasVisual) {
-            rotDeg[0] = vis.rotX;
-            rotDeg[1] = vis.rotY;
-            rotDeg[2] = vis.heading;
-        }
+        fillRotationDeg(hasVisual ? &vis : nullptr);
         return true;
     }
     if (hasVisual) {
         pos[0] = vis.x;
         pos[1] = vis.y;
         pos[2] = vis.z;
-        rotDeg[0] = vis.rotX;
-        rotDeg[1] = vis.rotY;
-        rotDeg[2] = vis.heading;
+        fillRotationDeg(&vis);
         return true;
     }
-    return ServerWorld::ElementPose(id, pos[0], pos[1], pos[2]);
+    if (ServerWorld::ElementPose(id, pos[0], pos[1], pos[2])) {
+        fillRotationDeg(nullptr);
+        return true;
+    }
+    return false;
 }
 
 static int l_getElementPosition(lua_State* L) {

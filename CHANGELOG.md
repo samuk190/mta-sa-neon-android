@@ -8,6 +8,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed — Attached-transform unit parity, sync validation & post-review regression fixes (2026-11-30)
+
+- **Attached-element rotation & position parity (`CMatrix::SetRotation` / `CClientEntity::DoAttaching`)** (`gtasa/WorldObjects.cpp`, `shared/LuaFieldApi.cpp`, `shared/LuaVMStub.cpp`, `shared/ServerWorld.{h,cpp}`, `shared/PacketHandler.cpp`):
+  - Fixed radians-treated-as-degrees bugs in attached-root transform resolution (`WorldObjects::Pulse`, `l_getElementRotation`, `l_getElementMatrix`, `CopyUnattachedElementTransform`) for local player, remote/script peds, vehicles, objects, and buildings; guarded `Game::CopyRemotePose` overlays with temporary variables so a `false` return never zeroes `pos`.
+  - Added `ServerWorld::NoteElementHeading` and wired it into `HandlePlayerSpawn` (`CPacketHandler.cpp:1196-1273`), `HandlePlayerPureSync` (`CNetAPI.cpp:830-1021`), `HandlePedSync` (`CPedSync.cpp:360-460`), and `Rpc::SetPedRotation` (`CPedRPCs.cpp:62-90`) so streamed-out/headless element rotations stay current.
+- **Multiplayer sync parity & wire NaN hardening** (`shared/CorePackets.cpp`, `shared/PacketHandler.cpp`, `shared/VehicleSync.cpp`, `gtasa/RemoteVehicle.cpp`):
+  - Moved `ServerWorld::NotePlayerPing` behind `CanUpdateSync` in `CorePackets::HandleLightSync` to match desktop `CNetAPI::ReadLightweightSync` (`CNetAPI.cpp:2182-2190`).
+  - Unified `RemoteVehicle::ApplyUnoccupied` on `ServerWorld::CanUpdateSync` (`CUnoccupiedVehicleSync.cpp:178-208`).
+  - Added `std::isfinite` checks on wire floats in `HandleReturnSync`, `VehicleSync::ReadVelocity`, `HandlePlayerSpawn`, and element RPCs (`SetElementVelocity`, `SetVehicleTurnSpeed`, `SetElementHealth`, atomic `SetElementInterior`, `SetPedAnimationProgress`/`Speed`).
+- **Code-review regression fixes** (`gtasa/GameHeap.cpp`, `gtasa/GameEngine.cpp`, `gtasa/HardwareMouse.cpp`, `shared/ServerWorld.cpp`):
+  - Restored `GameHeap::InArena` to `[g_base, g_base + g_size)` while keeping the `kHeaderBytes` lower-bound check in `ValidArenaUserPtr` so pointers in the arena header zone are trapped instead of forwarded to libc `free`/`malloc_usable_size`.
+  - Added `RemotePed::clothesTouchedMask` so pre-spawn `NotePedClothes`/`NoteRemoteClothes` updates seed from `ENTITY_ADD` spawn clothes and are not overwritten when `ApplyPedSpawnRecord` runs later.
+  - Cleared `HardwareMouse` function pointers on init failure before `dlclose(lib)`, and guarded `ServerWorld::CopyElementTypeName(0)` when disconnected (`g_local == 0`).
+
 ### Fixed — JNI null-pointer/exception safety & ARMv7/ARM64 hook/alignment hardening (2026-11-30)
 
 - **JNI bridges (`jni/JNI_OnLoad.cpp`, `jni/JNI_HUD.cpp`, `net/QuicGameClient.cpp`)**:

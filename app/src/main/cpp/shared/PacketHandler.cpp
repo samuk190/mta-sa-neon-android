@@ -331,6 +331,7 @@ bool HandleLuaElementRPC(const uint8_t* body, size_t length, size_t bits) {
             // CElementRPCs.cpp:172-214 and CVehicleRPCs.cpp:124-137.
             float x = 0, y = 0, z = 0;
             if (!reader.Read(x) || !reader.Read(y) || !reader.Read(z)) return false;
+            if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return false;
             if (vehicleLike) WorldRPG::Game::RpcSetVehicleVelocity(id, x, y, z, func == Rpc::SetVehicleTurnSpeed);
             else logUnported("native velocity is unavailable for this element");
             return true;
@@ -378,6 +379,7 @@ bool HandleLuaElementRPC(const uint8_t* body, size_t length, size_t bits) {
             float health = 0;
             uint8_t context = 0;
             if (!reader.Read(health) || !reader.Read(context)) return false;
+            if (!std::isfinite(health)) return false;
             WorldRPG::ServerWorld::SetSyncTimeContext(id, context);
             if (!pedLike) {
                 if (kind && std::strcmp(kind, "vehicle") == 0) {
@@ -470,6 +472,7 @@ bool HandleLuaElementRPC(const uint8_t* body, size_t length, size_t bits) {
             float heading = 0;
             uint8_t context = 0;
             if (!WorldRPG::Entity::PedWire::ReadAngle16(reader, heading) || !reader.Read(context)) return false;
+            if (pedLike) WorldRPG::ServerWorld::NoteElementHeading(id, heading);
             WorldRPG::Game::RpcSetRotation(id, heading);
             if (pedLike) WorldRPG::ServerWorld::SetSyncTimeContext(id, context);
             return true;
@@ -515,6 +518,7 @@ bool HandleLuaElementRPC(const uint8_t* body, size_t length, size_t bits) {
             if(kind && std::strcmp(kind,"colshape")==0) {
                 float x=0,y=0,z=0;
                 if(setPosition==1 && (!reader.Read(x)||!reader.Read(y)||!reader.Read(z))) return false;
+                if(setPosition==1 && (!std::isfinite(x)||!std::isfinite(y)||!std::isfinite(z))) return false;
                 WorldRPG::ServerWorld::NoteElementInterior(id,interior);
                 if(setPosition==1) WorldRPG::ServerWorld::NoteElementPosition(id,x,y,z);
                 return true;
@@ -522,6 +526,7 @@ bool HandleLuaElementRPC(const uint8_t* body, size_t length, size_t bits) {
             if (!pedLike) {
                 float x=0,y=0,z=0;
                 if(setPosition==1 && (!reader.Read(x)||!reader.Read(y)||!reader.Read(z))) return false;
+                if(setPosition==1 && (!std::isfinite(x)||!std::isfinite(y)||!std::isfinite(z))) return false;
                 WorldRPG::ServerWorld::NoteElementInterior(id,interior);
                 if(setPosition==1) {
                     WorldRPG::ServerWorld::NoteElementPosition(id,x,y,z);
@@ -529,11 +534,14 @@ bool HandleLuaElementRPC(const uint8_t* body, size_t length, size_t bits) {
                 }
                 logUnported("native interior on a non-ped element not ported; client area stored"); return true;
             }
+            float x = 0, y = 0, z = 0;
+            if (setPosition == 1) {
+                if (!reader.Read(x) || !reader.Read(y) || !reader.Read(z)) return false;
+                if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return false;
+            }
             WorldRPG::ServerWorld::NoteElementInterior(id, interior);
             WorldRPG::Game::RpcSetInterior(id, interior);
             if (setPosition == 1) {
-                float x = 0, y = 0, z = 0;
-                if (!reader.Read(x) || !reader.Read(y) || !reader.Read(z)) return false;
                 WorldRPG::ServerWorld::NoteElementPosition(id, x, y, z);
                 WorldRPG::Game::RpcSetPosition(id, x, y, z);
             }
@@ -625,7 +633,7 @@ bool HandleLuaElementRPC(const uint8_t* body, size_t length, size_t bits) {
                 }
                 return true;
             }
-            if (!reader.Read(op.value)) return false;
+            if (!reader.Read(op.value) || !std::isfinite(op.value)) return false;
             op.kind = func == Rpc::SetPedAnimationProgress ? WorldRPG::Game::PedRpcOp::Kind::AnimationProgress
                                                            : WorldRPG::Game::PedRpcOp::Kind::AnimationSpeed;
             WorldRPG::Game::QueuePedRpc(id, op);
@@ -895,6 +903,9 @@ bool HandlePlayerSpawn(const uint8_t* body, size_t length, size_t bits) {
         !reader.Read(x) || !reader.Read(y) || !reader.Read(z) || !reader.Read(rotation)) {
         return false;
     }
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) || !std::isfinite(rotation)) {
+        return false;
+    }
     uint16_t skin = 7;
     const bool haveSkin = reader.Read(skin);
     if (haveSkin && skin > 312) skin = 7;
@@ -943,6 +954,7 @@ bool HandlePlayerSpawn(const uint8_t* body, size_t length, size_t bits) {
     WorldRPG::Game::RpcSetFrozen(playerId, false);
     float heading = rotation;
     if (std::fabs(heading) > 6.5f) heading = heading * 3.14159265f / 180.f;
+    WorldRPG::ServerWorld::NoteElementHeading(playerId, heading);
     if (mine) {
         WorldRPG::Net::ClearVehicleInOutPending();
         if (haveDimension) {
@@ -1124,6 +1136,7 @@ bool HandlePlayerPureSync(const uint8_t* body, size_t length, size_t bits) {
         WorldRPG::ServerWorld::NotePlayerSeen(id);
         WorldRPG::ServerWorld::NotePlayerPing(id, latency);
         WorldRPG::ServerWorld::NoteElementPosition(id, x, y, z);
+        WorldRPG::ServerWorld::NoteElementHeading(id, heading);
         WorldRPG::ServerWorld::NoteElementHealth(id, health);
         WorldRPG::Script::NotePedArmor(id, armor);
         WorldRPG::PedQueries::SyncFlags(id, inWater, onGround, hasJetPack, ducked, choking, onFire,
@@ -1290,6 +1303,9 @@ bool HandlePedSync(const uint8_t* body, size_t length, size_t bits) {
         if (!PedSyncState::IsHosted(id)) {
             if (hasPosition) {
                 WorldRPG::ServerWorld::NoteElementPosition(id, x, y, z);
+            }
+            if (ucFlags & 0x02) {
+                WorldRPG::ServerWorld::NoteElementHeading(id, heading);
             }
             if (ucFlags & 0x07) {
                 const float position[3] = {x, y, z};

@@ -432,6 +432,7 @@ struct RemotePed {
     // CClientPlayerClothes from ENTITY_ADD / PLAYER_CLOTHES (CPacketHandler.cpp 4085-4109, 5160-5195)
     // and REMOVE_PED_CLOTHES (CPedRPCs.cpp 110-125). Starts at desktop DefaultClothes (CClientPed.cpp 742).
     PedClothesState clothes = DefaultCjClothes();
+    uint32_t clothesTouchedMask = 0;
     bool clothesDirty = true;
     uint32_t clothesGen = 0;
     int clothesWaitFrames = 0;
@@ -3211,11 +3212,17 @@ static void ApplyPedSpawnRecord(uint32_t id, RemotePed& live) {
         if (!live.collisionsChanged) live.collisions = spawn.collisions;
         // CClientPlayerClothes from ENTITY_ADD case PED (CPacketHandler.cpp 4085-4109).
         if (!spawn.clothes.empty()) {
-            for (const auto& item : spawn.clothes)
-                SetClothesSlot(live.clothes, item.type, item.texture.c_str(), item.model.c_str(), false);
-            live.clothesDirty = true;
-            ++live.clothesGen;
-            live.clothesWaitFrames = 0;
+            bool applied = false;
+            for (const auto& item : spawn.clothes) {
+                if (item.type < PlayerClothesTable::kSlots && (live.clothesTouchedMask & (1u << item.type)) != 0)
+                    continue;
+                applied = SetClothesSlot(live.clothes, item.type, item.texture.c_str(), item.model.c_str(), false) || applied;
+            }
+            if (applied) {
+                live.clothesDirty = true;
+                ++live.clothesGen;
+                live.clothesWaitFrames = 0;
+            }
         }
         auto& queue = g_pedRpcOps[id];
         if (!live.hasAnimCache && spawn.animation.present && !spawn.animation.block.empty() && !spawn.animation.name.empty()) {
@@ -5753,9 +5760,16 @@ bool NotePedClothes(uint32_t id, const char* texture, const char* model, int typ
         g_localClothesWaitFrames = 0;
         return true;
     }
+    WorldRPG::Entity::PedSpawn spawn;
+    const bool hasSpawn = ServerWorld::CopyPedSpawn(id, spawn);
     std::lock_guard<std::mutex> lock(g_remoteMutex);
     RemotePed& ped = g_remotePeds[id];
+    if (!ped.spawnApplied && ped.clothesTouchedMask == 0 && hasSpawn && !spawn.clothes.empty()) {
+        for (const auto& item : spawn.clothes)
+            SetClothesSlot(ped.clothes, item.type, item.texture.c_str(), item.model.c_str(), false);
+    }
     if (!SetClothesSlot(ped.clothes, type, texture, model, remove)) return false;
+    ped.clothesTouchedMask |= (1u << type);
     ped.clothesDirty = true;
     ++ped.clothesGen;
     ped.clothesWaitFrames = 0;
@@ -7637,7 +7651,7 @@ void RpcSetCollisions(uint32_t id, bool enabled) {
 void NoteRemoteClothes(uint32_t id, const std::vector<WorldRPG::Entity::PedClothes>& clothes) {
     if (id == 0 || id == 0xFFFFFFFFu) return;
     // Packet_PlayerClothes (CPacketHandler.cpp:5159-5195) applies to BOTH localPlayer and remote peds/players.
-    auto applyBatch = [&](PedClothesState& state, const char* who) {
+    auto applyBatch = [&](PedClothesState& state, const char* who, uint32_t* touchedMask) {
         bool changed = false;
         for (const auto& item : clothes) {
             const bool ok = SetClothesSlot(state, item.type, item.texture.c_str(), item.model.c_str(), false);
@@ -7648,13 +7662,15 @@ void NoteRemoteClothes(uint32_t id, const std::vector<WorldRPG::Entity::PedCloth
                     static_cast<unsigned>(item.type), item.texture.c_str(), item.model.c_str(),
                     ok ? "applied" : "rejected");
             }
+            if (ok && touchedMask && item.type < PlayerClothesTable::kSlots)
+                *touchedMask |= (1u << item.type);
             changed = changed || ok;
         }
         return changed;
     };
     if (id == ServerWorld::LocalPlayer()) {
         std::lock_guard<std::mutex> lock(g_remoteMutex);
-        if (applyBatch(g_localClothes, "local")) {
+        if (applyBatch(g_localClothes, "local", nullptr)) {
             g_localClothesDirty = true;
             ++g_localClothesGen;
             g_localClothesWaitFrames = 0;
@@ -7665,16 +7681,22 @@ void NoteRemoteClothes(uint32_t id, const std::vector<WorldRPG::Entity::PedCloth
         std::lock_guard<std::mutex> lock(g_scriptMu);
         for (auto& slot : g_scriptPeds) {
             if (!slot.used || slot.drop || slot.id != id) continue;
-            if (applyBatch(slot.clothesState, "script")) {
+            if (applyBatch(slot.clothesState, "script", nullptr)) {
                 slot.clothes = true;
                 slot.clothesWaitFrames = 0;
             }
             return;
         }
     }
+    WorldRPG::Entity::PedSpawn spawn;
+    const bool hasSpawn = ServerWorld::CopyPedSpawn(id, spawn);
     std::lock_guard<std::mutex> lock(g_remoteMutex);
     RemotePed& ped = g_remotePeds[id];
-    if (applyBatch(ped.clothes, "remote")) {
+    if (!ped.spawnApplied && ped.clothesTouchedMask == 0 && hasSpawn && !spawn.clothes.empty()) {
+        for (const auto& item : spawn.clothes)
+            SetClothesSlot(ped.clothes, item.type, item.texture.c_str(), item.model.c_str(), false);
+    }
+    if (applyBatch(ped.clothes, "remote", &ped.clothesTouchedMask)) {
         ped.clothesDirty = true;
         ++ped.clothesGen;
         ped.clothesWaitFrames = 0;

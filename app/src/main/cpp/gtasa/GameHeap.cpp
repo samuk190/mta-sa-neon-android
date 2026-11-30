@@ -55,13 +55,14 @@ std::size_t g_badFrees = 0;
 bool InArena(const void* p) {
     const auto a = reinterpret_cast<std::uintptr_t>(p);
     const auto b = reinterpret_cast<std::uintptr_t>(g_base);
-    return g_base && g_size > kHeaderBytes && a >= b + kHeaderBytes && a < b + g_size;
+    return g_base && a >= b && a < b + g_size;
 }
 
 bool ValidArenaUserPtr(const void* p) {
     if (!InArena(p)) return false;
     const auto a = reinterpret_cast<std::uintptr_t>(p);
     const auto b = reinterpret_cast<std::uintptr_t>(g_base);
+    if (g_size <= kHeaderBytes || a < b + kHeaderBytes) return false;
     return ((a - b) & (alignof(Header) - 1)) == 0;
 }
 
