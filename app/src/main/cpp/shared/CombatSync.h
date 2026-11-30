@@ -81,12 +81,28 @@ struct SBulletSync {
     uint32_t victim = 0xFFFFFFFFu;
 };
 
-// WEAPON_BULLETSYNC (100): ElementID of the weapon, start, end, order u8.
+// WEAPON_BULLETSYNC (100): Server-relayed CCustomWeaponBulletSyncPacket::Write
+// (CCustomWeaponBulletSyncPacket.cpp:44-59, CNetAPI.cpp:147-159, 2368-2389):
+// [ElementID shooter][ElementID weapon][CVector start][CVector end][u8 order].
 struct SWeaponBulletSync {
+    uint32_t shooter = 0;
     uint32_t weaponElement = 0;
     uint8_t order = 0;
     float start[3] = {0.f, 0.f, 0.f};
     float end[3] = {0.f, 0.f, 0.f};
+};
+
+// SYNC_SETTINGS (99): CPacketHandler::Packet_SyncSettings (CPacketHandler.cpp:5839-5891).
+struct SyncSettings {
+    bool vehExtrapolateEnabled = false;
+    int16_t vehExtrapolateBaseMs = 0;
+    int16_t vehExtrapolateScalePercent = 0;
+    int16_t vehExtrapolateMaxMs = 0;
+    bool useAltPulseOrder = false;
+    bool allowFastSprintFix = false;
+    bool allowBadDrivebyHitboxFix = false;
+    bool allowShotgunDamageFix = false;
+    uint8_t allowMultiCommandHandlers = 1;
 };
 
 bool ReadPlayerBulletSync(WorldRPG::Net::BitStreamReader& reader, SBulletSync& out);
@@ -112,10 +128,11 @@ void RegisterVictimHealth(uint32_t id, uint8_t health, uint32_t localPlayer);
 // last SYNC_SETTINGS (99). Before any SYNC_SETTINGS arrives the default is weapon ids 22..34.
 bool WeaponUsesBulletSync(uint8_t weapon);
 
-// SYNC_SETTINGS (99), bullet weapon list. Reads uchar count, then count uchar weapon ids, and stores them as the
-// sender set (desktop CPacketHandler::Packet_SyncSettings, CPacketHandler.cpp 5839-5852). The rest of the packet
-// is not read. An incomplete list leaves the previous set intact. Thread-safe.
+// SYNC_SETTINGS (99): CPacketHandler::Packet_SyncSettings (CPacketHandler.cpp:5839-5891).
+// Reads bullet weapon list, optional vehicle extrapolation settings, misc fix flags, and
+// allowMultiCommandHandlers policy. An incomplete weapon list leaves the previous set intact. Thread-safe.
 bool ReadSyncSettingsWeapons(WorldRPG::Net::BitStreamReader& reader);
+SyncSettings CurrentSyncSettings();
 
 // Receive gate for PLAYER_BULLETSYNC (98) and WEAPON_BULLETSYNC (100). Reference CClientWeaponManager::HasWeaponBulletSync:
 // fixed weapon ids 22..34, independent of the SYNC_SETTINGS list.

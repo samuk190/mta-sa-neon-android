@@ -178,6 +178,19 @@ bool Release(uint32_t id) {
     it->second.remove = true;
     return true;
 }
+size_t DestroySatchelsByCreator(uint32_t creatorId) {
+    if (!creatorId) return 0;
+    std::lock_guard lock(mutex);
+    size_t count = 0;
+    for (auto& [id, r] : records) {
+        // WEAPONTYPE_REMOTE_SATCHEL_CHARGE == 39 (CPacketHandler.cpp:5758-5796).
+        if (!r.remove && r.request.creator == creatorId && r.request.weapon == 39) {
+            r.remove = true;
+            ++count;
+        }
+    }
+    return count;
+}
 bool SetCounter(uint32_t id, uint32_t milliseconds) {
     bool result = false;
     GameTasks::Run([&] {

@@ -8,6 +8,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed — Custom weapon bullet sync wire desync, explosion/projectile relative origins, sync settings, satchel/nick/echo validation, and DisconnectDialog lifecycle guards (2026-11-30)
+
+- **`PACKET_ID_WEAPON_BULLETSYNC` (100) 17-bit wire desync (`shared/CombatSync.{h,cpp}`, `shared/PacketHandler.cpp`)**:
+  - Updated `Combat::ReadWeaponBulletSync` to read the server-prepended 17-bit shooter `ElementID` before the custom weapon `ElementID`, start/end vectors, and order byte (`CCustomWeaponBulletSyncPacket.cpp:44-59`, `CNetAPI.cpp:147-159, 2368-2389`), fixing a 17-bit shift on every relayed server packet.
+  - Updated `HandleWeaponBulletSync` to ignore unknown or local shooter IDs before displaying remote weapon fire or firing `onClientWeaponFire`.
+- **`PACKET_ID_SYNC_SETTINGS` (99) full payload (`shared/CombatSync.{h,cpp}`, `shared/PacketHandler.cpp`)**:
+  - Extended `Combat::ReadSyncSettingsWeapons` (`CPacketHandler.cpp:5839-5891`) to also decode and store `SVehExtrapolateSettings`, `SMiscGameSettings`, and `allowMultiCommandHandlers` (accessible via `Combat::CurrentSyncSettings()` and reset in `Combat::ResetBulletSync()`).
+- **Relative origin coordinates in outbound `EXPLOSION` and `PROJECTILE` sync (`shared/CorePackets.{h,cpp}`)**:
+  - Updated `SendExplosionSync` (`CClientGame.cpp:6271-6318`) to subtract `originId`'s world position when present and write the vehicle origin bit + `blownWithoutExplosion` bit when `originId` is a vehicle.
+  - Updated `SendProjectileSync` (`CClientGame.cpp:6331-6418`) to subtract `originSourceId`'s world position when present so `HandleProjectile` does not double-offset relayed coordinates.
+- **`PLAYER_CHANGE_NICK`, `PLAYER_STATS`, `DETONATE_SATCHELS`, `DESTROY_SATCHELS`, `CONSOLE_ECHO`, and `DEBUG_ECHO` desktop parity (`shared/CorePackets.cpp`, `shared/LuaApiExtra.h`, `shared/LuaPedApi.cpp`, `gtasa/ProjectileEngine.{h,cpp}`)**:
+  - Updated `HandlePlayerChangeNick` (`CPacketHandler.cpp:1368-1458`, `CClientGame.cpp:1697-1723`) to reject out-of-range (`<1` or `>22` bytes) and invalid nicknames (`<33`, `>126`, or backtick), ignore unknown player IDs, and update matching nametag text (`SyncPlayerNametagOnNickChange`).
+  - Updated `HandlePlayerStats` (`CPacketHandler.cpp:5131-5157`) to ignore non-ped/unknown element IDs and emit a `DIAG` note when fat/muscle stats (`21`/`23`) change.
+  - Wired `HandleDetonateSatchels` and `HandleDestroySatchels` (`CPacketHandler.cpp:5758-5796`) to require compressed latency on detonate, release active satchel projectiles via `Projectiles::DestroySatchelsByCreator`, and remove `WEAPONTYPE_DETONATOR` (40) from the local player on detonation.
+  - Updated `HandleConsoleEcho` and `HandleDebugEcho` (`CPacketHandler.cpp:1549-1641`, `Config.h:72-77`) to enforce `[1..1000]` / `[1..256]` length bounds and replace control bytes `< 0x20` with `' '` (`StripControlCodes`).
+- **Android UI crash & touch guards (`game/DisconnectDialog.java`, `game/PlayerMapView.java`)**:
+  - Guarded `DisconnectDialog.show()` against finishing/destroyed activities, guarded `onPageFinished()` against empty `LocaleList`, and guarded `showNativeActions()` / `releaseWebView()` / `onPageFinished()` against late WebView callbacks after `dismiss()`.
+  - Cleared `PlayerMapView.dragging` on `MotionEvent.ACTION_CANCEL`.
+- Added Pass 7 regression tests in `tools/headless/core_packets_tests.cpp`. Not yet run on a device.
+
 ### Fixed — Weapon property RPC & MapInfo tail parity, vehicle blow/fix state, server text display, pickup/fire threading, and DX/Browser polish (2026-11-30)
 
 - **Weapon property RPC wire enum & native forwarding (`shared/ServerRpc.cpp`, `shared/LuaWeaponApi.{h,cpp}`)**:

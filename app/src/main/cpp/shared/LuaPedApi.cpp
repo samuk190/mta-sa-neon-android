@@ -4854,6 +4854,14 @@ void RpcSetPlayerNametagText(uint32_t id, const std::string& text, bool clear) {
     }
 }
 
+void SyncPlayerNametagOnNickChange(uint32_t id, const std::string& oldNick, const std::string& newNick) {
+    if (id == 0) return;
+    const auto found = g_nametags.find(id);
+    if (found != g_nametags.end() && found->second.textOverride && found->second.text == oldNick) {
+        found->second.text = newNick;
+    }
+}
+
 void RpcSetPlayerNametagColor(uint32_t id, uint8_t r, uint8_t g, uint8_t b) {
     if (id == 0) return;
     Nametag& tag = TagFor(id);

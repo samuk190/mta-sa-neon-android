@@ -165,6 +165,10 @@ public final class PlayerMapView extends View {
             lastY = event.getY(remainingPointer);
             return true;
         }
+        if (action == MotionEvent.ACTION_CANCEL) {
+            dragging = false;
+            return true;
+        }
         if (event.getPointerCount() == 1 && !scale.isInProgress()) {
             if (action == MotionEvent.ACTION_DOWN) {
                 lastX = event.getX();

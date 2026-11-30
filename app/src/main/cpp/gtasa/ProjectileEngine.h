@@ -26,6 +26,7 @@ void Pump(ResolveEntity resolve);
 uint32_t Create(const Request& request);
 bool Copy(uint32_t id, Snapshot& out);
 bool Release(uint32_t id);
+size_t DestroySatchelsByCreator(uint32_t creatorId);
 bool SetCounter(uint32_t id, uint32_t milliseconds);
 void DropOwner(const std::string& owner, uint16_t netId, uint32_t generation);
 void Reset();

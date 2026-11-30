@@ -149,8 +149,9 @@ using OutboundPacketSink = std::function<bool(uint8_t gamePacketId, const uint8_
 void SetOutboundPacketSink(OutboundPacketSink sink);
 
 // Outbound gameplay packet encoders matching desktop client wire format (bitstream 0x0030):
-// PACKET_ID_EXPLOSION (37): CClientGame::SendExplosionSync (CClientGame.cpp:6288-6317).
-bool SendExplosionSync(float x, float y, float z, uint8_t explosionType, uint32_t originId = 0x1FFFFu);
+// PACKET_ID_EXPLOSION (37): CClientGame::SendExplosionSync (CClientGame.cpp:6271-6318).
+bool SendExplosionSync(float x, float y, float z, uint8_t explosionType, uint32_t originId = 0x1FFFFu,
+                       bool blownWithoutExplosion = false);
 // PACKET_ID_PROJECTILE (39): CClientGame::ProjectileCreationHandler (CClientGame.cpp:6335-6418).
 bool SendProjectileSync(uint8_t weaponType, uint16_t model, float ox, float oy, float oz,
                         uint32_t originSourceId = 0x1FFFFu, uint32_t targetId = 0x1FFFFu,

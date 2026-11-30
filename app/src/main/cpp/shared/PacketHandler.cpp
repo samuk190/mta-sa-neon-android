@@ -1434,19 +1434,25 @@ bool HandleBulletSync(const uint8_t* body, size_t length, size_t bits) {
     return true;
 }
 
-// SYNC_SETTINGS (99). Client read: CPacketHandler::Packet_SyncSettings. Only the bullet weapon list is ported;
-// the rest of the packet (extrapolation and fix flags) is not read.
+// SYNC_SETTINGS (99). Client read: CPacketHandler::Packet_SyncSettings (CPacketHandler.cpp:5839-5891).
 bool HandleSyncSettings(const uint8_t* body, size_t length, size_t bits) {
     WorldRPG::Net::BitStreamReader reader(body, length, bits);
     WorldRPG::Combat::ReadSyncSettingsWeapons(reader);
     return true;
 }
 
-// WEAPON_BULLETSYNC (100). Client read: CNetAPI::ReadWeaponBulletsync.
+// WEAPON_BULLETSYNC (100). Client read: CNetAPI::ProcessPacket + ReadWeaponBulletsync
+// (CNetAPI.cpp:147-159, 2368-2389; CCustomWeaponBulletSyncPacket.cpp:44-59).
 bool HandleWeaponBulletSync(const uint8_t* body, size_t length, size_t bits) {
     WorldRPG::Net::BitStreamReader reader(body, length, bits);
     WorldRPG::Combat::SWeaponBulletSync shot;
     if (!WorldRPG::Combat::ReadWeaponBulletSync(reader, shot)) return true;
+    const uint32_t local = WorldRPG::ServerWorld::LocalPlayer();
+    if (shot.shooter == 0 || shot.shooter == 0xFFFFFFFFu || shot.shooter == local ||
+        !WorldRPG::ServerWorld::IsKnownPlayer(shot.shooter)) {
+        return true;
+    }
+    if (shot.weaponElement == 0 || shot.weaponElement == 0xFFFFFFFFu) return true;
     WorldRPG::Combat::ShowRemoteWeaponFire(shot.weaponElement, shot.start, shot.end);
     const uint32_t wepId = shot.weaponElement;
     const float ex = shot.end[0], ey = shot.end[1], ez = shot.end[2];

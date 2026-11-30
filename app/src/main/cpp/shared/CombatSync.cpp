@@ -89,11 +89,17 @@ constexpr uint64_t kDefaultBulletSyncWeapons = [] {
 
 // Sender set from SYNC_SETTINGS. Written on the network thread, read on the game thread.
 std::atomic<uint64_t> g_bulletSyncWeapons{kDefaultBulletSyncWeapons};
+SyncSettings g_syncSettings{};
 
 } // namespace
 
 bool WeaponUsesBulletSync(uint8_t weapon) {
     return (g_bulletSyncWeapons.load(std::memory_order_relaxed) & WeaponBit(weapon)) != 0;
+}
+
+SyncSettings CurrentSyncSettings() {
+    std::lock_guard lock(g_stateMutex);
+    return g_syncSettings;
 }
 
 bool ReadSyncSettingsWeapons(WorldRPG::Net::BitStreamReader& reader) {
@@ -106,8 +112,50 @@ bool ReadSyncSettingsWeapons(WorldRPG::Net::BitStreamReader& reader) {
         mask |= WeaponBit(weapon);
     }
     g_bulletSyncWeapons.store(mask, std::memory_order_relaxed);
+
+    // CPacketHandler::Packet_SyncSettings (CPacketHandler.cpp:5854-5891):
+    // Vehicle extrapolation settings, misc fix flags, and allowMultiCommandHandlers.
+    SyncSettings next;
+    {
+        std::lock_guard lock(g_stateMutex);
+        next = g_syncSettings;
+    }
+    uint8_t ucEnabled = 0;
+    uint16_t uBaseMs = 0, uScalePercent = 0, uMaxMs = 0;
+    if (reader.Read(ucEnabled) && reader.Read(uBaseMs) && reader.Read(uScalePercent) && reader.Read(uMaxMs)) {
+        next.vehExtrapolateEnabled = (ucEnabled != 0);
+        next.vehExtrapolateBaseMs = static_cast<int16_t>(uBaseMs);
+        next.vehExtrapolateScalePercent = static_cast<int16_t>(uScalePercent);
+        next.vehExtrapolateMaxMs = static_cast<int16_t>(uMaxMs);
+    }
+    uint8_t ucUseAltPulseOrder = 0;
+    uint8_t ucAllowFastSprintFix = 0;
+    uint8_t ucAllowBadDrivebyHitboxesFix = 0;
+    uint8_t ucAllowShotgunDamageFix = 0;
+    uint8_t allowMultiCommandHandlers = 1;
+    if (reader.GetRemainingBits() >= 8) {
+        reader.Read(ucUseAltPulseOrder);
+        reader.Read(ucAllowFastSprintFix);
+        reader.Read(ucAllowBadDrivebyHitboxesFix);
+        reader.Read(ucAllowShotgunDamageFix);
+        reader.Read(allowMultiCommandHandlers);
+        next.useAltPulseOrder = (ucUseAltPulseOrder != 0);
+        next.allowFastSprintFix = (ucAllowFastSprintFix != 0);
+        next.allowBadDrivebyHitboxFix = (ucAllowBadDrivebyHitboxesFix != 0);
+        next.allowShotgunDamageFix = (ucAllowShotgunDamageFix != 0);
+        next.allowMultiCommandHandlers = allowMultiCommandHandlers;
+    }
+    {
+        std::lock_guard lock(g_stateMutex);
+        g_syncSettings = next;
+    }
     if (g_settingsDiag++ < kMaxDiagLines)
-        COMBAT_LOGI("DIAG SYNC_SETTINGS bullet sync weapon mask=0x%llx count=%u", static_cast<unsigned long long>(mask), count);
+        COMBAT_LOGI("DIAG SYNC_SETTINGS bullet mask=0x%llx count=%u extrap=%d(%d,%d,%d) misc=%d%d%d%d multiCmd=%u",
+                    static_cast<unsigned long long>(mask), count, next.vehExtrapolateEnabled ? 1 : 0,
+                    static_cast<int>(next.vehExtrapolateBaseMs), static_cast<int>(next.vehExtrapolateScalePercent),
+                    static_cast<int>(next.vehExtrapolateMaxMs), next.useAltPulseOrder ? 1 : 0,
+                    next.allowFastSprintFix ? 1 : 0, next.allowBadDrivebyHitboxFix ? 1 : 0,
+                    next.allowShotgunDamageFix ? 1 : 0, static_cast<unsigned>(next.allowMultiCommandHandlers));
     return true;
 }
 
@@ -117,6 +165,7 @@ void ResetBulletSync() {
     g_backupUntil = {};
     g_prevBullets.clear();
     g_victimHealth.clear();
+    g_syncSettings = {};
     g_bulletSyncWeapons.store(kDefaultBulletSyncWeapons, std::memory_order_relaxed);
 }
 
@@ -182,20 +231,26 @@ bool ReadPlayerBulletSync(WorldRPG::Net::BitStreamReader& reader, SBulletSync& o
 }
 
 bool ReadWeaponBulletSync(WorldRPG::Net::BitStreamReader& reader, SWeaponBulletSync& out) {
+    // Server CCustomWeaponBulletSyncPacket::Write (CCustomWeaponBulletSyncPacket.cpp:44-59) and
+    // Client CNetAPI::ProcessPacket + ReadWeaponBulletsync (CNetAPI.cpp:147-159, 2368-2389):
+    // [ElementID shooterPlayerId][ElementID weaponId][CVector start][CVector end][uint8 order].
     const size_t bitOffset = reader.GetReadOffsetBits();
-    if (!ReadElementId(reader, out.weaponElement)) {
+    if (!ReadElementId(reader, out.shooter) || !ReadElementId(reader, out.weaponElement)) {
         if (g_weaponDiag++ < kMaxDiagLines)
-            COMBAT_LOGI("DIAG WEAPON_BULLET_SYNC element read failed bit=%zu", bitOffset);
+            COMBAT_LOGI("DIAG WEAPON_BULLET_SYNC header read failed shooter=%u element=%u bit=%zu",
+                        out.shooter, out.weaponElement, bitOffset);
         return false;
     }
     if (!ReadVector(reader, out.start) || !ReadVector(reader, out.end) || !IsFiniteVector(out.start) || !IsFiniteVector(out.end)) {
         if (g_weaponDiag++ < kMaxDiagLines)
-            COMBAT_LOGI("DIAG WEAPON_BULLET_SYNC vectors invalid element=%u bit=%zu", out.weaponElement, bitOffset);
+            COMBAT_LOGI("DIAG WEAPON_BULLET_SYNC vectors invalid shooter=%u element=%u bit=%zu",
+                        out.shooter, out.weaponElement, bitOffset);
         return false;
     }
     if (!reader.Read(out.order)) {
         if (g_weaponDiag++ < kMaxDiagLines)
-            COMBAT_LOGI("DIAG WEAPON_BULLET_SYNC order read failed element=%u bit=%zu", out.weaponElement, bitOffset);
+            COMBAT_LOGI("DIAG WEAPON_BULLET_SYNC order read failed shooter=%u element=%u bit=%zu",
+                        out.shooter, out.weaponElement, bitOffset);
         return false;
     }
     return true;

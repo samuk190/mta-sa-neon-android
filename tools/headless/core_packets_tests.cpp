@@ -1183,9 +1183,11 @@ void TestParityClientEvents() {
     sendSetHealthRpc(913, 60.f);
 
     // 2. WEAPON_BULLETSYNC (100) -> onClientWeaponFire
+    // Server CCustomWeaponBulletSyncPacket::Write prepends 17-bit shooter player ElementID before weapon ElementID.
     {
+        ServerWorld::NotePlayerNick(915, "RemoteShooter");
         Pkt p(PktId::WeaponBulletSync);
-        p.Id(914).F(1.0f).F(2.0f).F(3.0f).F(42.0f).F(5.0f).F(6.0f).U8(1);
+        p.Id(915).Id(914).F(1.0f).F(2.0f).F(3.0f).F(42.0f).F(5.0f).F(6.0f).U8(1);
         Check(f.Send(p), "WEAPON_BULLETSYNC decoded");
     }
 
@@ -3959,6 +3961,259 @@ void TestPass6MapInfoTextPickupAndFireParity() {
     }
 }
 
+void TestPass7CombatSatchelSyncAndValidationParity() {
+    // 1. PACKET_ID_WEAPON_BULLETSYNC (100): leading 17-bit shooter ElementID + unknown/local shooter filter
+    //    (CCustomWeaponBulletSyncPacket.cpp:44-59, CNetAPI.cpp:147-159, 2368-2389).
+    {
+        Fixture f;
+        ServerWorld::SetLocalPlayer(500);
+        ServerWorld::NotePlayerNick(701, "ShooterOne");
+        f.Lua("wepShots = {}\n"
+              "addEventHandler('onClientWeaponFire', root, function(hit, ex, ey, ez)\n"
+              "  wepShots[#wepShots + 1] = { src = source.id, ex = ex, ey = ey, ez = ez }\n"
+              "end)");
+
+        // Direct Combat::ReadWeaponBulletSync layout verification.
+        Pkt raw(PktId::WeaponBulletSync);
+        raw.Id(701).Id(950).F32(1.5f).F32(2.5f).F32(3.5f).F32(10.25f).F32(-4.5f).F32(8.75f).U8(9);
+        Net::BitStreamReader r(raw.w.GetData() + 1, raw.w.GetByteLength() - 1, raw.w.GetBitLength() - 8);
+        Combat::SWeaponBulletSync decoded;
+        Check(Combat::ReadWeaponBulletSync(r, decoded), "ReadWeaponBulletSync reads shooter + weapon + vectors");
+        Check(decoded.shooter == 701u && decoded.weaponElement == 950u && decoded.order == 9u &&
+                  Near(decoded.start[0], 1.5) && Near(decoded.end[0], 10.25) && Near(decoded.end[2], 8.75),
+              "ReadWeaponBulletSync fields exact");
+
+        // Relayed packet from known remote shooter fires onClientWeaponFire on weaponElement.
+        Check(f.Send(raw), "WEAPON_BULLETSYNC known shooter accepted");
+        f.Pump();
+        f.Lua("assert(#wepShots == 1 and wepShots[1].src == 950 and math.abs(wepShots[1].ex - 10.25) < 0.01, "
+              "'known remote shooter fired onClientWeaponFire')");
+
+        // Unknown shooter and local player shooter must be ignored.
+        Pkt unknownShooter(PktId::WeaponBulletSync);
+        unknownShooter.Id(999).Id(950).F32(0.f).F32(0.f).F32(0.f).F32(1.f).F32(2.f).F32(3.f).U8(10);
+        Check(f.Send(unknownShooter), "WEAPON_BULLETSYNC unknown shooter ignored cleanly");
+        Pkt localShooter(PktId::WeaponBulletSync);
+        localShooter.Id(500).Id(950).F32(0.f).F32(0.f).F32(0.f).F32(1.f).F32(2.f).F32(3.f).U8(11);
+        Check(f.Send(localShooter), "WEAPON_BULLETSYNC local shooter ignored cleanly");
+        f.Pump();
+        f.Lua("assert(#wepShots == 1, 'unknown/local shooter must not fire onClientWeaponFire')");
+    }
+
+    // 2. PACKET_ID_SYNC_SETTINGS (99): full desktop payload (weapons + extrapolation + misc + multi-cmd)
+    //    (CPacketHandler.cpp:5839-5891).
+    {
+        Fixture f;
+        Combat::ResetBulletSync();
+        Pkt ss(99);
+        ss.U8(2).U8(24).U8(31);  // weapon list: deagle + m4
+        ss.U8(1);                // vehExtrapolate enabled
+        ss.U16(static_cast<uint16_t>(static_cast<int16_t>(-15)));
+        ss.U16(static_cast<uint16_t>(static_cast<int16_t>(110)));
+        ss.U16(static_cast<uint16_t>(static_cast<int16_t>(250)));
+        ss.U8(1).U8(1).U8(0).U8(1);  // altPulse, fastSprintFix, badDrivebyHitboxFix, shotgunDamageFix
+        ss.U8(2);                    // allowMultiCommandHandlers
+        Check(f.Send(ss), "SYNC_SETTINGS full payload accepted");
+        Check(Combat::WeaponUsesBulletSync(24) && Combat::WeaponUsesBulletSync(31) && !Combat::WeaponUsesBulletSync(22),
+              "SYNC_SETTINGS weapon mask updated");
+        const auto cfg = Combat::CurrentSyncSettings();
+        Check(cfg.vehExtrapolateEnabled && cfg.vehExtrapolateBaseMs == -15 &&
+                  cfg.vehExtrapolateScalePercent == 110 && cfg.vehExtrapolateMaxMs == 250 &&
+                  cfg.useAltPulseOrder && cfg.allowFastSprintFix && !cfg.allowBadDrivebyHitboxFix &&
+                  cfg.allowShotgunDamageFix && cfg.allowMultiCommandHandlers == 2,
+              "SYNC_SETTINGS extrapolation/misc/multiCmd stored accurately");
+        Combat::ResetBulletSync();
+        const auto resetCfg = Combat::CurrentSyncSettings();
+        Check(!resetCfg.vehExtrapolateEnabled && resetCfg.allowMultiCommandHandlers == 1 &&
+                  Combat::WeaponUsesBulletSync(22),
+              "ResetBulletSync restores SYNC_SETTINGS defaults");
+    }
+
+    // 3. SendExplosionSync & SendProjectileSync: relative-to-origin coordinates and vehicle blown bit
+    //    (CClientGame.cpp:6271-6318, 6331-6418).
+    {
+        Fixture f;
+        ServerWorld::SetLocalPlayer(500);
+        ServerWorld::NoteVehicle(600, 411);
+        ServerWorld::NoteElementPosition(600, 100.f, 200.f, 30.f);
+        AddServerObject(f.handler, 702, 1337, 50.f, -25.f, 10.f);
+
+        struct OutPkt {
+            uint8_t id = 0;
+            std::vector<uint8_t> bytes;
+            size_t bits = 0;
+        };
+        std::vector<OutPkt> sent;
+        CorePackets::SetOutboundPacketSink([&](uint8_t pid, const uint8_t* data, size_t len, size_t bits, bool, bool) {
+            sent.push_back({pid, std::vector<uint8_t>(data, data + len), bits});
+            return true;
+        });
+
+        Check(CorePackets::SendExplosionSync(104.f, 198.f, 35.f, 4, 600, true),
+              "SendExplosionSync vehicle origin ok");
+        Check(CorePackets::SendExplosionSync(52.f, -20.f, 11.f, 2, 702, false),
+              "SendExplosionSync non-vehicle origin ok");
+        Check(CorePackets::SendProjectileSync(16, 342, 52.f, -20.f, 12.f, 702, 0x1FFFFu, 0.75f, 1.f, 0.f, 0.f),
+              "SendProjectileSync relative origin ok");
+        CorePackets::SetOutboundPacketSink(nullptr);
+
+        Check(sent.size() == 3, "captured 3 outbound sync packets");
+        // Verify vehicle explosion has isVehicle=1, blownWithoutExplosion=1, and relative pos (4, -2, 5).
+        {
+            Net::BitStreamReader vr(sent[0].bytes.data() + 1, sent[0].bytes.size() - 1, sent[0].bits - 8);
+            bool hasOrigin = false, isVeh = false, blownWithout = false;
+            uint32_t origId = 0;
+            float rx = 0.f, ry = 0.f, rz = 0.f;
+            uint8_t type = 0;
+            Check(Entity::ReadFlag(vr, hasOrigin) && hasOrigin && Entity::ReadElementId(vr, origId) && origId == 600u,
+                  "vehicle explosion header");
+            Check(Entity::ReadFlag(vr, isVeh) && isVeh && Entity::ReadFlag(vr, blownWithout) && blownWithout,
+                  "vehicle explosion sets isVehicle and blownWithoutExplosion bits");
+            Check(Entity::ReadPosition(vr, rx, ry, rz) && Near(rx, 4.0) && Near(ry, -2.0) && Near(rz, 5.0),
+                  "vehicle explosion writes position relative to vehicle origin");
+            Check(vr.ReadBits(&type, 4) && (type & 0x0Fu) == 4u && vr.GetRemainingBits() == 0,
+                  "vehicle explosion type and exact bit count");
+        }
+        // Verify non-vehicle explosion has isVehicle=0 and relative pos (2, 5, 1).
+        {
+            Net::BitStreamReader vr(sent[1].bytes.data() + 1, sent[1].bytes.size() - 1, sent[1].bits - 8);
+            bool hasOrigin = false, isVeh = true;
+            uint32_t origId = 0;
+            float rx = 0.f, ry = 0.f, rz = 0.f;
+            uint8_t type = 0;
+            Check(Entity::ReadFlag(vr, hasOrigin) && hasOrigin && Entity::ReadElementId(vr, origId) && origId == 702u,
+                  "non-vehicle explosion header");
+            Check(Entity::ReadFlag(vr, isVeh) && !isVeh, "non-vehicle explosion sets isVehicle=0");
+            Check(Entity::ReadPosition(vr, rx, ry, rz) && Near(rx, 2.0) && Near(ry, 5.0) && Near(rz, 1.0),
+                  "non-vehicle explosion writes position relative to origin");
+            Check(vr.ReadBits(&type, 4) && (type & 0x0Fu) == 2u && vr.GetRemainingBits() == 0,
+                  "non-vehicle explosion type and exact bit count");
+        }
+        // Verify projectile origin is written relative to 702's pose (2, 5, 2) so HandleProjectile recovers (52, -20, 12).
+        {
+            Net::BitStreamReader vr(sent[2].bytes.data() + 1, sent[2].bytes.size() - 1, sent[2].bits - 8);
+            bool hasOrigin = false;
+            uint32_t origId = 0;
+            float rx = 0.f, ry = 0.f, rz = 0.f;
+            Check(Entity::ReadFlag(vr, hasOrigin) && hasOrigin && Entity::ReadElementId(vr, origId) && origId == 702u,
+                  "projectile relative header");
+            Check(Entity::ReadPosition(vr, rx, ry, rz) && Near(rx, 2.0) && Near(ry, 5.0) && Near(rz, 2.0),
+                  "projectile writes position relative to origin source");
+        }
+    }
+
+    // 4. HandlePlayerChangeNick: length bounds, IsNickValid, unknown player guard, and nametag sync
+    //    (CPacketHandler.cpp:1368-1458, CClientGame.cpp:1697-1723).
+    {
+        Fixture f;
+        ServerWorld::SetLocalPlayer(500);
+        ServerWorld::NotePlayerNick(500, "LocalOld");
+        ServerWorld::NotePlayerSkin(710, 0);
+        ServerWorld::NotePlayerNick(710, "Alpha");
+        ServerWorld::NotePlayerSkin(711, 0);
+        ServerWorld::NotePlayerNick(711, "Bravo");
+        f.Lua("nickLog = {}\n"
+              "addEventHandler('onClientPlayerChangeNick', root, function(o, n)\n"
+              "  nickLog[#nickLog + 1] = source.id .. ':' .. o .. '->' .. n\n"
+              "end)\n"
+              "setPlayerNametagText({id=710, element=true}, 'Alpha')\n"
+              "setPlayerNametagText({id=711, element=true}, 'CustomTag')");
+
+        // Reject oversized (23 chars), backtick, space, and control chars.
+        Pkt tooLong(PktId::PlayerChangeNick);
+        tooLong.Id(710).Bytes(reinterpret_cast<const uint8_t*>("12345678901234567890123"), 23);
+        Check(!f.Send(tooLong), "PLAYER_CHANGE_NICK rejects >22 byte nick");
+
+        Pkt backtick(PktId::PlayerChangeNick);
+        backtick.Id(710).Bytes(reinterpret_cast<const uint8_t*>("Bad`Nick"), 8);
+        Check(!f.Send(backtick), "PLAYER_CHANGE_NICK rejects backtick");
+
+        Pkt withSpace(PktId::PlayerChangeNick);
+        withSpace.Id(710).Bytes(reinterpret_cast<const uint8_t*>("Bad Nick"), 8);
+        Check(!f.Send(withSpace), "PLAYER_CHANGE_NICK rejects space");
+
+        // Unknown player is ignored (does not create nick or fire event).
+        Pkt unknownPlr(PktId::PlayerChangeNick);
+        unknownPlr.Id(799).Bytes(reinterpret_cast<const uint8_t*>("Ghost"), 5);
+        Check(f.Send(unknownPlr), "PLAYER_CHANGE_NICK unknown player consumes safely");
+        std::string ghostNick;
+        Check(!ServerWorld::CopyPlayerNick(799, ghostNick), "unknown player nick not stored");
+
+        // Valid change for 710 (nametag == oldNick -> updated), 711 (custom nametag preserved), and local 500.
+        Pkt ok710(PktId::PlayerChangeNick);
+        ok710.Id(710).Bytes(reinterpret_cast<const uint8_t*>("Alpha2"), 6);
+        Check(f.Send(ok710), "PLAYER_CHANGE_NICK 710 ok");
+        Pkt ok711(PktId::PlayerChangeNick);
+        ok711.Id(711).Bytes(reinterpret_cast<const uint8_t*>("Bravo2"), 6);
+        Check(f.Send(ok711), "PLAYER_CHANGE_NICK 711 ok");
+        Pkt okLocal(PktId::PlayerChangeNick);
+        okLocal.Id(500).Bytes(reinterpret_cast<const uint8_t*>("LocalNew"), 8);
+        Check(f.Send(okLocal), "PLAYER_CHANGE_NICK local player ok");
+        f.Pump();
+
+        f.Lua("assert(#nickLog == 3, 'exactly 3 valid nick changes fired')\n"
+              "assert(getPlayerNametagText({id=710, element=true}) == 'Alpha2', 'matching nametag updated on nick change')\n"
+              "assert(getPlayerNametagText({id=711, element=true}) == 'CustomTag', 'custom nametag preserved on nick change')\n"
+              "assert(getPlayerName(localPlayer) == 'LocalNew', 'local player nick updated')");
+    }
+
+    // 5. HandleDetonateSatchels / HandleDestroySatchels / HandlePlayerStats / ConsoleEcho / DebugEcho validation.
+    {
+        Fixture f;
+        ServerWorld::SetLocalPlayer(500);
+        ServerWorld::NotePlayerNick(720, "SatchelPeer");
+        f.Lua("cLog = {}; dLog = {}\n"
+              "addEventHandler('onClientConsole', root, function(t) cLog[#cLog + 1] = t end)\n"
+              "addEventHandler('onClientDebugMessage', root, function(t) dLog[#dLog + 1] = t end)");
+
+        // DETONATE_SATCHELS requires compressed latency (CPacketHandler.cpp:5763).
+        Pkt badDet(PktId::DetonateSatchels);
+        badDet.Id(720);
+        Check(!f.Send(badDet), "DETONATE_SATCHELS rejects missing latency");
+        Pkt okDetLocal(PktId::DetonateSatchels);
+        okDetLocal.Id(500).Compressed16(12);
+        Check(f.Send(okDetLocal), "DETONATE_SATCHELS local player accepted");
+        Pkt okDesRemote(PktId::DestroySatchels);
+        okDesRemote.Id(720);
+        Check(f.Send(okDesRemote), "DESTROY_SATCHELS remote player accepted");
+
+        // PLAYER_STATS ignores unknown element IDs (CPacketHandler.cpp:5138-5139).
+        Pkt badStat(PktId::PlayerStats);
+        badStat.Id(888).Compressed16(1).U16(24).F32(999.f);
+        Check(f.Send(badStat), "PLAYER_STATS unknown element ignored cleanly");
+        Pkt fatStat(PktId::PlayerStats);
+        fatStat.Id(500).Compressed16(1).U16(21).F32(450.f);
+        Check(f.Send(fatStat), "PLAYER_STATS local player fat stat accepted");
+
+        // CONSOLE_ECHO / DEBUG_ECHO reject empty and oversized payloads, and StripControlCodes(<0x20 -> ' ').
+        Pkt emptyCon(PktId::ConsoleEcho);
+        Check(f.Send(emptyCon), "CONSOLE_ECHO empty ignored");
+        std::string overCon(1001, 'A');
+        Pkt bigCon(PktId::ConsoleEcho);
+        bigCon.Bytes(reinterpret_cast<const uint8_t*>(overCon.data()), overCon.size());
+        Check(f.Send(bigCon), "CONSOLE_ECHO >1000 ignored");
+        Pkt ctrlCon(PktId::ConsoleEcho);
+        ctrlCon.Bytes(reinterpret_cast<const uint8_t*>("Hi\t\x01\nEnd"), 8);
+        Check(f.Send(ctrlCon), "CONSOLE_ECHO control codes stripped");
+
+        Pkt emptyDbg(PktId::DebugEcho);
+        emptyDbg.U8(1);
+        Check(f.Send(emptyDbg), "DEBUG_ECHO empty ignored");
+        std::string overDbg(257, 'B');
+        Pkt bigDbg(PktId::DebugEcho);
+        bigDbg.U8(2).Bytes(reinterpret_cast<const uint8_t*>(overDbg.data()), overDbg.size());
+        Check(f.Send(bigDbg), "DEBUG_ECHO >256 ignored");
+        Pkt ctrlDbg(PktId::DebugEcho);
+        ctrlDbg.U8(3).Bytes(reinterpret_cast<const uint8_t*>("Ok\x07\nGo"), 6);
+        Check(f.Send(ctrlDbg), "DEBUG_ECHO control codes stripped");
+
+        f.Pump();
+        f.Lua("assert(math.abs(getPedStat(localPlayer, 21) - 450.0) < 0.01, 'local fat stat applied')\n"
+              "assert(#cLog == 1 and cLog[1] == 'Hi   End', 'CONSOLE_ECHO length bounds + StripControlCodes')\n"
+              "assert(#dLog == 1 and dLog[1] == 'Ok  Go', 'DEBUG_ECHO length bounds + StripControlCodes')");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -3991,6 +4246,7 @@ int main() {
     TestHealthSpawnSirenRotorAndNanParity();
     TestPass3EntityBlipPickupObjectAndNanParity();
     TestPass6MapInfoTextPickupAndFireParity();
+    TestPass7CombatSatchelSyncAndValidationParity();
     std::printf("core_packets_tests: %u checks passed\n", checks);
     return 0;
 }

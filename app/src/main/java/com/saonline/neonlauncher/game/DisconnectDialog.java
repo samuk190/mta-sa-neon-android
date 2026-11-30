@@ -73,6 +73,7 @@ final class DisconnectDialog {
     }
 
     void show() {
+        if (activity.isFinishing() || activity.isDestroyed()) return;
         content = new FrameLayout(activity);
         content.setBackgroundColor(Color.TRANSPARENT);
         ViewCompat.setOnApplyWindowInsetsListener(content, (view, insets) -> {
@@ -134,13 +135,14 @@ final class DisconnectDialog {
 
             @Override
             public void onPageFinished(WebView view, String url) {
-                if (view != web) return;
+                if (dialog == null || view != web) return;
                 java.io.File font = gameDirectory == null ? null
                         : new java.io.File(gameDirectory, "MTA/cgui/sabankgothic.ttf");
                 String fontUrl = font != null && font.isFile() ? android.net.Uri.fromFile(font).toString() : "";
                 String args = quote(title) + "," + quote(message) + "," + quote(fontUrl);
                 if (BUNDLED.equals(url)) {
-                    String locale = activity.getResources().getConfiguration().getLocales().get(0).toLanguageTag();
+                    android.os.LocaleList locales = activity.getResources().getConfiguration().getLocales();
+                    String locale = (locales.isEmpty() ? java.util.Locale.getDefault() : locales.get(0)).toLanguageTag();
                     args += "," + quote(activity.getString(R.string.disconnect_close))
                             + "," + quote(activity.getString(R.string.disconnect_retry)) + "," + quote(locale);
                 }
@@ -197,12 +199,13 @@ final class DisconnectDialog {
         if (web == null) return;
         WebView old = web;
         web = null;
-        content.removeView(old);
+        if (content != null) content.removeView(old);
         old.destroy();
     }
 
     private void showNativeActions() {
         releaseWebView();
+        if (dialog == null || content == null) return;
         content.setBackgroundColor(0xE60B0F12);
         LinearLayout panel = new LinearLayout(activity);
         panel.setOrientation(LinearLayout.VERTICAL);

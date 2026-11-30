@@ -45,6 +45,7 @@ void RpcSetElementName(uint32_t id, const std::string& name);
 // CPacketHandler::Packet_PlayerStats & CPlayerRPCs: stats, nametag, wanted level. VM thread only.
 void RpcSetPedStat(uint32_t id, uint16_t stat, float value);
 void RpcSetPlayerNametagText(uint32_t id, const std::string& text, bool clear);
+void SyncPlayerNametagOnNickChange(uint32_t id, const std::string& oldNick, const std::string& newNick);
 void RpcSetPlayerNametagColor(uint32_t id, uint8_t r, uint8_t g, uint8_t b);
 void RpcRemovePlayerNametagColor(uint32_t id);
 void RpcSetPlayerNametagShowing(uint32_t id, bool showing);

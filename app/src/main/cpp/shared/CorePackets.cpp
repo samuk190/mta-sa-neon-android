@@ -10,6 +10,7 @@
 #include "LuaWorldObjectApi.h"
 #include "LuaWorldQueryApi.h"
 #include "MtaIds.h"
+#include "PedQueries.h"
 #include "ServerRpc.h"
 #include "ServerWorld.h"
 #include "VehicleColors.h"
@@ -1110,41 +1111,50 @@ struct ServerTextItem {
 std::mutex g_textMutex;
 std::map<uint32_t, ServerTextItem> g_textItems;
 
-std::string ReadRemainingString(BitStreamReader& reader, size_t maxBytes) {
-    const size_t avail = reader.GetRemainingBits() / 8;
-    const size_t n = std::min(avail, maxBytes);
-    if (n == 0) return {};
-    std::string out(n, '\0');
-    if (!reader.ReadBytes(reinterpret_cast<uint8_t*>(out.data()), n)) return {};
-    const size_t nul = out.find('\0');
-    if (nul != std::string::npos) out.resize(nul);
-    return out;
-}
-
-std::string SanitizeSingleLine(const std::string& input) {
+std::string StripControlCodes(const std::string& input, char replacement) {
+    // Desktop Shared/sdk/SharedUtil.Misc.hpp StripControlCodes: replaces control bytes (< 0x20) with replacement.
     std::string out;
     out.reserve(input.size());
     for (unsigned char c : input) {
-        if (c == '\r') continue;
-        if (c == '\n') out.push_back(' ');
-        else if (c >= 0x20 || c == '\t') out.push_back(static_cast<char>(c));
+        out.push_back(c < 0x20 ? replacement : static_cast<char>(c));
     }
     return out;
 }
 
-// CPacketHandler::Packet_PlayerChangeNick (CPacketHandler.cpp:1100-1142).
+bool IsNickValid(const std::string& nick) {
+    // CClientGame::IsNickValid (CClientGame.cpp:1697-1723): 1..22 printable ASCII [33..126], no backtick.
+    if (nick.size() < 1 || nick.size() > 22) return false;
+    for (unsigned char c : nick) {
+        if (c < 33 || c > 126 || c == '`') return false;
+    }
+    return true;
+}
+
+bool IsAnyKnownPlayer(uint32_t id) {
+    if (id == 0 || id == kInvalidElementId) return false;
+    return id == ServerWorld::LocalPlayer() || ServerWorld::IsKnownPlayer(id);
+}
+
+// CPacketHandler::Packet_PlayerChangeNick (CPacketHandler.cpp:1368-1458).
 bool HandlePlayerChangeNick(const uint8_t* body, size_t length, size_t bits) {
     BitStreamReader reader(body, length, bits);
     uint32_t playerId = kInvalidElementId;
     if (!ReadElementId(reader, playerId)) return false;
-    std::string newNick = ReadRemainingString(reader, 22);
-    if (newNick.empty()) return false;
+    // Desktop validates exact unread byte count against [MIN_PLAYER_NICK_LENGTH (1), MAX_PLAYER_NICK_LENGTH (22)].
+    const size_t nickLen = reader.GetRemainingBits() >> 3;
+    if (nickLen < 1 || nickLen > 22) return false;
+    std::string newNick(nickLen, '\0');
+    if (!reader.ReadBytes(reinterpret_cast<uint8_t*>(newNick.data()), nickLen)) return false;
+    if (!IsNickValid(newNick)) return false;
+    if (!IsAnyKnownPlayer(playerId)) return true;
 
     std::string oldNick;
     ServerWorld::CopyPlayerNick(playerId, oldNick);
     ServerWorld::NotePlayerNick(playerId, newNick);
 
     ServerRpc::Enqueue([playerId, oldNick, newNick] {
+        // CPacketHandler.cpp:1421-1424: update nametag text if it still matches the old nick.
+        Script::SyncPlayerNametagOnNickChange(playerId, oldNick, newNick);
         lua_State* L = Script::ActiveVmState();
         if (!L) return;
         lua_pushlstring(L, oldNick.data(), oldNick.size());
@@ -1154,7 +1164,7 @@ bool HandlePlayerChangeNick(const uint8_t* body, size_t length, size_t bits) {
     return true;
 }
 
-// CPacketHandler::Packet_PlayerStats (CPacketHandler.cpp:2772-2807).
+// CPacketHandler::Packet_PlayerStats (CPacketHandler.cpp:5131-5157).
 bool HandlePlayerStats(const uint8_t* body, size_t length, size_t bits) {
     BitStreamReader reader(body, length, bits);
     uint32_t playerId = kInvalidElementId;
@@ -1163,12 +1173,19 @@ bool HandlePlayerStats(const uint8_t* body, size_t length, size_t bits) {
     if (count > 256) return false;
     std::vector<std::pair<uint16_t, float>> updates;
     updates.reserve(count);
+    bool rebuildModel = false;
     for (uint32_t i = 0; i < count; ++i) {
         uint16_t stat = 0;
         float value = 0.f;
         if (!reader.Read(stat) || !reader.Read(value)) return false;
         if (!std::isfinite(value)) continue;
+        if (stat == 21 || stat == 23) rebuildModel = true;  // FAT / MUSCLE
         updates.emplace_back(stat, value);
+    }
+    if (!IsPedOrPlayer(playerId)) return true;
+    if (rebuildModel) {
+        LUA_LOGI("DIAG PLAYER_STATS ped=%u fat/muscle changed (RebuildModel hook not ported for stat mesh rebuild)",
+                 playerId);
     }
     ServerRpc::Enqueue([playerId, updates = std::move(updates)] {
         for (const auto& [stat, value] : updates) {
@@ -1178,30 +1195,50 @@ bool HandlePlayerStats(const uint8_t* body, size_t length, size_t bits) {
     return true;
 }
 
-// CPacketHandler::Packet_DetonateSatchels (CPacketHandler.cpp:5131-5158).
+// CPacketHandler::Packet_DetonateSatchels (CPacketHandler.cpp:5758-5778).
 bool HandleDetonateSatchels(const uint8_t* body, size_t length, size_t bits) {
     BitStreamReader reader(body, length, bits);
     uint32_t playerId = kInvalidElementId;
     uint32_t latency = 0;
-    if (!ReadElementId(reader, playerId)) return false;
-    if (reader.GetRemainingBits() >= 8) ReadCompressed(reader, 2, latency);
-    LUA_LOGI("DETONATE_SATCHELS player=%u latency=%u", playerId, latency);
+    if (!ReadElementId(reader, playerId) || !ReadCompressed(reader, 2, latency)) return false;
+    if (!IsAnyKnownPlayer(playerId)) return true;
+    const size_t destroyed = Projectiles::DestroySatchelsByCreator(playerId);
+    if (playerId == ServerWorld::LocalPlayer()) {
+        // CPacketHandler.cpp:5772-5775: remove WEAPONTYPE_DETONATOR (40) from local player.
+        Game::PedRpcOp op;
+        op.kind = Game::PedRpcOp::Kind::RemoveWeapon;
+        op.weapon = 40;
+        op.queryGeneration = PedQueries::Generation(playerId);
+        Game::QueuePedRpc(playerId, op);
+    }
+    LUA_LOGI("DETONATE_SATCHELS player=%u latency=%u destroyed=%zu", playerId, latency, destroyed);
     return true;
 }
 
-// CPacketHandler::Packet_DestroySatchels (CPacketHandler.cpp:5160-5176).
+// CPacketHandler::Packet_DestroySatchels (CPacketHandler.cpp:5780-5796).
 bool HandleDestroySatchels(const uint8_t* body, size_t length, size_t bits) {
     BitStreamReader reader(body, length, bits);
     uint32_t playerId = kInvalidElementId;
     if (!ReadElementId(reader, playerId)) return false;
-    LUA_LOGI("DESTROY_SATCHELS player=%u", playerId);
+    if (!IsAnyKnownPlayer(playerId)) return true;
+    size_t destroyed = 0;
+    if (playerId != ServerWorld::LocalPlayer()) {
+        destroyed = Projectiles::DestroySatchelsByCreator(playerId);
+    }
+    LUA_LOGI("DESTROY_SATCHELS player=%u destroyed=%zu", playerId, destroyed);
     return true;
 }
 
-// CPacketHandler::Packet_ConsoleEcho (CPacketHandler.cpp:1221-1244).
+// CPacketHandler::Packet_ConsoleEcho (CPacketHandler.cpp:1549-1568, Config.h:76-77).
 bool HandleConsoleEcho(const uint8_t* body, size_t length, size_t bits) {
     BitStreamReader reader(body, length, bits);
-    const std::string text = SanitizeSingleLine(ReadRemainingString(reader, 1024));
+    const size_t msgLen = reader.GetRemainingBits() >> 3;
+    if (msgLen < 1 || msgLen > 1000) return true;  // [MIN_CONSOLEECHO_LENGTH, MAX_CONSOLEECHO_LENGTH]
+    std::string raw(msgLen, '\0');
+    if (!reader.ReadBytes(reinterpret_cast<uint8_t*>(raw.data()), msgLen)) return false;
+    const size_t nul = raw.find('\0');
+    if (nul != std::string::npos) raw.resize(nul);
+    const std::string text = StripControlCodes(raw, ' ');
     LUA_LOGI("CONSOLE: %s", text.c_str());
     ServerRpc::Enqueue([text] {
         lua_State* L = Script::ActiveVmState();
@@ -1212,7 +1249,7 @@ bool HandleConsoleEcho(const uint8_t* body, size_t length, size_t bits) {
     return true;
 }
 
-// CPacketHandler::Packet_DebugEcho (CPacketHandler.cpp:1246-1275).
+// CPacketHandler::Packet_DebugEcho (CPacketHandler.cpp:1570-1641, Config.h:72-73).
 bool HandleDebugEcho(const uint8_t* body, size_t length, size_t bits) {
     BitStreamReader reader(body, length, bits);
     uint8_t level = 0;
@@ -1227,7 +1264,13 @@ bool HandleDebugEcho(const uint8_t* body, size_t length, size_t bits) {
     } else if (level == 3) {
         r = 0; g = 255; b = 0;
     }
-    const std::string text = SanitizeSingleLine(ReadRemainingString(reader, 1024));
+    const size_t msgLen = reader.GetRemainingBits() >> 3;
+    if (msgLen < 1 || msgLen > 256) return true;  // [MIN_DEBUGECHO_LENGTH, MAX_DEBUGECHO_LENGTH]
+    std::string raw(msgLen, '\0');
+    if (!reader.ReadBytes(reinterpret_cast<uint8_t*>(raw.data()), msgLen)) return false;
+    const size_t nul = raw.find('\0');
+    if (nul != std::string::npos) raw.resize(nul);
+    const std::string text = StripControlCodes(raw, ' ');
     LUA_LOGI("DEBUG[%u]: %s", static_cast<unsigned>(level), text.c_str());
     ServerRpc::Enqueue([text, level, r, g, b] {
         lua_State* L = Script::ActiveVmState();
@@ -1905,10 +1948,11 @@ void SetOutboundPacketSink(OutboundPacketSink sink) {
 // =========================================================================
 // Outbound gameplay packets (bitstream 0x0030)
 // =========================================================================
-bool SendExplosionSync(float x, float y, float z, uint8_t explosionType, uint32_t originId) {
-    // CClientGame::SendExplosionSync (CClientGame.cpp:6280-6317):
-    // [bit hasOrigin] (if true: [ElementID origin][bit isVehicle][opt bit isBlown])
-    // [SPositionSync(false)] [SExplosionTypeSync (4 bits)]
+bool SendExplosionSync(float x, float y, float z, uint8_t explosionType, uint32_t originId,
+                       bool blownWithoutExplosion) {
+    // CClientGame::SendExplosionSync (CClientGame.cpp:6271-6318):
+    // [bit hasOrigin] (if true: [ElementID origin][bit isVehicle][opt bit isBlownWithoutExplosion])
+    // [SPositionSync(false) (relative to origin when origin has a position)] [SExplosionTypeSync (4 bits)]
     if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return false;
     BitStreamWriter w;
     w.Write(MtaIds::Packet::Explosion);
@@ -1916,7 +1960,15 @@ bool SendExplosionSync(float x, float y, float z, uint8_t explosionType, uint32_
     WriteFlag(w, hasOrigin);
     if (hasOrigin) {
         WriteElementId(w, originId);
-        WriteFlag(w, false);  // non-vehicle origin
+        const bool vehicleOrigin = IsVehicle(originId);
+        WriteFlag(w, vehicleOrigin);
+        if (vehicleOrigin) WriteFlag(w, blownWithoutExplosion);
+        float ox = 0.f, oy = 0.f, oz = 0.f;
+        if (ServerWorld::ElementPose(originId, ox, oy, oz)) {
+            x -= ox;
+            y -= oy;
+            z -= oz;
+        }
     }
     WritePosition(w, x, y, z);
     WriteBitsValue(w, explosionType & 0x0Fu, 4);
@@ -2078,7 +2130,16 @@ bool SendProjectileSync(uint8_t weaponType, uint16_t model, float ox, float oy, 
     w.Write(MtaIds::Packet::Projectile);
     const bool hasOrigin = isValidElementId(originSourceId);
     WriteFlag(w, hasOrigin);
-    if (hasOrigin) WriteElementId(w, originSourceId);
+    if (hasOrigin) {
+        WriteElementId(w, originSourceId);
+        // CClientGame.cpp:6349-6354: origin is written relative to the origin-source element's position.
+        float sx = 0.f, sy = 0.f, sz = 0.f;
+        if (ServerWorld::ElementPose(originSourceId, sx, sy, sz)) {
+            ox -= sx;
+            oy -= sy;
+            oz -= sz;
+        }
+    }
     WritePosition(w, ox, oy, oz);
     WriteBitsValue(w, weaponType, 6);
     w.Write(model);
