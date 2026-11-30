@@ -208,8 +208,9 @@ public final class EngineHostActivity extends GTASA {
     private void reportDxScreen(int width, int height) {
         if (!clientReady || width <= 0 || height <= 0) return;
         float density = getResources().getDisplayMetrics().density;
-        int logicalWidth = InterfaceScale.logicalSize(width, density, interfaceScalePercent);
-        int logicalHeight = InterfaceScale.logicalSize(height, density, interfaceScalePercent);
+        float pixelsPerLogical = InterfaceScale.pixelsPerLogical(width, height, density, interfaceScalePercent);
+        int logicalWidth = InterfaceScale.logicalSize(width, pixelsPerLogical);
+        int logicalHeight = InterfaceScale.logicalSize(height, pixelsPerLogical);
         if (logicalWidth == reportedUiWidth && logicalHeight == reportedUiHeight) return;
         nativeSetScreenSize(logicalWidth, logicalHeight);
         reportedUiWidth = logicalWidth;

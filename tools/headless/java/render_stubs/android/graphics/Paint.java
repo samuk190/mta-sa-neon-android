@@ -15,6 +15,8 @@ public class Paint {
     public void setAlpha(int value) { alpha=value; }
     public Typeface setTypeface(Typeface font) { typeface=font; return font; }
     public void setShadowLayer(float a,float b,float c,int d) {}
+    public void setLinearText(boolean value) {}
+    public void setSubpixelText(boolean value) {}
     public void setStyle(Style style) {}
     public void setColor(int value) { color=value; }
     public void setTextSize(float size) { textSize=size; }

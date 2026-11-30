@@ -127,13 +127,25 @@ public final class DxViewRegressionTest {
             for (int i = 0; i < 80; i++) lookup.invoke(null,"@font:" + (9200 + i) + ":" + pinnedFile,false);
             check(lookup.invoke(null,liveSource,false) != live);
         } finally { Files.deleteIfExists(pinnedFile); }
-        check(InterfaceScale.logicalSize(3120,3.75f,100)==832);
-        check(InterfaceScale.logicalSize(1440,3.75f,100)==384);
+        // A 1440p phone (density 3.75) reports a desktop-height screen, not its 832x384 dp size.
+        float phone=InterfaceScale.pixelsPerLogical(3120,1440,3.75f,100);
+        check(InterfaceScale.logicalSize(3120,phone)==1560 && InterfaceScale.logicalSize(1440,phone)==720);
+        // Portrait gives the same factor (short side).
+        check(InterfaceScale.pixelsPerLogical(1440,3120,3.75f,100)==phone);
+        // A tablet whose dp height already reaches 720 keeps the dp size: 2560x1600 at density 2 is 1280x800.
+        float tablet=InterfaceScale.pixelsPerLogical(2560,1600,2f,100);
+        check(InterfaceScale.logicalSize(2560,tablet)==1280 && InterfaceScale.logicalSize(1600,tablet)==800);
+        // A 1280x600 phone never draws more logical than physical pixels.
+        float small=InterfaceScale.pixelsPerLogical(1280,600,2f,100);
+        check(InterfaceScale.logicalSize(1280,small)==1280 && InterfaceScale.logicalSize(600,small)==600);
+        // The setting still scales the interface: 150% on the phone is 1040x480, 50% is 3120x1440.
+        check(InterfaceScale.logicalSize(1440,InterfaceScale.pixelsPerLogical(3120,1440,3.75f,150))==480);
+        check(InterfaceScale.logicalSize(1440,InterfaceScale.pixelsPerLogical(3120,1440,3.75f,50))==1440);
         check(InterfaceScale.clampPercent(99)==100 && InterfaceScale.clampPercent(-1)==50);
         check(InterfaceScale.clampPercent(900)==150);
-        check(InterfaceScale.logicalSize(1920,Float.NaN,100)==1920);
+        check(InterfaceScale.logicalSize(1920,InterfaceScale.pixelsPerLogical(1920,1080,Float.NaN,100))==1920);
         for(int percent=50;percent<=150;percent+=5) {
-            int logical=InterfaceScale.logicalSize(3120,3.75f,percent);
+            int logical=InterfaceScale.logicalSize(3120,InterfaceScale.pixelsPerLogical(3120,1440,3.75f,percent));
             float cursor=InterfaceScale.toLogical(1560,3120,logical);
             check(Math.abs(cursor/logical-0.5f)<0.00001f);
         }

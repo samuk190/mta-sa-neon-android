@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed — server panels laid out for a screen smaller than any desktop
+
+`guiGetScreenSize` on a phone was the density-independent size: 832x384 on a 3120x1440 phone at density 3.75. Server panels are written for desktop screens and size themselves from the screen height (the World RPG `/admin` panel computes `GLX.scale` 0.58 there, against 1.15 on a 1080p desktop), while many offsets inside their boxes are fixed pixels, so buttons landed on names and rows spilled into each other. `InterfaceScale.pixelsPerLogical` now keeps the short side at least `DESKTOP_HEIGHT` (720) logical pixels at 100%: the phone reports 1560x720, as a 720p desktop does. A tablet whose dp height already reaches 720 keeps its dp size, a screen with fewer than 720 physical pixels keeps one logical pixel per physical pixel, and the interface scale setting still multiplies the result (150% is 1040x480 on the same phone). The DX canvas, touch mapping and radar zone read the same reported size. Headless checks in `DxViewRegressionTest`; the `Paint` test double gained `setLinearText`/`setSubpixelText`, which the earlier text fix needs.
+
 ### Fixed — DX text had a dark halo and squeezed word spacing
 
 `MtaDxView` gave every `dxDrawText` a shadow layer (2 px blur, 1 px offset, 0xCC000000) that desktop does not draw (CGraphics::DrawStringQueued draws plain text). The overlay canvas is scaled by physical/logical pixels (3.75 on a 1440p phone), so the shadow became a 7 px dark halo around every glyph. The draw paint and the `dxGetTextWidth` paint (`MEASURE`) now use linear and sub-pixel text, so glyph advances are fractional at the small logical font sizes that panels get on a phone (a 14 px token at scale 0.58 is a 7.6 px font) instead of being rounded to whole pixels, and measured width equals drawn width. Found while investigating the `/admin` panel layout on the phone. The panel's overlapping rows and cards come from the Lua side (fixed pixel offsets inside boxes sized by `GLX.scale`; the phone's 832x384 logical viewport gives scale 0.58) and are not changed here.
