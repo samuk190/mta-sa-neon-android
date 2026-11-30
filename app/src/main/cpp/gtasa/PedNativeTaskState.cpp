@@ -163,6 +163,11 @@ void ForgetPedNativeTaskState(uint32_t id) {
     gPedNativeTaskStates.erase(id);
 }
 
+void ResetPedNativeTaskState() {
+    std::lock_guard<std::mutex> lock(gPedNativeTaskMutex);
+    gPedNativeTaskStates.clear();
+}
+
 bool CopyPedVitalsLock(uint32_t id, bool& healthLocked, float& health, bool& armorLocked, float& armor) {
     std::lock_guard<std::mutex> lock(gPedNativeTaskMutex);
     auto found = gPedNativeTaskStates.find(id);

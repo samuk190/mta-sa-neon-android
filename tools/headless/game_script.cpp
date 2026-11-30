@@ -886,6 +886,7 @@ void LockPedArmorCurrent(uint32_t) {}
 void ResolvePedVitalsLockCurrent(uint32_t, float, float) {}
 void UnlockPedVitals(uint32_t) {}
 void ForgetPedNativeTaskState(uint32_t) {}
+void ResetPedNativeTaskState() {}
 void SetPedVitals(uint32_t, float, float) {}
 void NoteRemoteClothes(uint32_t id, const std::vector<WorldRPG::Entity::PedClothes>& clothes) {
     if (id == 0 || id == 0xFFFFFFFFu) return;

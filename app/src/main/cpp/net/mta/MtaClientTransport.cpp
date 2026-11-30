@@ -79,6 +79,18 @@ struct ClientTransport::Impl {
         const auto count = bits ? bits : bytes.size()*8;
         events.push_back({std::move(bytes),count});
     }
+    void ClearTransportBuffers() {
+        pending.clear();
+        groups.clear();
+        assemblyBytes = 0;
+        for (auto& queue : ordered) queue.clear();
+        orderedCount = orderedBytes = 0;
+        highestReceived.reset();
+        received.reset();
+        expectedOrder.fill(0);
+        newestSequence.fill(0);
+        hasSequence.fill(false);
+    }
     void Fail(const std::string& reason) {
         if (state == State::Failed) return;
         const bool connected = state == State::Connected;
@@ -87,9 +99,7 @@ struct ClientTransport::Impl {
         __android_log_print(ANDROID_LOG_ERROR, "WorldRPGNeon", "MTA transport failed: %s", reason.c_str());
 #endif
         state = State::Failed;
-        pending.clear(); groups.clear(); assemblyBytes = 0;
-        for (auto& queue : ordered) queue.clear();
-        orderedCount = orderedBytes = 0;
+        ClearTransportBuffers();
         events.clear(); eventBytes = 0;
         events.push_back({Bytes{static_cast<std::uint8_t>(connected ? 20 : 15)},8});
         socket.Close();
@@ -178,7 +188,9 @@ struct ClientTransport::Impl {
             if (!Message(pong,pong.size()*8,0,0)) Fail("Could not answer MTA ping");
         } else if (id == 19 || id == 22 || id == 23 || id == 95) {
             Queue(std::move(message.payload),message.bitLength);
-            state = State::Failed; error = "MTA peer disconnected or refused connection"; socket.Close();
+            state = State::Failed; error = "MTA peer disconnected or refused connection";
+            ClearTransportBuffers();
+            socket.Close();
         } else if (id >= 99) {
             Queue(std::move(message.payload),message.bitLength);
         }
@@ -344,9 +356,10 @@ struct ClientTransport::Impl {
             (void)number;
             if (now-entry.firstSent > 30000) {
 #ifdef __ANDROID__
+                const unsigned wireId = entry.message.payload.empty() ? 0u : static_cast<unsigned>(entry.message.payload.front());
                 __android_log_print(ANDROID_LOG_WARN, "WorldRPGNeon",
                     "MTA reliable timeout msg=%u wire=%u pending=%zu ordered=%zu events=%zu rxAgeMs=%llu ackAgeMs=%llu",
-                    number, static_cast<unsigned>(entry.message.payload.front()), pending.size(), orderedCount, events.size(),
+                    number, wireId, pending.size(), orderedCount, events.size(),
                     static_cast<unsigned long long>(now - lastReceive), static_cast<unsigned long long>(now - lastAck));
 #endif
                 Fail("MTA reliable delivery timed out");
@@ -423,7 +436,9 @@ bool ClientTransport::isConnected() const { return pImpl_->state == Impl::State:
 void ClientTransport::shutdown() {
     if (isConnected()) { const Bytes bye{19}; pImpl_->Message(bye,8,3,0); }
     pImpl_->socket.Close(); pImpl_->state = Impl::State::Idle; pImpl_->started = false;
-    pImpl_->pending.clear(); pImpl_->events.clear(); pImpl_->cipher.reset(); pImpl_->prefix.clear();
+    pImpl_->ClearTransportBuffers();
+    pImpl_->events.clear(); pImpl_->eventBytes = 0;
+    pImpl_->cipher.reset(); pImpl_->prefix.clear();
 }
 const char* ClientTransport::lastError() const { return pImpl_->error.c_str(); }
 std::string ClientTransport::remoteEndpoint() const { return pImpl_->socket.Endpoint(); }

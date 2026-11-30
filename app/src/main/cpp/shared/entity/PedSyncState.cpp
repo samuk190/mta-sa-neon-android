@@ -67,4 +67,9 @@ void Forget(uint32_t id) {
     gPeds.erase(id);
 }
 
+void ResetSession() {
+    std::lock_guard<std::mutex> lock(gMutex);
+    gPeds.clear();
+}
+
 } // namespace WorldRPG::Sync::PedSyncState

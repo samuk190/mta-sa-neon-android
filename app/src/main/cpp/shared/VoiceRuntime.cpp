@@ -24,10 +24,16 @@ namespace {
 constexpr uint8_t kPacketVoiceData = 71;  // PACKET_ID_VOICE_DATA (CVoiceRecorder.cpp:313)
 constexpr uint8_t kPacketVoiceEnd = 72;   // PACKET_ID_VOICE_END  (CVoiceRecorder.cpp:335)
 constexpr size_t kMaxQueuedPackets = 256;
+constexpr size_t kMaxOutgoingPackets = 128;
 
 struct QueuedPacket {
     uint32_t playerId = 0;
     std::vector<uint8_t> payload;
+};
+
+struct OutgoingPacket {
+    uint8_t gamePacketId = 0;
+    std::vector<uint8_t> body;
 };
 
 struct QueuedEvent {
@@ -51,6 +57,7 @@ VoiceConfig g_config = DesktopVoiceConfig(1, 4, 0);
 uint64_t g_idleTimeoutMs = kDefaultIdleTimeoutMs;
 
 std::deque<QueuedPacket> g_incoming;
+std::deque<OutgoingPacket> g_outgoing;
 std::deque<QueuedEvent> g_events;
 std::unordered_map<uint32_t, PlayerVoiceSlot> g_players;
 
@@ -105,13 +112,31 @@ bool SendVoicePacketRaw(uint8_t gamePacketId, const uint8_t* body, size_t length
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         sink = g_testPacketSink;
+        if (!sink) {
+            if (!g_enabled) return false;
+            if (g_outgoing.size() >= kMaxOutgoingPackets) g_outgoing.pop_front();
+            OutgoingPacket pkt;
+            pkt.gamePacketId = gamePacketId;
+            if (body && length > 0) pkt.body.assign(body, body + length);
+            g_outgoing.push_back(std::move(pkt));
+            return true;
+        }
     }
-    if (sink) return sink(gamePacketId, body, length);
+    return sink(gamePacketId, body, length);
+}
 
-    WorldRPG::Net::BitStreamWriter packet;
-    packet.Write(gamePacketId);
-    if (body && length > 0) packet.WriteBytes(body, length);
-    return WorldRPG::Net::SendGamePacket(packet, false);
+void FlushOutgoingPackets(const std::deque<OutgoingPacket>& outgoing) {
+    for (const auto& pkt : outgoing) {
+        WorldRPG::Net::BitStreamWriter packet;
+        packet.Write(pkt.gamePacketId);
+        if (!pkt.body.empty()) packet.WriteBytes(pkt.body.data(), pkt.body.size());
+        WorldRPG::Net::SendGamePacket(packet, false);
+    }
+}
+
+void QueueEventLocked(std::string name, uint32_t playerId) {
+    if (g_events.size() >= kMaxQueuedPackets) g_events.pop_front();
+    g_events.push_back(QueuedEvent{std::move(name), playerId});
 }
 
 void EmitDecodedAudio(uint32_t playerId, std::vector<int16_t>& pcm, float volume, uint32_t sampleRate) {
@@ -143,6 +168,7 @@ void Configure(bool enabled, uint8_t sampleRateCode, uint8_t quality, uint32_t b
         g_enabled = enabled;
         g_config = cfg;
         g_incoming.clear();
+        g_outgoing.clear();
         g_events.clear();
         g_players.clear();
         g_encoder.reset();
@@ -161,6 +187,7 @@ void Reset() {
         g_enabled = false;
         g_config = DesktopVoiceConfig(1, 4, 0);
         g_incoming.clear();
+        g_outgoing.clear();
         g_events.clear();
         g_players.clear();
         g_encoder.reset();
@@ -199,7 +226,7 @@ void OnVoiceEnd(uint32_t playerId) {
     auto it = g_players.find(playerId);
     if (it != g_players.end() && it->second.active) {
         it->second.active = false;
-        g_events.push_back(QueuedEvent{"onClientPlayerVoiceStop", playerId});
+        QueueEventLocked("onClientPlayerVoiceStop", playerId);
     }
 }
 
@@ -289,7 +316,7 @@ bool SetPlayerPaused(uint32_t playerId, bool paused) {
     if (slot.paused == paused) return true;
     slot.paused = paused;
     // Desktop CClientPlayerVoice.cpp:462-472.
-    g_events.push_back(QueuedEvent{paused ? "onClientPlayerVoicePause" : "onClientPlayerVoiceResumed", playerId});
+    QueueEventLocked(paused ? "onClientPlayerVoicePause" : "onClientPlayerVoiceResumed", playerId);
     return true;
 }
 
@@ -335,6 +362,7 @@ void Pump(const EventEmitter& emitEvent, uint64_t nowMs) {
     if (nowMs == 0) nowMs = SteadyNowMs();
 
     std::deque<QueuedPacket> packets;
+    std::deque<OutgoingPacket> outgoing;
     std::deque<QueuedEvent> pendingEvents;
     uint32_t sampleRate = 16000;
     {
@@ -342,8 +370,13 @@ void Pump(const EventEmitter& emitEvent, uint64_t nowMs) {
         if (!g_enabled) return;
         sampleRate = g_config.sampleRate;
         packets.swap(g_incoming);
+        outgoing.swap(g_outgoing);
         pendingEvents.swap(g_events);
     }
+
+    // Flush outgoing voice packets queued by the mic/UI threads here on the
+    // pulse thread (under g_stateMutex), avoiding concurrent access to RakNet.
+    if (!outgoing.empty()) FlushOutgoingPackets(outgoing);
 
     // Service queued pause/resumed events first (CClientPlayerVoice::ServiceEventQueue).
     for (const auto& ev : pendingEvents) {

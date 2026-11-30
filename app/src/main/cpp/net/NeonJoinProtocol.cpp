@@ -36,8 +36,14 @@
 namespace WorldRPG::Net {
 
 namespace {
-RakNetWrapper* g_joinedNet = nullptr;
+std::atomic<RakNetWrapper*> g_joinedNet{nullptr};
 std::atomic<uint64_t> g_identitySequence{0};
+
+void ClearJoinedNetIf(RakNetWrapper* net) {
+    if (!net) return;
+    RakNetWrapper* expected = net;
+    g_joinedNet.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
+}
 
 uint32_t NowMs() {
     return static_cast<uint32_t>(
@@ -182,7 +188,7 @@ struct NeonJoinClient::Impl {
 
     // reason goes to the log; box is the desktop error box the player sees (DisconnectMessages).
     void Fail(const std::string& reason, const DisconnectMessages::Box& box) {
-
+        ClearJoinedNetIf(net);
         info.lastError = box.text;
         JOIN_LOGE("NeonJoin: FAILED: %s -> %s: %s", reason.c_str(), box.title.c_str(), box.text.c_str());
         state = JoinState::Failed;
@@ -1363,7 +1369,9 @@ struct NeonJoinClient::Impl {
 };
 
 NeonJoinClient::NeonJoinClient() : pImpl_(std::make_unique<Impl>()) {}
-NeonJoinClient::~NeonJoinClient() = default;
+NeonJoinClient::~NeonJoinClient() {
+    if (pImpl_) ClearJoinedNetIf(pImpl_->net);
+}
 
 bool NeonJoinClient::Begin(RakNetWrapper& net, const std::string& nickname, const std::string& password,
                            JoinProfile profile, NetcodeRelease release, NetcodeRelease hint) {
@@ -1372,6 +1380,8 @@ bool NeonJoinClient::Begin(RakNetWrapper& net, const std::string& nickname, cons
         pImpl_->Fail("invalid nickname length", DisconnectMessages::InvalidNick());
         return false;
     }
+    ClearJoinedNetIf(pImpl_->net);
+    g_joinedNet.store(nullptr, std::memory_order_release);
     pImpl_->net = &net;
     pImpl_->nickname = normalized;
     pImpl_->password = password;
@@ -1384,7 +1394,12 @@ bool NeonJoinClient::Begin(RakNetWrapper& net, const std::string& nickname, cons
     pImpl_->pendingZeroVelocity = pImpl_->pureSyncSentThisPulse = false;
     pImpl_->lastPureX = pImpl_->lastPureY = 0.f;
     pImpl_->hasLastPure = false;
-    pImpl_->lastSyncMs = pImpl_->lastKeyMs = 0;
+    pImpl_->lastSyncMs = pImpl_->lastKeyMs = pImpl_->lastPedMs = pImpl_->lastUnoccupiedMs = 0;
+    pImpl_->lastPed.clear();
+    pImpl_->lastUnoccupied.clear();
+    pImpl_->pendingChat.clear();
+    pImpl_->failedShotSerial = 0;
+    pImpl_->failedShotSinceMs = 0;
     pImpl_->lastKeyHeading = 0.f;
     pImpl_->bulletOrder = 0;
     pImpl_->identityTicket.clear();
@@ -1457,7 +1472,7 @@ void NeonJoinClient::ForceConnectionLost() {
 
 void NeonJoinClient::Pulse() {
     Impl& d = *pImpl_;
-    g_joinedNet = d.state == JoinState::Complete ? d.net : nullptr;
+    g_joinedNet.store(d.state == JoinState::Complete ? d.net : nullptr, std::memory_order_release);
     if (!d.net) return;
 
     switch (d.state) {
@@ -1528,8 +1543,9 @@ void NeonJoinClient::Pulse() {
 }
 
 bool SendGamePacket(BitStreamWriter& body, bool reliable) {
-    if (!g_joinedNet || !g_joinedNet->IsConnected()) return false;
-    return g_joinedNet->SendPacket(static_cast<uint8_t>(PacketID::USER_PACKET_ENUM), body,
+    RakNetWrapper* net = g_joinedNet.load(std::memory_order_acquire);
+    if (!net || !net->IsConnected()) return false;
+    return net->SendPacket(static_cast<uint8_t>(PacketID::USER_PACKET_ENUM), body,
         PacketPriority::MEDIUM,
         reliable ? PacketReliability::RELIABLE_ORDERED : PacketReliability::UNRELIABLE_SEQUENCED);
 }
@@ -1537,14 +1553,16 @@ bool SendGamePacket(BitStreamWriter& body, bool reliable) {
 // Same as SendGamePacket at the priority desktop uses for PLAYER_RESOURCE_START
 // (CResource.cpp 1636: PACKET_PRIORITY_HIGH, PACKET_RELIABILITY_RELIABLE_ORDERED).
 bool SendGamePacketHighPriority(BitStreamWriter& body) {
-    if (!g_joinedNet || !g_joinedNet->IsConnected()) return false;
-    return g_joinedNet->SendPacket(static_cast<uint8_t>(PacketID::USER_PACKET_ENUM), body,
+    RakNetWrapper* net = g_joinedNet.load(std::memory_order_acquire);
+    if (!net || !net->IsConnected()) return false;
+    return net->SendPacket(static_cast<uint8_t>(PacketID::USER_PACKET_ENUM), body,
         PacketPriority::HIGH, PacketReliability::RELIABLE_ORDERED);
 }
 
 bool SendKeyBind(bool control, bool down, const std::string& name) {
     if (name.empty() || name.size() > 255) return false;
-    if (!g_joinedNet || !g_joinedNet->IsConnected()) return false;
+    RakNetWrapper* net = g_joinedNet.load(std::memory_order_acquire);
+    if (!net || !net->IsConnected()) return false;
     BitStreamWriter w;
     w.Write(static_cast<uint8_t>(NeonPacketID::RPC));
     w.Write(static_cast<uint8_t>(NeonServerRPC::KEY_BIND));
@@ -1552,8 +1570,8 @@ bool SendKeyBind(bool control, bool down, const std::string& name) {
     WriteBit(w, down);
     w.WriteBits(reinterpret_cast<const uint8_t*>(name.data()), name.size() * 8);
     // CNetAPI::RPC (CNetAPI.cpp:2102): PACKET_PRIORITY_HIGH, PACKET_RELIABILITY_RELIABLE_ORDERED.
-    return g_joinedNet->SendPacket(static_cast<uint8_t>(PacketID::USER_PACKET_ENUM), w,
-                                   PacketPriority::HIGH, PacketReliability::RELIABLE_ORDERED);
+    return net->SendPacket(static_cast<uint8_t>(PacketID::USER_PACKET_ENUM), w,
+                           PacketPriority::HIGH, PacketReliability::RELIABLE_ORDERED);
 }
 
 // VEHICLE_INOUT replies for the local ped, called by PacketHandler on the net thread (game packet 58).
@@ -1561,14 +1579,15 @@ bool SendKeyBind(bool control, bool down, const std::string& name) {
 // Desktop sends ped, vehicle, action(4) only (CClientPed.cpp:10319-10324 notify out, 10369-10389 notify in).
 bool SendVehicleInOutNotify(uint32_t pedId, uint32_t vehicleId, uint8_t action) {
     if (action != 1 && action != 4) return false;
-    if (!g_joinedNet || !g_joinedNet->IsConnected() || pedId == 0xFFFFFFFFu) return false;
+    RakNetWrapper* net = g_joinedNet.load(std::memory_order_acquire);
+    if (!net || !net->IsConnected() || pedId == 0xFFFFFFFFu) return false;
     BitStreamWriter w;
     w.Write(static_cast<uint8_t>(58));  // PACKET_ID_VEHICLE_INOUT
     WriteFieldLsb(w, pedId & 0x1FFFFu, NEON_ELEMENT_ID_BITS);
     WriteFieldLsb(w, vehicleId & 0x1FFFFu, NEON_ELEMENT_ID_BITS);
     WriteFieldLsb(w, action, 4);
-    const bool sent = g_joinedNet->SendPacket(static_cast<uint8_t>(PacketID::USER_PACKET_ENUM), w,
-                                              PacketPriority::HIGH, PacketReliability::RELIABLE_ORDERED);
+    const bool sent = net->SendPacket(static_cast<uint8_t>(PacketID::USER_PACKET_ENUM), w,
+                                      PacketPriority::HIGH, PacketReliability::RELIABLE_ORDERED);
     if (!sent) {
         // The server is still waiting for this notify and will not answer the request
         // again; end it so the next seat change is not blocked behind it.
@@ -1592,7 +1611,8 @@ bool SendVehicleInOutNotify(uint32_t pedId, uint32_t vehicleId, uint8_t action) 
 // CVehicleInOutPacket::Read. Without it the server keeps the ped in the jacking action and refuses every later
 // entry with FAIL_ACTION (reason 7), seen in the live headless test.
 bool SendVehicleJackAbort(uint32_t pedId, uint32_t vehicleId, uint8_t door) {
-    if (!g_joinedNet || !g_joinedNet->IsConnected() || pedId == 0xFFFFFFFFu) return false;
+    RakNetWrapper* net = g_joinedNet.load(std::memory_order_acquire);
+    if (!net || !net->IsConnected() || pedId == 0xFFFFFFFFu) return false;
     BitStreamWriter w;
     w.Write(static_cast<uint8_t>(58));  // PACKET_ID_VEHICLE_INOUT
     WriteFieldLsb(w, pedId & 0x1FFFFu, NEON_ELEMENT_ID_BITS);
@@ -1602,8 +1622,8 @@ bool SendVehicleJackAbort(uint32_t pedId, uint32_t vehicleId, uint8_t door) {
     WriteFieldLsb(w, 0u, 1);              // SDoorOpenRatioSync: not uncompressed
     WriteFieldLsb(w, 0u, 1);              //   ratio 0 (closed)
     WriteFieldLsb(w, 0u, 1);              // bAlreadyStartedJacking
-    const bool sent = g_joinedNet->SendPacket(static_cast<uint8_t>(PacketID::USER_PACKET_ENUM), w,
-                                              PacketPriority::HIGH, PacketReliability::RELIABLE_ORDERED);
+    const bool sent = net->SendPacket(static_cast<uint8_t>(PacketID::USER_PACKET_ENUM), w,
+                                      PacketPriority::HIGH, PacketReliability::RELIABLE_ORDERED);
     g_inOutPending = VehicleInOutPending::None;
 
     JOIN_LOGI("VehInOut: sent notify_jack_abort ped=%u veh=%u door=%u ok=%d", pedId, vehicleId,
@@ -1776,6 +1796,8 @@ bool NeonJoinClient::SendChat(const std::string& command) {
 void NeonJoinClient::Reset() {
     g_inOutPending = VehicleInOutPending::None;
     g_inOutVehicle = 0xFFFFFFFFu;
+    ClearJoinedNetIf(pImpl_->net);
+    g_joinedNet.store(nullptr, std::memory_order_release);
 
     WorldRPG::Audio::VoiceRuntime::Reset();
     WorldRPG::ServerWorld::SetLocalPlayer(0);
@@ -1784,6 +1806,11 @@ void NeonJoinClient::Reset() {
     pImpl_->info = NeonJoinInfo{};
     pImpl_->release = NetcodeRelease::Current;
     pImpl_->autoRelease = pImpl_->fallbackUsed = pImpl_->fallbackPending = pImpl_->fallbackArmed = false;
+    pImpl_->lastPed.clear();
+    pImpl_->lastUnoccupied.clear();
+    pImpl_->pendingChat.clear();
+    pImpl_->failedShotSerial = 0;
+    pImpl_->failedShotSinceMs = 0;
     pImpl_->nickname.clear();
     pImpl_->password.clear();
     pImpl_->identityTicket.clear();

@@ -42,7 +42,7 @@ using namespace WorldRPG::Entity;
 std::mutex g_lock;
 bool g_currentWaterFlags = true;
 bool g_preferExtendedEntityHeader = false;
-uint32_t g_local = 0;
+std::atomic<uint32_t> g_local{0};
 uint8_t g_localSyncContext = 0;  // guarded by g_lock, including before the local player has a Visual
 uint64_t g_generation = 0, g_localGeneration = 0;
 std::unordered_map<uint32_t, uint64_t> g_luaHandleGenerations;
@@ -63,7 +63,7 @@ struct AtomicSyncIntervals {
     std::atomic<int32_t> pedSyncerDistance{100};
     std::atomic<int32_t> unoccupiedVehicleSyncerDistance{130};
 } g_syncIntervals;
-uint32_t g_resourceRoot = 0;
+std::atomic<uint32_t> g_resourceRoot{0};
 std::unordered_map<uint32_t, Visual> g_visuals;
 std::vector<uint32_t> g_teamOrder;
 std::unordered_map<uint32_t, Attachment> g_attachments;
@@ -359,12 +359,11 @@ void ResetSession() {
     g_localInterior = 0;
     g_maxPlayers = 0;
     SetSyncIntervals(SyncIntervals{});
-    // Hosted and observer ped state is keyed by ElementID, which the new session reuses.
-    for (uint32_t id : peds) {
-        WorldRPG::Sync::PedSyncState::Forget(id);
-        Game::ForgetPedNativeTaskState(id);
-    }
-    SW_LOGI("ServerWorld reset for a new session (%zu ped state(s) forgotten)", peds.size());
+    // Hosted, observer, and player ped state is keyed by ElementID, which the new session reuses.
+    // Clear the full maps so ids absent from g_visuals (including remote players) do not leak across reconnects.
+    WorldRPG::Sync::PedSyncState::ResetSession();
+    Game::ResetPedNativeTaskState();
+    SW_LOGI("ServerWorld reset for a new session (%zu ped visual(s) cleared)", peds.size());
 }
 
 void SetLocalPlayer(uint32_t id) {
@@ -374,10 +373,11 @@ void SetLocalPlayer(uint32_t id) {
         const auto found = g_visuals.find(id);
         g_localSyncContext = found == g_visuals.end() ? 0 : found->second.syncTimeContext;
     }
-    g_local = id; PedQueries::Ensure(id, true);
+    g_local.store(id, std::memory_order_relaxed);
+    PedQueries::Ensure(id, true);
 }
-uint32_t LocalPlayer() { return g_local; }
-uint32_t LastResourceRoot() { return g_resourceRoot; }
+uint32_t LocalPlayer() { return g_local.load(std::memory_order_relaxed); }
+uint32_t LastResourceRoot() { return g_resourceRoot.load(std::memory_order_relaxed); }
 
 int CopyActors(ActorSpawn* out, int capacity, int pedLimit, int vehicleLimit) {
     if (!out || capacity <= 0) return 0;
@@ -1663,7 +1663,8 @@ void OnCustomData(const uint8_t* body, size_t length, size_t bits) {
     if (!reader.ReadBits(name.data(), nameLength * 8)) return;
     Datum value;
     if (!ReadLuaValue(reader, value)) return;
-    DIAG("CUSTOM_DATA id=%u local=%u name=%.*s number=%d boolean=%d value=%g", id, g_local,
+    DIAG("CUSTOM_DATA id=%u local=%u name=%.*s number=%d boolean=%d value=%g", id,
+         g_local.load(std::memory_order_relaxed),
          static_cast<int>(name.size()), reinterpret_cast<const char*>(name.data()), value.number ? 1 : 0,
          value.boolean ? 1 : 0, value.value);
     ElementDataChange change;

@@ -651,7 +651,7 @@ bool NormVectorBytesMatchVehicleSync() {
 // RakNetWrapper Implementation
 // ---------------------------------------------------------------------------
 namespace {
-RakNetWrapper* g_liveWrapper = nullptr;
+std::atomic<RakNetWrapper*> g_liveWrapper{nullptr};
 }
 
 // MTA handshake states
@@ -692,12 +692,13 @@ struct RakNetWrapper::Impl {
 RakNetWrapper::RakNetWrapper() : pImpl_(std::make_unique<Impl>()) {}
 RakNetWrapper::~RakNetWrapper() {
     Shutdown();
-    if (g_liveWrapper == this) g_liveWrapper = nullptr;
+    RakNetWrapper* expected = this;
+    g_liveWrapper.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
 }
 
 bool RakNetWrapper::StartNetwork(const char* serverHost, uint16_t serverPort, bool /*packetTag*/) {
     if (pImpl_->running.load()) {
-        g_liveWrapper = this;
+        g_liveWrapper.store(this, std::memory_order_release);
         return true;
     }
 
@@ -732,7 +733,7 @@ bool RakNetWrapper::StartNetwork(const char* serverHost, uint16_t serverPort, bo
     pImpl_->handshakeState.store(HandshakeState::RAKNET_CONNECTING);
     pImpl_->ready.store(true);
     pImpl_->running.store(true);
-    g_liveWrapper = this;
+    g_liveWrapper.store(this, std::memory_order_release);
     LOGI("MTA native transport opening %s:%u", serverHost, serverPort);
 
     return true;
@@ -750,7 +751,7 @@ bool RakNetWrapper::StartQuic(const std::string& host, uint16_t port, std::uniqu
     pImpl_->handshakeState.store(HandshakeState::IDLE);
     pImpl_->ready.store(true);
     pImpl_->running.store(true);
-    g_liveWrapper = this;
+    g_liveWrapper.store(this, std::memory_order_release);
     return true;
 }
 #endif
@@ -771,14 +772,18 @@ bool RakNetWrapper::StartPcNetwork(const std::string& host, uint16_t port, const
     pImpl_->handshakeState.store(HandshakeState::IDLE);
     pImpl_->ready.store(true);
     pImpl_->running.store(true);
-    g_liveWrapper = this;
+    g_liveWrapper.store(this, std::memory_order_release);
     return true;
 }
 
 void RakNetWrapper::StopNetwork() {
+    RakNetWrapper* expected = this;
+    g_liveWrapper.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
     pImpl_->pc.reset();
+    std::vector<uint8_t>().swap(pImpl_->pcPacket);
 #ifdef __ANDROID__
     pImpl_->quic.reset();
+    std::vector<uint8_t>().swap(pImpl_->quicPacket);
 #endif
     pImpl_->handshakeState.store(HandshakeState::IDLE);
     pImpl_->running.store(false);
@@ -795,7 +800,8 @@ bool RakNetWrapper::DeobfuscateScript(const uint8_t* data, size_t size, const st
 
 bool DeobfuscateScriptForSession(const uint8_t* data, size_t size, const std::string& name, std::vector<uint8_t>& out) {
     out.clear();
-    return g_liveWrapper && g_liveWrapper->DeobfuscateScript(data, size, name, out);
+    RakNetWrapper* wrapper = g_liveWrapper.load(std::memory_order_acquire);
+    return wrapper && wrapper->DeobfuscateScript(data, size, name, out);
 }
 
 bool RakNetWrapper::IsTransportStarting() const {

@@ -2554,7 +2554,8 @@ struct LuaVMStub::Impl {
     lua_State* L51 = nullptr;  // Lua 5.1: desktop MTA resources (lua51())
     bool initialized = false;
     LuaOutputCallback outputCallback;
-    std::unordered_map<std::string, std::function<int()>> registeredFunctions;
+    // Heap-owned handlers with stable addresses; pushed as lightuserdata and freed after lua_close in shutdown().
+    std::unordered_map<std::string, std::unique_ptr<std::function<int()>>> registeredFunctions;
     std::vector<std::string> loadedScripts;
 
     void log(const char* level, const char* msg) {
@@ -2667,10 +2668,8 @@ struct LuaVMStub::Impl {
     void registerAllFunctions(lua_State* L) {
         if (!L) return;
         for (const auto& [name, handler] : registeredFunctions) {
-            // Store a copy of the function as upvalue via light userdata
-            // We allocate on heap and let Lua manage lifetime via __gc
-            auto* fnCopy = new std::function<int()>(handler);
-            lua_pushlightuserdata(L, fnCopy);
+            if (!handler) continue;
+            lua_pushlightuserdata(L, handler.get());
             lua_pushcclosure(L, lua_stdfunc_wrapper, 1);
             lua_setglobal(L, name.c_str());
         }
@@ -2839,14 +2838,23 @@ LuaExecResult LuaVMStub::executeFile(const char* filePath) {
 
 void LuaVMStub::registerFunction(const char* name, std::function<int()> handler) {
     if (!name || !handler) return;
-    pImpl_->registeredFunctions[std::string(name)] = handler;
+    auto& slot = pImpl_->registeredFunctions[std::string(name)];
+    if (slot) {
+        *slot = std::move(handler);
+    } else {
+        slot = std::make_unique<std::function<int()>>(std::move(handler));
+    }
 
-    // If VM is already initialized, register immediately
+    // If VM is already initialized, register immediately using the stable owned pointer
     if (pImpl_->L) {
-        auto* fnCopy = new std::function<int()>(handler);
-        lua_pushlightuserdata(pImpl_->L, fnCopy);
+        lua_pushlightuserdata(pImpl_->L, slot.get());
         lua_pushcclosure(pImpl_->L, lua_stdfunc_wrapper, 1);
         lua_setglobal(pImpl_->L, name);
+    }
+    if (pImpl_->L51) {
+        lua_pushlightuserdata(pImpl_->L51, slot.get());
+        lua_pushcclosure(pImpl_->L51, lua_stdfunc_wrapper, 1);
+        lua_setglobal(pImpl_->L51, name);
     }
     LUA_LOGI("LuaVM: registered function '%s'", name);
 }

@@ -154,7 +154,7 @@ PcNetworkTransport::~PcNetworkTransport() {
 }
 
 bool PcNetworkTransport::Up() {
-    return session_->state.load() == 1 && session_->handle;
+    return session_->state.load() == 1;
 }
 
 PcNetworkTransport::Status PcNetworkTransport::Pulse(std::string* error) {
@@ -204,6 +204,7 @@ bool PcNetworkTransport::Pop(std::vector<uint8_t>& packet, size_t& bits) {
     if (!Up()) return false;
     Session& s = *session_;
     std::lock_guard lk(s.mutex);
+    if (!s.handle) return false;
     uint8_t id = 0;
     uint32_t total = 0, offset = 0;
     if (scratch_.empty()) scratch_.resize(64 * 1024);
@@ -234,6 +235,7 @@ bool PcNetworkTransport::Send(uint8_t id, const uint8_t* payload, size_t bits, i
     if (!Up()) return false;
     Session& s = *session_;
     std::lock_guard lk(s.mutex);
+    if (!s.handle) return false;
     if (s.api->send_packet(s.handle, id, payload, bits, priority, reliability, ordering) == 1) return true;
     PCNET_LOGE("PC network: netc refused packet %u (%zu bits, priority %d, reliability %d, ordering %d)", id, bits,
                priority, reliability, ordering);
@@ -243,12 +245,14 @@ bool PcNetworkTransport::Send(uint8_t id, const uint8_t* payload, size_t bits, i
 int PcNetworkTransport::Ping() {
     if (!Up()) return 0;
     std::lock_guard lk(session_->mutex);
+    if (!session_->handle) return 0;
     return session_->api->get_ping(session_->handle);
 }
 
 std::string PcNetworkTransport::Serial() {
     if (!Up()) return {};
     std::lock_guard lk(session_->mutex);
+    if (!session_->handle) return {};
     char buf[64] = {};
     session_->api->get_serial(session_->handle, buf, sizeof(buf));
     return buf;
@@ -257,12 +261,14 @@ std::string PcNetworkTransport::Serial() {
 bool PcNetworkTransport::IsConnected() {
     if (!Up()) return false;
     std::lock_guard lk(session_->mutex);
+    if (!session_->handle) return false;
     return session_->api->is_connected(session_->handle) != 0;
 }
 
 uint8_t PcNetworkTransport::ConnectionError() {
     if (!Up()) return 0;
     std::lock_guard lk(session_->mutex);
+    if (!session_->handle) return 0;
     return session_->api->get_connection_error(session_->handle);
 }
 
@@ -277,6 +283,7 @@ bool PcNetworkTransport::DeobfuscateScript(const uint8_t* data, size_t size, con
     out.clear();
     if (!Up()) return false;
     std::lock_guard lk(session_->mutex);
+    if (!session_->handle) return false;
     uint8_t* plain = nullptr;
     size_t plainSize = 0;
     if (!session_->api->deobfuscate_script(session_->handle, data, size, name.c_str(), &plain, &plainSize)) return false;

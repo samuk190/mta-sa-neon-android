@@ -58,8 +58,13 @@ std::unique_ptr<QuicGameClient> QuicGameClient::Connect(JNIEnv* env, jobject act
     auto sign = env->GetStaticMethodID(local, "signGameplayDigest", "([B)[B");
     auto roots = env->GetStaticMethodID(local, "gameplayServerRoots", "(Landroid/content/Context;)Ljava/lang/String;");
     JavaVM* vm = nullptr;
-    if (!cert || !sign || !roots || env->GetJavaVM(&vm) != JNI_OK) { env->ExceptionClear(); return nullptr; }
+    if (!cert || !sign || !roots || env->GetJavaVM(&vm) != JNI_OK) {
+        env->DeleteLocalRef(local);
+        env->ExceptionClear();
+        return nullptr;
+    }
     auto type = static_cast<jclass>(env->NewGlobalRef(local));
+    env->DeleteLocalRef(local);
     auto context = env->NewGlobalRef(activity);
     if (!type || !context) {
         env->ExceptionClear();
@@ -85,6 +90,7 @@ std::unique_ptr<QuicGameClient> QuicGameClient::Connect(JNIEnv* env, jobject act
                 worker->GetByteArrayRegion(encoded, 0, size, reinterpret_cast<jbyte*>(der.data()));
             }
         }
+        if (encoded) worker->DeleteLocalRef(encoded);
         if (!worker->ExceptionCheck()) {
             auto file = static_cast<jstring>(worker->CallStaticObjectMethod(type, roots, context));
             if (!worker->ExceptionCheck() && file) {
@@ -93,6 +99,7 @@ std::unique_ptr<QuicGameClient> QuicGameClient::Connect(JNIEnv* env, jobject act
                     worker->ReleaseStringUTFChars(file, path);
                 }
             }
+            if (file) worker->DeleteLocalRef(file);
         }
         if (worker->ExceptionCheck()) { worker->ExceptionClear(); der.clear(); }
         if (der.empty()) {
@@ -120,6 +127,7 @@ int QuicGameClient::Status(std::string& error) const {
     return result;
 }
 int QuicGameClient::Poll(uint8_t* kind, uint32_t* bits, uint8_t* payload, int capacity) {
+    if (connection->status.load() != 1) return 0;
     return NeonGamePoll(connection->handle, kind, bits, payload, capacity);
 }
 bool QuicGameClient::Send(uint8_t kind, uint32_t bits, const uint8_t* payload, uint8_t mode, uint8_t channel) {

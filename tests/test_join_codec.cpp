@@ -572,8 +572,45 @@ static void TestPassengerTrigger() {
     Headless::SetTestTransport(nullptr);
 }
 
+static void TestJoinedNetClearedOnResetAndDestruction() {
+    using namespace WorldRPG;
+    BitStreamWriter payload;
+    payload.Write(static_cast<uint8_t>(72));
+    payload.Write(static_cast<uint8_t>(0));
+    {
+        RakNetWrapper transport;
+        NeonJoinClient client;
+        client.pImpl_->net = &transport;
+        client.pImpl_->state = JoinState::Complete;
+        g_joinedNet.store(&transport, std::memory_order_release);
+        CHECK(g_joinedNet.load(std::memory_order_acquire) == &transport, "joined transport published to g_joinedNet");
+        // Disconnected transport triggers Fail() during Pulse(), which must clear g_joinedNet.
+        client.Pulse();
+        CHECK(g_joinedNet.load(std::memory_order_acquire) == nullptr, "Fail() clears g_joinedNet");
+        CHECK(!Net::SendGamePacket(payload, true), "SendGamePacket fails safely after Fail()");
+
+        // Reset() must clear g_joinedNet.
+        client.pImpl_->net = &transport;
+        client.pImpl_->state = JoinState::Complete;
+        g_joinedNet.store(&transport, std::memory_order_release);
+        CHECK(g_joinedNet.load(std::memory_order_acquire) == &transport, "re-published transport stored in g_joinedNet");
+        client.Reset();
+        CHECK(g_joinedNet.load(std::memory_order_acquire) == nullptr, "Reset() clears g_joinedNet");
+        CHECK(!Net::SendGamePacket(payload, true), "SendGamePacket fails safely after Reset()");
+
+        // ~NeonJoinClient() must clear g_joinedNet before wrapper destruction.
+        client.pImpl_->net = &transport;
+        client.pImpl_->state = JoinState::Complete;
+        g_joinedNet.store(&transport, std::memory_order_release);
+        CHECK(g_joinedNet.load(std::memory_order_acquire) == &transport, "published transport stored before destruction");
+    }
+    CHECK(g_joinedNet.load(std::memory_order_acquire) == nullptr, "~NeonJoinClient clears g_joinedNet before wrapper destruction");
+    CHECK(!Net::SendGamePacket(payload, true), "SendGamePacket fails safely after ~NeonJoinClient");
+}
+
 int main() {
     TestPassengerTrigger();
+    TestJoinedNetClearedOnResetAndDestruction();
     TestWaterEntityWire();
     TestNetworkJoinEnvelope();
     TestJoinProfilesAndData();

@@ -8,6 +8,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed — Network & multiplayer sync concurrency/race condition and memory leak audit (2026-11-30)
+
+- **Game thread `g_remotePeds` UAF & data races** (`gtasa/GameEngine.cpp`):
+  - Removed network-thread `g_remotePeds.clear()` / `g_forget.clear()` / `g_streamedActors.clear()` from `RequestRemoteReset()` and deferred them to `ApplyRemotePeds()`'s game-thread `g_remoteResetPending` block (alongside `g_vehicleBodyIds.clear()`), restoring the single-eraser invariant so `RemotePed* live` pointers held across GTA native calls never dangle on reconnect.
+  - Replaced unlocked `g_remotePeds.find()` in the distance-cap eviction loop with a lookup in the thread-local `pending` snapshot, and guarded every read/write of `live->*` (`shown`, `shownX/Y/Z/H`, `spawnApplied`, `interior`, `frozen`, `dead`, `killPending`, `animationKilled`, `physicalTakeoverPending`) in `ApplyRemotePeds()` and `ApplyPedSpawnRecord()` under short `g_remoteMutex` scopes.
+- **Voice runtime cross-thread RakNet send race** (`shared/VoiceRuntime.cpp`):
+  - Replaced direct `Net::SendGamePacket` calls from the UI (`SetTransmitActive`) and AudioRecord (`OnMicPcm`) threads with a bounded mutex-protected outgoing packet queue (`kMaxOutgoingPackets = 128`) flushed on the pulse thread inside `Pump()`, cleared on `Configure()`/`Reset()`, and capped `g_events` at `kMaxQueuedPackets`.
+- **Network transport races, dangling pointers & buffer/JNI leaks** (`net/NeonJoinProtocol.cpp`, `net/PcNetworkTransport.cpp`, `net/QuicGameClient.cpp`, `net/mta/MtaClientTransport.cpp`, `net/raknet/RakNetWrapper.cpp`):
+  - Made `g_joinedNet` (`NeonJoinProtocol.cpp`) and `g_liveWrapper` (`RakNetWrapper.cpp`) atomic, cleared `g_joinedNet` on `Fail()`/`Begin()`/`Reset()`/`~NeonJoinClient()`, cleared stale reconnect caches (`lastPed`, `lastUnoccupied`, `pendingChat`, failed shot state), and released `pcPacket`/`quicPacket` vector capacity in `StopNetwork()`.
+  - Fixed unlocked `session_->handle` read in `PcNetworkTransport::Up()`, added null-handle guards under `session_->mutex` across all `PcNetworkTransport` methods, and gated `QuicGameClient::Poll()` on `connection->status.load() == 1`.
+  - Released JNI local references (`local`, `encoded`, `file`) promptly in `QuicGameClient::Connect()` before blocking on `NeonGameDial`.
+  - Added `MtaClientTransport::Impl::ClearTransportBuffers()` called on `Fail()`, disconnect packets (`19/22/23/95`), and `shutdown()` to release queued/reassembly buffers, and guarded `entry.message.payload.front()` against empty payloads.
+- **Session state & Lua handler ownership leaks** (`shared/ServerWorld.cpp`, `shared/entity/PedSyncState.{h,cpp}`, `gtasa/GameEngine.h`, `gtasa/PedNativeTaskState.cpp`, `shared/LuaVMStub.cpp`):
+  - Made `g_local` and `g_resourceRoot` atomic in `ServerWorld.cpp` and cleared the full `PedSyncState` and `PedNativeTaskState` maps in `ServerWorld::ResetSession()` so remote player and unvisualized element IDs do not accumulate across reconnects.
+  - Replaced leaked `new std::function<int()>` lightuserdata allocations in `LuaVMStub::Impl` with `std::unique_ptr<std::function<int()>>` owned by `Impl` and freed after `lua_close()` in `shutdown()`.
+
 ### Fixed — Post-review hardening, CJ clothes races, HTTPS cancellation & multiplayer sync parity (2026-11-29)
 
 - **CJ clothes state, races & spawn fallback (`CClientPed.cpp:742, 6584-6626`, `CClientPlayerClothes.cpp:467-475`)** (`gtasa/GameEngine.{h,cpp}`, `shared/LuaPedApi.cpp`, `tools/headless/game_script.cpp`):

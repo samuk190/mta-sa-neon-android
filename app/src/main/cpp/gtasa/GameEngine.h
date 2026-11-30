@@ -379,6 +379,8 @@ void ResolvePedVitalsLockCurrent(uint32_t id, float bodyHealth, float bodyArmor)
 void UnlockPedVitals(uint32_t id);
 // Drop locks and presentation state for an element that no longer exists.
 void ForgetPedNativeTaskState(uint32_t id);
+// Drop all ped locks and presentation state when resetting a session.
+void ResetPedNativeTaskState();
 // CClientPed::SetHealth / SetArmor once (Packet_EntityAdd 4057-4058, Packet_PedStartSync 260-261). Written to the
 // body on the next game tick through the existing one-shot fields (ApplySyncedPlayerFields).
 void SetPedVitals(uint32_t id, float health, float armor);

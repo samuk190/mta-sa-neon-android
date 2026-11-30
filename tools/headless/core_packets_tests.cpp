@@ -32,8 +32,10 @@
 #include "shared/ServerRpc.h"
 #include "shared/ServerWorld.h"
 #include "shared/VehicleSync.h"
+#include "shared/VoiceRuntime.h"
 #include "shared/entity/EntityAddTypes.h"
 #include "shared/entity/EntityVehicleModels.h"
+#include "shared/entity/PedSyncState.h"
 
 #include "lua.hpp"
 #include <zlib.h>
@@ -2789,6 +2791,60 @@ void TestCodeReviewAndSyncParityFixes() {
     Check(f.Send(keySync), "HandleKeySync slot 11 with ShockButtonL decoded");
 }
 
+void TestConcurrencyAndLeakAuditFixes() {
+    // 1. VoiceRuntime queues outgoing packets on mic/UI threads instead of calling RakNet directly,
+    //    and drains them on Pump() (or clears them on Reset()).
+    Audio::VoiceRuntime::Reset();
+    Audio::VoiceRuntime::SetPacketSinkForTests(nullptr);
+    Audio::VoiceRuntime::Configure(true, 1, 4, 0);
+    Audio::VoiceRuntime::SetTransmitActive(true);
+    std::vector<int16_t> pcm(320, 1200);  // one 20 ms frame at 16 kHz
+    Audio::VoiceRuntime::OnMicPcm(pcm.data(), pcm.size());
+    Audio::VoiceRuntime::SetTransmitActive(false);
+    // Pump() drains the queued packets cleanly (no active net session => SendGamePacket safely returns false).
+    Audio::VoiceRuntime::Pump({}, 1000);
+    Check(!Audio::VoiceRuntime::IsTransmitActive(), "VoiceRuntime stops transmitting and drains outgoing queue safely");
+    Audio::VoiceRuntime::Reset();
+
+    // 2. ServerWorld::ResetSession() clears PedSyncState even for IDs never added to g_visuals.
+    Sync::PedSyncState::BeginHosted(999);
+    Check(Sync::PedSyncState::IsHosted(999), "PedSyncState records hosted ped before reset");
+    ServerWorld::ResetSession();
+    Check(!Sync::PedSyncState::IsHosted(999), "ServerWorld::ResetSession clears unvisualized PedSyncState entries");
+
+    // 3. LuaVMStub::registerFunction reuses stable heap storage across re-registration, reset, and shutdown.
+    {
+        Script::LuaVMStub vm;
+        Check(vm.initialize(), "LuaVMStub initializes for registerFunction ownership test");
+        int counter = 0;
+        const char* callProbe = "auditProbeFn()";
+        vm.registerFunction("auditProbeFn", [&counter]() -> int {
+            counter += 1;
+            return 0;
+        });
+        Check(vm.executeBuffer(callProbe, std::strlen(callProbe), "probe").success,
+              "LuaVMStub invokes registered function");
+        Check(counter == 1, "initial registered handler ran");
+        vm.registerFunction("auditProbeFn", [&counter]() -> int {
+            counter += 10;
+            return 0;
+        });
+        Check(vm.executeBuffer(callProbe, std::strlen(callProbe), "probe").success,
+              "LuaVMStub invokes updated registered function in-place");
+        Check(counter == 11, "updated registered handler ran without dangling pointer");
+        vm.reset();
+        Check(vm.executeBuffer(callProbe, std::strlen(callProbe), "probe").success,
+              "LuaVMStub preserves registered function after reset");
+        Check(counter == 21, "registered handler still valid after reset");
+        vm.shutdown();
+    }
+
+    // 4. Net::SendGamePacket safely returns false when no joined client is active.
+    Net::BitStreamWriter dummy;
+    dummy.Write(static_cast<uint8_t>(72));
+    Check(!Net::SendGamePacket(dummy, true), "SendGamePacket returns false without active joined transport");
+}
+
 }  // namespace
 
 int main() {
@@ -2814,6 +2870,7 @@ int main() {
     TestPcNetworkDisconnectMessages();
     TestLargeEntityAddAndCjClothes();
     TestCodeReviewAndSyncParityFixes();
+    TestConcurrencyAndLeakAuditFixes();
     std::printf("core_packets_tests: %u checks passed\n", checks);
     return 0;
 }

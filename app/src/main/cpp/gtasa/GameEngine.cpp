@@ -3189,7 +3189,10 @@ static bool HookAffectsPed(const void* event, void* ped) {
 // Desktop: CPacketHandler::Packet_EntityAdd case PED (CPacketHandler.cpp 4054-4184) stores the state, and
 // CClientPed::_CreateModel (CClientPed.cpp 5669-6224) writes it to the GTA body.
 static void ApplyPedSpawnRecord(uint32_t id, RemotePed& live) {
-    if (live.spawnApplied) return;
+    {
+        std::lock_guard<std::mutex> lock(g_remoteMutex);
+        if (live.spawnApplied) return;
+    }
     WorldRPG::Entity::PedSpawn spawn;
     if (!ServerWorld::CopyPedSpawn(id, spawn)) return;  // not an ENTITY_ADD ped (a player, or already removed)
     {
@@ -4326,9 +4329,14 @@ static void ApplyRemotePeds() {
             DropBody(entry.second.ped, false);
         }
         g_remoteBodies.clear();
+        // Only the game thread erases from g_remotePeds so ApplyRemotePeds's live pointers never dangle.
+        g_remotePeds.clear();
+        g_forget.clear();
+        g_streamedActors.clear();
         // The local ped leaves its car before any car body is destroyed (DropCarLocked).
         for (auto& entry : g_remoteCars) DropCarLocked(entry.first, entry.second);
         g_remoteCars.clear();
+        g_vehicleBodyIds.clear();
         // The old session's objects leave GTA's world with it.
         WorldObjects::Reset();
         // A new session starts on foot: drop the stale vehicle, its packet 33 sample, any queued VEHICLE_INOUT
@@ -4508,7 +4516,10 @@ static void ApplyRemotePeds() {
                 SavePedInventory(id, out->second);
                 DropBody(out->second.ped, false);
                 g_remoteBodies.erase(out);
-                live->shown = false;
+                {
+                    std::lock_guard<std::mutex> lock(g_remoteMutex);
+                    live->shown = false;
+                }
                 continue;
             }
         }
@@ -4546,8 +4557,8 @@ static void ApplyRemotePeds() {
                 float farD = -1.f;
                 for (const auto& entry : g_remoteBodies) {
                     if (g_seatedPeds.count(entry.first)) continue;
-                    auto pit = g_remotePeds.find(entry.first);
-                    if (pit == g_remotePeds.end()) continue;
+                    auto pit = pending.find(entry.first);
+                    if (pit == pending.end()) continue;
                     const float d = dist2(pit->second.x, pit->second.y);
                     if (d > farD) {
                         farD = d;
@@ -4581,8 +4592,16 @@ static void ApplyRemotePeds() {
             stored.spatialGeneration = ServerWorld::ElementGeneration(id);
             stored.model = model;
             // ENTITY_ADD state first: the fence early-outs read frozen (CClientPed.cpp 5917).
-            const bool restreamed = live->spawnApplied;
+            bool restreamed = false;
+            {
+                std::lock_guard<std::mutex> lock(g_remoteMutex);
+                restreamed = live->spawnApplied;
+            }
             ApplyPedSpawnRecord(id, *live);
+            {
+                std::lock_guard<std::mutex> lock(g_remoteMutex);
+                ped.frozen = live->frozen;
+            }
             // _CreateModel restores the last body inventory before any RPCs waiting
             // for this body. Do not replay ENTITY_ADD after later weapon changes.
             PedQueries::Snapshot restore;
@@ -4620,9 +4639,9 @@ static void ApplyRemotePeds() {
                     g_pedRpcOps[id].push_front(replay);
                 }
             }
-            ArmPedCollisionFence(body, *live, stored);
+            ArmPedCollisionFence(body, ped, stored);
             // A frozen ped skips the fence, so its freeze bit is written here (_CreateModel -> ApplyPhysicalFreezeState).
-            if (!stored.collisionFence) ApplyPedFreezeState(body, stored, *live);
+            if (!stored.collisionFence) ApplyPedFreezeState(body, stored, ped);
             {
                 static int spawnLists = 0;
                 if (spawnLists < 8) {
@@ -4636,6 +4655,8 @@ static void ApplyRemotePeds() {
             // CClientPed::SetInterior 1101-1119).
             ApplyPedInterior(body, stored, ped.interior);
             g_remoteBodies.emplace(id, std::move(stored));
+            bool spawnDead = false;
+            int spawnKillWeapon = 0, spawnKillGroup = 0, spawnKillAnim = 0;
             {
                 std::lock_guard lock(g_remoteMutex);
                 live->shownX = pos.x;
@@ -4643,12 +4664,16 @@ static void ApplyRemotePeds() {
                 live->shownZ = pos.z;
                 live->shownH = ped.heading;
                 live->shown = true;
+                spawnDead = live->dead;
+                spawnKillWeapon = live->killWeapon;
+                spawnKillGroup = live->killAnimGroup;
+                spawnKillAnim = live->killAnimId;
             }
             ApplySyncedPlayerFields(id, body);
             // A ped that is dead on the network and gets a new body (model change, far-drop at the cap) is created dead
             // again; otherwise it stands up and the dead branch below leaves it frozen with no sync.
-            if (live->dead)
-                KillRemoteBody(id, body, live->killWeapon, live->killAnimGroup, live->killAnimId);
+            if (spawnDead)
+                KillRemoteBody(id, body, spawnKillWeapon, spawnKillGroup, spawnKillAnim);
             DebugPedPose("H1", "spawn", id, body, ped, true);
             static int created = 0;
             if (created < 6) {
@@ -4673,7 +4698,10 @@ static void ApplyRemotePeds() {
                 SavePedInventory(id, found->second);
                 DropBody(body, false);
                 g_remoteBodies.erase(found);
-                live->shown = false;
+                {
+                    std::lock_guard<std::mutex> lock(g_remoteMutex);
+                    live->shown = false;
+                }
                 continue;
             }
         }
@@ -4707,43 +4735,48 @@ static void ApplyRemotePeds() {
                 }
             }
         }
-        ApplyPedInterior(body, found->second, live->interior);
+        uint8_t liveInterior = 0;
+        bool liveFrozen = false;
+        uint8_t liveAlpha = 255;
+        bool liveCollisions = true;
+        bool shouldKill = false;
+        bool liveDead = false;
+        int killWeapon = 0, killGroup = 0, killAnim = 0;
+        {
+            std::lock_guard<std::mutex> lock(g_remoteMutex);
+            liveInterior = live->interior;
+            liveFrozen = live->frozen;
+            liveAlpha = live->alpha;
+            liveCollisions = live->collisions;
+            if (live->killPending) {
+                live->killPending = false;
+                killWeapon = live->killWeapon;
+                killGroup = live->killAnimGroup;
+                killAnim = live->killAnimId;
+                if (!live->dead) {
+                    live->dead = true;
+                    shouldKill = true;
+                }
+            }
+            liveDead = live->dead;
+        }
+        ped.interior = liveInterior;
+        ped.frozen = liveFrozen;
+        ApplyPedInterior(body, found->second, liveInterior);
         // SET_ELEMENT_FROZEN -> CClientPed::SetFrozen -> ApplyPhysicalFreezeState (CClientPed.cpp 3904-3944).
         // Desktop SetFrozen(true) also removes the primary and event-response tasks; that step is not run (DIAG).
-        if (found->second.frozenApplied != (live->frozen ? 1 : 0)) {
-            found->second.frozenApplied = live->frozen ? 1 : 0;
-            ApplyPedFreezeState(body, found->second, *live);
+        if (found->second.frozenApplied != (liveFrozen ? 1 : 0)) {
+            found->second.frozenApplied = liveFrozen ? 1 : 0;
+            ApplyPedFreezeState(body, found->second, ped);
         }
         // SET_ELEMENT_ALPHA / SET_ELEMENT_INTERIOR (UpdateAlphaAndVisibility), SET_ELEMENT_COLLISIONS_ENABLED, then the
         // queued animation and weapon RPCs.
-        {
-            uint8_t alpha = 255;
-            bool collisions = true;
-            {
-                std::lock_guard<std::mutex> lock(g_remoteMutex);
-                alpha = live->alpha;
-                collisions = live->collisions;
-            }
-            ApplyPedAlphaAndVisibility(body, alpha, live->interior, found->second.alphaApplied);
-            ApplyPedCollisions(body, collisions, found->second.collisionsApplied);
-            RunPedRpcOps(id, body, false, &found->second);
-        }
-        if (live->killPending) {
-            int weapon = 0, group = 0, anim = 0;
-            {
-                std::lock_guard<std::mutex> lock(g_remoteMutex);
-                live->killPending = false;
-                weapon = live->killWeapon;
-                group = live->killAnimGroup;
-                anim = live->killAnimId;
-            }
-            if (!live->dead) {
-                live->dead = true;
-                KillRemoteBody(id, body, weapon, group, anim);
-            }
-        }
+        ApplyPedAlphaAndVisibility(body, liveAlpha, liveInterior, found->second.alphaApplied);
+        ApplyPedCollisions(body, liveCollisions, found->second.collisionsApplied);
+        RunPedRpcOps(id, body, false, &found->second);
+        if (shouldKill) KillRemoteBody(id, body, killWeapon, killGroup, killAnim);
         // A dead body is left to its death task: no position, rotation or stick from the phone.
-        if (live->dead) {
+        if (liveDead) {
             ClearRemoteStick(body);
             ApplySyncedPlayerFields(id, body);
             continue;
@@ -4754,18 +4787,20 @@ static void ApplyRemotePeds() {
             bool teleport = false, headingSnap = false;
             Vec3 position{};
             float heading = 0;
+            float fallbackHeading = 0;
             {
                 std::lock_guard<std::mutex> lock(g_remoteMutex);
                 teleport = live->teleport;
                 headingSnap = live->headingSnap;
                 position = live->teleportPosition;
                 heading = live->snapHeading;
+                fallbackHeading = live->shownH;
                 live->teleport = false;
                 live->headingSnap = false;
             }
             if (teleport) {
                 PlaceRemotePlayerPed(body, position.x, position.y, position.z,
-                    headingSnap ? heading : live->shownH);
+                    headingSnap ? heading : fallbackHeading);
                 found->second.interp.finishMs = 0;
                 std::lock_guard lock(g_remoteMutex);
                 live->shownX = position.x;
@@ -4787,15 +4822,15 @@ static void ApplyRemotePeds() {
             if (found->second.collisionFence) {
                 SetStaticWaitingForCollision(body, found->second.fencePrevStaticWaiting);
                 found->second.collisionFence = false;
-                ApplyPedFreezeState(body, found->second, *live);
+                ApplyPedFreezeState(body, found->second, ped);
             }
-        } else if (HoldPedCollisionFence(body, found->second, *live)) {
+        } else if (HoldPedCollisionFence(body, found->second, ped)) {
             ApplySyncedPlayerFields(id, body);
-            DebugPedPose("H5", "fence", id, body, *live, true);
+            DebugPedPose("H5", "fence", id, body, ped, true);
             continue;
         }
         // StreamedInPulse -> UpdateRemoteReplicaPhysicsFence (CClientPed.cpp 7140-7152), after the stream-in fence.
-        UpdateRemoteReplicaPhysicsFence(body, found->second, *live, g_seatedPeds.count(id) != 0);
+        UpdateRemoteReplicaPhysicsFence(body, found->second, ped, g_seatedPeds.count(id) != 0);
         const bool weaponReady = ApplyRemotePlayerWeapon(body, found->second, ped);
         const auto nowAim = GameNowMs();
         auto& presentation = found->second;
@@ -4907,9 +4942,19 @@ static void ApplyRemotePeds() {
         } else if (!ped.hosted || !ped.ownedControls) {
             ClearRemoteStick(body);
         }
-        const float dx = ped.x - live->shownX;
-        const float dy = ped.y - live->shownY;
-        const float dz = ped.z - live->shownZ;
+        bool shown = false;
+        float shownX = 0.f, shownY = 0.f, shownZ = 0.f, shownH = 0.f;
+        {
+            std::lock_guard<std::mutex> lock(g_remoteMutex);
+            shown = live->shown;
+            shownX = live->shownX;
+            shownY = live->shownY;
+            shownZ = live->shownZ;
+            shownH = live->shownH;
+        }
+        const float dx = ped.x - shownX;
+        const float dy = ped.y - shownY;
+        const float dz = ped.z - shownZ;
         const float dist2 = dx * dx + dy * dy + dz * dz;
         if (ped.hosted) {
             if (ped.ownedControls) {
@@ -4917,12 +4962,12 @@ static void ApplyRemotePeds() {
                 const int x = ((ped.ownedControls & 0x08) != 0) - ((ped.ownedControls & 0x04) != 0);
                 const int y = ((ped.ownedControls & 0x02) != 0) - ((ped.ownedControls & 0x01) != 0);
                 const uint8_t buttons = (ped.ownedControls & 0x20) ? 0x08 : 0;
-                SetRemoteStick(body, x * magnitude, y * magnitude, false, -live->shownH, true, buttons);
+                SetRemoteStick(body, x * magnitude, y * magnitude, false, -shownH, true, buttons);
             }
             ApplySyncedPlayerFields(id, body);
             found->second.interp.finishMs = 0;
             found->second.rotationInterp = {};
-            float hx = 0, hy = 0, hz = 0, hh = live->shownH;
+            float hx = 0, hy = 0, hz = 0, hh = shownH;
             if (ReadBodyPos(body, hx, hy, hz, hh)) {
                 auto* speed = reinterpret_cast<float*>(static_cast<unsigned char*>(body) + 0x68);
 
@@ -4963,7 +5008,7 @@ static void ApplyRemotePeds() {
             UpdateTargetPosition(body, found->second);
             const auto now = static_cast<uint64_t>(GameNowMs());
             auto& rotation = found->second.rotationInterp;
-            float renderedHeading = live->shownH;
+            float renderedHeading = shownH;
             if (headingInterval) {
                 Interp::StepRotation(rotation, renderedHeading, now);
                 Interp::BeginRotation(rotation, renderedHeading, heading, headingInterval, now);
@@ -4978,12 +5023,20 @@ static void ApplyRemotePeds() {
                 live->shownZ = z;
                 live->shownH = renderedHeading;
             }
-        } else if (!live->shown || dist2 > 20.f * 20.f) {
-            live->shownX = ped.x;
-            live->shownY = ped.y;
-            live->shownZ = ped.z;
-            live->shownH = ped.heading;
-            live->shown = true;
+            shownH = renderedHeading;
+        } else if (!shown || dist2 > 20.f * 20.f) {
+            shownX = ped.x;
+            shownY = ped.y;
+            shownZ = ped.z;
+            shownH = ped.heading;
+            {
+                std::lock_guard<std::mutex> lock(g_remoteMutex);
+                live->shownX = shownX;
+                live->shownY = shownY;
+                live->shownZ = shownZ;
+                live->shownH = shownH;
+                live->shown = true;
+            }
             PlaceRemotePlayerPed(body, ped.x, ped.y, ped.z, ped.heading);
             ApplySyncedPlayerFields(id, body);
             DebugPedPose("H1", "snap", id, body, ped, false);
@@ -4999,36 +5052,43 @@ static void ApplyRemotePeds() {
                             "(CClientPed.cpp 8765-8822) is not wired; keeping the 0.35 position step. "
                             "CPed::SetTargetRotation is SetRemotePedHeading (+0x6C4/+0x6C8).");
             }
-            live->shownX += dx * 0.35f;
-            live->shownY += dy * 0.35f;
-            live->shownZ += dz * 0.35f;
+            shownX += dx * 0.35f;
+            shownY += dy * 0.35f;
+            shownZ += dz * 0.35f;
             if (ped.keysync) {
                 // CClientPed::SetTargetRotation(float) (CClientPed.cpp 5332-5339) writes
                 // the heading at once. ReadPlayerPuresync and ReadKeysync use that overload.
-                live->shownH = ped.heading;
+                shownH = ped.heading;
             } else {
-                float turn = ped.heading - live->shownH;
+                float turn = ped.heading - shownH;
                 constexpr float pi = 3.14159265f;
                 while (turn > pi) turn -= 2.f * pi;
                 while (turn < -pi) turn += 2.f * pi;
-                live->shownH += turn * 0.35f;
+                shownH += turn * 0.35f;
+            }
+            {
+                std::lock_guard<std::mutex> lock(g_remoteMutex);
+                live->shownX = shownX;
+                live->shownY = shownY;
+                live->shownZ = shownZ;
+                live->shownH = shownH;
             }
             auto* raw = static_cast<unsigned char*>(body);
             auto* matrix = *reinterpret_cast<unsigned char**>(raw + 0x18);
             const auto matrixAddr = reinterpret_cast<uintptr_t>(matrix);
             if (matrix && (matrixAddr & 3u) == 0 && matrixAddr > 0x10000u) {
-                *reinterpret_cast<float*>(matrix + 0x30) = live->shownX;
-                *reinterpret_cast<float*>(matrix + 0x34) = live->shownY;
-                *reinterpret_cast<float*>(matrix + 0x38) = live->shownZ;
+                *reinterpret_cast<float*>(matrix + 0x30) = shownX;
+                *reinterpret_cast<float*>(matrix + 0x34) = shownY;
+                *reinterpret_cast<float*>(matrix + 0x38) = shownZ;
             }
-            *reinterpret_cast<float*>(raw + 0x08) = live->shownX;
-            *reinterpret_cast<float*>(raw + 0x0C) = live->shownY;
-            *reinterpret_cast<float*>(raw + 0x10) = live->shownZ;
+            *reinterpret_cast<float*>(raw + 0x08) = shownX;
+            *reinterpret_cast<float*>(raw + 0x0C) = shownY;
+            *reinterpret_cast<float*>(raw + 0x10) = shownZ;
             DebugPedPose("H3", "lerp", id, body, ped, false);
         }
         // CPlaceable::SetHeading is not exported on libGTASA 2.10. Yaw is
         // CMatrix::SetRotateZOnly plus fCurrentRotation / fTargetRotation.
-        if (!ped.serverPed) SetRemotePedHeading(body, live->shownH);
+        if (!ped.serverPed) SetRemotePedHeading(body, shownH);
         // The snap branch already consumed the one-shot flags. The lerp branch has not.
         ApplySyncedPlayerFields(id, body);
         if (!ped.serverPed && std::fabs(ped.vx) + std::fabs(ped.vy) + std::fabs(ped.vz) > 0.001f) {
@@ -5058,6 +5118,7 @@ static void ApplyRemotePeds() {
             TaskFns& api = Tasks();
             void* intel = PedIntel(found->second.ped);
             if (intel && api.clearTasks) api.clearTasks(intel, true, true);
+            std::lock_guard<std::mutex> lock(g_remoteMutex);
             live->animationKilled = false;
         }
         // ped.fire is the attack button from NoteRemotePlayerSync / NoteRemoteAim, not
@@ -5080,6 +5141,7 @@ static void ApplyRemotePeds() {
             // Physical takeover from PED_START_SYNC seeds airborne/climb anchor.
             // Matches mta_neon CClientPed::SetNativeTaskPhysicalTakeoverState.
             // Full implementation requires CTaskSimpleClimb equivalent on Android.
+            std::lock_guard<std::mutex> lock(g_remoteMutex);
             live->physicalTakeoverPending = false;
         }
 
@@ -7585,9 +7647,8 @@ void RequestRemoteReset() {
     }
     {
         std::lock_guard<std::mutex> lock(g_remoteMutex);
-        g_remotePeds.clear();
-        g_forget.clear();
-        g_streamedActors.clear();
+        // Defer g_remotePeds/g_forget/g_streamedActors clearing to ApplyRemotePeds on the game thread
+        // so live RemotePed pointers held across native calls never dangle on reconnect.
         g_pendingLocalWasted = {};
         g_localClothes = DefaultCjClothes();
         g_localClothesDirty = true;
@@ -8100,6 +8161,7 @@ void LockPedArmorCurrent(uint32_t) {}
 void ResolvePedVitalsLockCurrent(uint32_t, float, float) {}
 void UnlockPedVitals(uint32_t) {}
 void ForgetPedNativeTaskState(uint32_t) {}
+void ResetPedNativeTaskState() {}
 void SetPedVitals(uint32_t, float, float) {}
 void NoteRemoteClothes(uint32_t, const std::vector<WorldRPG::Entity::PedClothes>&) {}
 bool NotePedClothes(uint32_t, const char*, const char*, int, bool) { return false; }
