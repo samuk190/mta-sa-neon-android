@@ -8,6 +8,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [1.0.0-alpha.10]
+
+### Fixed — tapping the shortcut bar moved the character
+
+The inventory shortcut bar is drawn by Lua with no cursor showing, so `MtaDxView.onTouchEvent` returned false for every touch and the touch went to the game's movement controls: pressing a slot walked the character. New Android-only Lua function `addTouchCaptureZone(x, y, width, height)` (no desktop counterpart: on desktop a click reaches a resource only while it owns the cursor). Rectangles are in `guiGetScreenSize` coordinates and last one rendered frame (`g_touchZones`, cleared before `onClientPreRender`). The pump sends them as a `T x y w h ...` header line after the `V` line; `MtaDxView.parseTouchZones` reads it, a touch that starts inside a zone is consumed by the overlay (the game never sees it) and `ApplyCursorEvent` delivers it as root `onClientClick` (left, down/up, actions 10/11) while no cursor is showing. A zone touch is ignored once a cursor is showing. `worldrpg_inventory/client/bpc_panel.lua` registers the five slot rectangles on every `view.drawHotbar` (HF main commit 53bd70b); the existing `onClientClick` shortcut handler is unchanged.
+
+### Fixed — QUIC is tried for every server, not only those with the Android badge
+
+`MainActivity.launchGame` probed the private QUIC listener (`PrivateQuic.discoverPort`, HTTPS `/neon-quic/info` pinned to the embedded CA) only when the ASE reply carried `android=1` or the favorite started with `quic://`. A server that restarted without the badge sent the phone to the classic RakNet route, where the join stalled after `PLAYER_JOINDATA` and ended in `Connection timed out`. The probe now runs for every selected entry, legacy ones included, and falls back to the classic route only when it does not answer (3 s connect, 4 s read). Android-only client change; the desktop client has no QUIC route.
+
+### Fixed — `engineLoadIFP` could overflow GTA's animation array and reuse GTA's `ped` block
+
+`NativeLoadIFP` (CLuaEngineDefs.cpp:950-1048 is the desktop `EngineLoadIFP`; desktop keeps custom hierarchies in its own `CClientIFP`, not in the game array) handed every file to `CAnimManager::LoadAnimFile`.
+On libGTASA 2.10 arm64 the global array holds 2500 hierarchies (stride 0x28 at `GetAnimation` 0x466aa4, size 0x186a0) and sits right before `ms_aAnimBlocks`, so a large file wrote past it. A file whose internal name is `ped` also re-pointed GTA's own `ped` block.
+Now: only ANP2/ANP3 files whose animation count still fits are loaded, each under a unique short alias (`wrifpN`, block name is `char[16]`), and the registered block is verified and logged (`DIAG IFP block ...`). Files that do not fit are skipped with a log line and the ped keeps the default animations. The per-ped replacement (desktop `CAnimManagerSA::ReplaceAnimation`) is not ported yet.
+
+### Added — bone attachments (`attachElementToBone`)
+
+- New Android-only Lua function `attachElementToBone(element, ped, bone, x, y, z, rx, ry, rz)`. The attachment keeps a GTA bone tag (`ServerWorld::Attachment::bone`) and is placed every frame from the real bone matrix in the same `CWorld::ProcessPedsAfterPreRender` hook that places attached elements (`WorldObjects::PostPedsAfterPreRender`, desktop `CClientGame::PostWorldProcessPedsAfterPreRenderHandler`, CClientGame.cpp:4122-4157). The desktop client has no such function; the math follows the PC `worldrpg_pattach` resource (`client.lua:320-395`): offset rotation times the bone's 3x3 rows, position at the bone plus the offset in the bone axes (`ServerWorld::ComposeBoneAttachedTransform`). `attachElements` and `detachElements` clear the bone.
+- Fixes the bandolier strap poking through the body when running. Device data showed the chest bone leaning 0.13 m forward on average (up to 0.23 m) while the strap, attached to the ped origin, stayed upright. The matching `worldrpg_weapon_skins` Lua change is a separate PR; clients without this function keep the origin attachment.
+- `WorldNativeHooks::ReadElementBoneMatrixOnGameThread` reads the bone matrix on the game thread without `RunQuery`; Lua still goes through the queued `getElementBoneMatrix`.
+
 ### Added — automatic QUIC through a private PKI
 
 - A server that shows the Android badge (or an explicit `quic://` favorite) is probed on `https://<host>/neon-quic/info` (TCP 443, trusted only against the embedded server CA in `PrivateQuic`). When it answers, the launcher enrolls the Keystore key at `/neon-quic/enroll`, dials QUIC on the port the server reports and skips netc, whatever the PC Network toggle says. When the probe fails the old classic/netc route is used unchanged.

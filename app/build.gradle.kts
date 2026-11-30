@@ -59,8 +59,8 @@ android {
         applicationId = "com.saonline.neonlauncher"
         minSdk = 26
         targetSdk = 34
-        versionCode = 9
-        versionName = "1.0.0-alpha.9"
+        versionCode = 10
+        versionName = "1.0.0-alpha.10"
 
         resValue("string", "app_name", launcherTitle)
 

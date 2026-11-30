@@ -1152,6 +1152,25 @@ static int l_guiGetScreenSize(lua_State* L) {
     return 2;
 }
 
+// Android-only extension, no desktop counterpart (desktop clicks reach a resource only while it owns the cursor).
+// addTouchCaptureZone(x, y, width, height) marks a screen rectangle, in the coordinates of guiGetScreenSize, whose
+// touches belong to the interface: the overlay consumes a touch that starts inside it, so the character does not move,
+// and delivers it as onClientClick (left, down/up) although no cursor is showing. The zone lasts for the frame in which
+// it is added; a resource that draws a tappable bar calls this on every render, and a stopped resource leaves no zone.
+struct TouchZone { float x, y, w, h; };
+static std::vector<TouchZone> g_touchZones;
+static constexpr size_t kMaxTouchZones = 32;
+static int l_addTouchCaptureZone(lua_State* L) {
+    for (int i = 1; i <= 4; ++i) {
+        if (!lua_isnumber(L, i) || !std::isfinite(lua_tonumber(L, i))) { lua_pushboolean(L, 0); return 1; }
+    }
+    const float w = static_cast<float>(lua_tonumber(L, 3)), h = static_cast<float>(lua_tonumber(L, 4));
+    if (w <= 0.f || h <= 0.f || g_touchZones.size() >= kMaxTouchZones) { lua_pushboolean(L, 0); return 1; }
+    g_touchZones.push_back({static_cast<float>(lua_tonumber(L, 1)), static_cast<float>(lua_tonumber(L, 2)), w, h});
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
 static int l_getTickCount(lua_State* L) {
     lua_pushinteger(L, static_cast<lua_Integer>(DxNow()));
     return 1;
@@ -2349,6 +2368,7 @@ static void installDxBindings(lua_State* L) {
         {"dxDrawImageSection", l_dxDrawImageSection},
         {"tocolor", l_tocolor},
         {"guiGetScreenSize", l_guiGetScreenSize},
+        {"addTouchCaptureZone", l_addTouchCaptureZone},
         {"getCursorPosition", l_getCursorPosition},
         {"setCursorPosition", l_setCursorPosition},
         {"getTickCount", l_getTickCount},
@@ -3257,9 +3277,28 @@ static void ApplyGuiMouse(const CursorEvent& ev) {
 }
 
 // button, state, absoluteX, absoluteY, worldX, worldY, worldZ, clickedElement.
+static constexpr int kTouchZoneActionBase = 10;  // 10 down, 11 up: a touch inside an addTouchCaptureZone rectangle
 static void ApplyCursorEvent(const CursorEvent& ev) {
     float px = 0, py = 0, pz = 0, heading = 0;
     WorldRPG::Game::CopyPose(px, py, pz, heading);
+    if (ev.action >= kTouchZoneActionBase) {
+        // The overlay took this touch from the game because it started in a zone the resource drew
+        // (addTouchCaptureZone). No cursor is showing, so only the root onClientClick fires; widgets and
+        // the cursor position belong to the cursor path.
+        if (GuiCursorShown()) return;
+        lua_State* L = g_dx.L;
+        if (!L) return;
+        lua_pushstring(L, "left");
+        lua_pushstring(L, ev.action == kTouchZoneActionBase ? "down" : "up");
+        lua_pushnumber(L, ev.x);
+        lua_pushnumber(L, ev.y);
+        lua_pushnumber(L, px);
+        lua_pushnumber(L, py);
+        lua_pushnumber(L, pz);
+        lua_pushboolean(L, 0);
+        fireHandlers("onClientClick", 8, ClientRootElement());
+        return;
+    }
     if (!GuiCursorShown()) return;  // a handler closed the panel; the rest of the gesture is not a click
     g_cursorX = ev.x;
     g_cursorY = ev.y;
@@ -3513,8 +3552,40 @@ void ActiveVmOnVehicleWeaponHit(uint32_t vehicleId, int weaponType, uint32_t hit
     ActiveVmFireElementEvent(L, "onClientVehicleWeaponHit", vehicleId, 7);
 }
 
+namespace {
+double DiagThreadCpuMs() {
+    timespec ts{};
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;
+}
+struct DiagPumpTimes {
+    double cpu0 = DiagThreadCpuMs();
+    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    std::chrono::steady_clock::time_point mark = start;
+    double t[10] = {};
+    void lap(int i) {
+        const auto now = std::chrono::steady_clock::now();
+        t[i] += std::chrono::duration<double, std::milli>(now - mark).count();
+        mark = now;
+    }
+    ~DiagPumpTimes() {
+        const double total = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        t[9] = total;
+        for (int i = 0; i < 9; ++i) t[9] -= t[i];
+        static auto lastLog = std::chrono::steady_clock::time_point{};
+        const auto now = std::chrono::steady_clock::now();
+        if ((total > 60.0 && now - lastLog > std::chrono::milliseconds(250)) || now - lastLog > std::chrono::seconds(2)) {
+            LUA_LOGI("DIAG pump total=%.1f cpu=%.1f rpc=%.1f timers=%.1f input=%.1f misc=%.1f pre=%.1f peds=%.1f publish=%.1f hud=%.1f render=%.1f tail=%.1f",
+                     total, DiagThreadCpuMs() - cpu0, t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8], t[9]);
+            lastLog = now;
+        }
+    }
+};
+}  // namespace
+
 std::string LuaVMStub::pumpDx(bool renderFrame) {
     if (!pImpl_->L) return {};
+    DiagPumpTimes diagPump;
     ServerRpc::Pump();       // server RPCs that write Lua-owned state (camera, world, binds, objects)
     WorldRPG::Audio::VoiceRuntime::Pump([L = pImpl_->L](const char* eventName, uint32_t playerId) {
         lua_getglobal(L, "source");
@@ -3540,6 +3611,7 @@ std::string LuaVMStub::pumpDx(bool renderFrame) {
         }
         lua_setglobal(pImpl_->L, "source");
     }
+    diagPump.lap(0);
     const auto now = DxNow();
     // Index loop: a timer callback may call setTimer, which reallocates g_dx.timers.
     for (size_t i = 0; i < g_dx.timers.size(); ++i) {
@@ -3549,10 +3621,23 @@ std::string LuaVMStub::pumpDx(bool renderFrame) {
             lua_State* T = RefVmOr(g_dx.timers[i].ref, pImpl_->L);
             VmScope vm(T);
             Vms::PushRef(T, g_dx.timers[i].ref);
+            char diagSrc[160] = "?";
+            {
+                lua_pushvalue(T, -1);
+                lua_Debug ar{};
+                if (lua_getinfo(T, ">S", &ar)) snprintf(diagSrc, sizeof diagSrc, "%s:%d", ar.short_src, ar.linedefined);
+            }
+            const auto diagTimerT0 = std::chrono::steady_clock::now();
             if (lua_pcall(T, 0, 0, 0) != LUA_OK) {
                 LUA_LOGE("Lua timer: %s", lua_tostring(T, -1));
                 NoteScriptError("timer", lua_tostring(T, -1));
                 lua_pop(T, 1);
+            }
+            const double diagTimerMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - diagTimerT0).count();
+            if (diagTimerMs > 15.0) {
+                static int diagTimerLines = 0;
+                if (diagTimerLines++ < 400)
+                    LUA_LOGI("DIAG timer %.1f ms interval=%d src=%s", diagTimerMs, static_cast<int>(g_dx.timers[i].interval), diagSrc);
             }
         }
         g_dx.timers[i].next = now + static_cast<std::uint64_t>(g_dx.timers[i].interval);
@@ -3560,6 +3645,7 @@ std::string LuaVMStub::pumpDx(bool renderFrame) {
     }
     g_dx.timers.erase(std::remove_if(g_dx.timers.begin(), g_dx.timers.end(),
         [](const DxRuntime::Timer& timer) { return timer.times == 0; }), g_dx.timers.end());
+    diagPump.lap(1);
     std::vector<UiInput> inputs;
     {
         std::lock_guard lock(g_inputMutex);
@@ -3593,19 +3679,37 @@ std::string LuaVMStub::pumpDx(bool renderFrame) {
             lua_setglobal(L, "source");
         }
     }
-    ApplyKeyEvents();
-    ApplyChatCommands();
-    PumpEndedSounds();
-    BrowserPumpEvents(g_dx.L);
-    RunDeviceSelfTest();
-    ApplySvgUpdates();
+    diagPump.lap(2);
+    {
+        double m[6];
+        auto t0 = std::chrono::steady_clock::now();
+        const auto step = [&t0](double& out) {
+            const auto t1 = std::chrono::steady_clock::now();
+            out = std::chrono::duration<double, std::milli>(t1 - t0).count();
+            t0 = t1;
+        };
+        ApplyKeyEvents(); step(m[0]);
+        ApplyChatCommands(); step(m[1]);
+        PumpEndedSounds(); step(m[2]);
+        BrowserPumpEvents(g_dx.L); step(m[3]);
+        RunDeviceSelfTest(); step(m[4]);
+        ApplySvgUpdates(); step(m[5]);
+        static auto lastLog = std::chrono::steady_clock::time_point{};
+        const double sum = m[0] + m[1] + m[2] + m[3] + m[4] + m[5];
+        if (sum > 30.0 && t0 - lastLog > std::chrono::milliseconds(500)) {
+            LUA_LOGI("DIAG misc keys=%.1f chat=%.1f sounds=%.1f browser=%.1f selftest=%.1f svg=%.1f", m[0], m[1], m[2], m[3], m[4], m[5]);
+            lastLog = t0;
+        }
+    }
     g_dx.frame.clear();
     g_dx.postGuiFrame.clear();
+    diagPump.lap(3);
     if (!renderFrame) {
         PulseSpatial();
         PublishClientObjects();
         return {};
     }
+    g_touchZones.clear();  // zones belong to one rendered frame (addTouchCaptureZone)
     DxBeginFrame(g_dx.frame);
     PulseCamera();
     PulseSpatial();
@@ -3621,16 +3725,26 @@ std::string LuaVMStub::pumpDx(bool renderFrame) {
     g_dx.hasLastPreRender = true;
     DxSetAspectRatioAdjustmentAllowed(true);
     lua_pushnumber(pImpl_->L, timeSliceMs);
+    diagPump.lap(3);
     fireHandlers("onClientPreRender", 1, ClientRootElement());
     DxSetAspectRatioAdjustmentAllowed(false);
+    diagPump.lap(4);
     fireHandlers("onClientPedsProcessed", 0, ClientRootElement());
+    diagPump.lap(5);
+    // Publish immediately after pre-render/peds-processed so objects attached to
+    // peds (e.g. holsters/bandoliers/pAttach) reach MainThread without waiting
+    // for onClientHUDRender/onClientRender DX work.
+    PublishClientObjects();
+    diagPump.lap(6);
     if (!WorldRPG::Debug::Flag("nodx")) {
         DxSetAspectRatioAdjustmentAllowed(true);
         fireHandlers("onClientHUDRender", 0, ClientRootElement());
         DxSetAspectRatioAdjustmentAllowed(false);
+        diagPump.lap(7);
         DxSetAspectRatioAdjustmentAllowed(true);
         fireHandlers("onClientRender", 0, ClientRootElement());
         DxSetAspectRatioAdjustmentAllowed(false);
+        diagPump.lap(8);
     }
     // Publish after pre-render/render so objects repositioned in onClientPreRender
     // (e.g. attached weapon holsters/bandoliers) reach the game thread on the same pulse.
@@ -3654,7 +3768,17 @@ std::string LuaVMStub::pumpDx(bool renderFrame) {
     if (!out.empty()) {
         // Frame-local UI coordinates: Java scales the screen canvas and inversely
         // maps touches. Render targets retain their explicit bitmap dimensions.
-        const std::string viewport = "V " + std::to_string(g_dx.screenW) + " " + std::to_string(g_dx.screenH) + "\n";
+        std::string viewport = "V " + std::to_string(g_dx.screenW) + " " + std::to_string(g_dx.screenH) + "\n";
+        // "T" line: touch capture zones of this frame (addTouchCaptureZone), x y w h each, in the same coordinates.
+        if (!g_touchZones.empty()) {
+            viewport += "T";
+            for (const TouchZone& zone : g_touchZones) {
+                char numbers[96];
+                std::snprintf(numbers, sizeof(numbers), " %.1f %.1f %.1f %.1f", zone.x, zone.y, zone.w, zone.h);
+                viewport += numbers;
+            }
+            viewport += "\n";
+        }
         out.insert(out.compare(0, 2, "C\n") == 0 ? 2 : 0, viewport);
     }
     // Match MtaDxView's DxFrameQueue(200000) cap so complex HUDs/GUIs/postGUI frames are not truncated at 24 KB.

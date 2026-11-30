@@ -18,10 +18,12 @@
 #include "WorldObjects.h"
 
 #include "GameEngine.h"
+#include "WorldNativeHooks.h"
 #include "../shared/WorldObjectFeed.h"
 #include "../shared/ServerWorld.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <unordered_map>
 #include <vector>
@@ -190,6 +192,13 @@ std::unordered_map<void*, uint32_t> g_byEntity;
 std::vector<State> g_states;
 uint64_t g_revision = 0;
 int g_frame = 0;
+// Local pose lead, see Pulse. Game thread only. Used only until the post-PreRender hook runs.
+float g_prevPoseX = 0.f, g_prevPoseY = 0.f, g_prevPoseZ = 0.f;
+float g_leadX = 0.f, g_leadY = 0.f, g_leadZ = 0.f;
+bool g_havePrevPose = false;
+// Objects PostPedsAfterPreRender placed last frame. Pulse leaves their transform to it.
+std::unordered_map<uint32_t, bool> g_postPlaced;
+bool g_postHookRan = false;
 
 bool SameTransform(const State& a, const State& b) {
     return a.x == b.x && a.y == b.y && a.z == b.z && a.rx == b.rx && a.ry == b.ry && a.rz == b.rz &&
@@ -262,6 +271,22 @@ void Pulse(float cameraX, float cameraY, float cameraZ) {
     Api& api = Engine();
     if (!api.ok) return;
     ++g_frame;
+    // The local pose is sampled in the script hook, before this frame's physics step. The ped is drawn one
+    // step further on, so a bone-less attachment (holster, bandolier) trailed behind a walking player.
+    // Lead the local base pose by the step measured between the last two samples. A warp is not a step.
+    g_leadX = g_leadY = g_leadZ = 0.f;
+    if (g_havePrevPose && !g_postHookRan) {
+        const float dx = cameraX - g_prevPoseX, dy = cameraY - g_prevPoseY, dz = cameraZ - g_prevPoseZ;
+        if (dx * dx + dy * dy + dz * dz <= 1.f) {
+            g_leadX = dx;
+            g_leadY = dy;
+            g_leadZ = dz;
+        }
+    }
+    g_prevPoseX = cameraX;
+    g_prevPoseY = cameraY;
+    g_prevPoseZ = cameraZ;
+    g_havePrevPose = true;
     StreamCenter(api, cameraX, cameraY, cameraZ);
     // Objects GTA deleted or reused under us are forgotten, never touched again.
     for (auto it = g_live.begin(); it != g_live.end();) {
@@ -294,6 +319,9 @@ void Pulse(float cameraX, float cameraY, float cameraZ) {
         float heading = 0.f;
         if (rootId == WorldRPG::ServerWorld::LocalPlayer()) {
             WorldRPG::Game::CopyPose(pos[0], pos[1], pos[2], heading);
+            pos[0] += g_leadX;
+            pos[1] += g_leadY;
+            pos[2] += g_leadZ;
             rotDeg[2] = heading * kRadToDeg;
             return true;
         }
@@ -348,7 +376,8 @@ void Pulse(float cameraX, float cameraY, float cameraZ) {
         State s = *entry.second;
         if (hasAttachments) {
             float attPos[3] = {}, attRotDeg[3] = {};
-            if (WorldRPG::ServerWorld::ResolveAttachedTransform(s.id, resolveBasePose, attPos, attRotDeg)) {
+            if (WorldRPG::ServerWorld::ResolveAttachedTransform(s.id, resolveBasePose, attPos, attRotDeg,
+                                                                &WorldRPG::Gta::ReadElementBoneMatrixOnGameThread)) {
                 constexpr float kDegToRad = 0.017453292519943295f;
                 s.x = attPos[0];
                 s.y = attPos[1];
@@ -389,10 +418,17 @@ void Pulse(float cameraX, float cameraY, float cameraZ) {
     }
     // Move what changed; create what is new, a few per frame.
     int creates = 0;
-    for (const auto& [d2, s] : wanted) {
-        auto found = g_live.find(s.id);
+    for (const auto& [d2, s0] : wanted) {
+        auto found = g_live.find(s0.id);
         if (found != g_live.end() && found->second.entity) {
             const State& was = found->second.state;
+            State s = s0;
+            // PostPedsAfterPreRender places an object attached to a ped body from the live CPed, after this
+            // frame's physics step. Keep its transform and apply only the flag and alpha changes here.
+            if (g_postPlaced.count(s.id)) {
+                s.x = was.x; s.y = was.y; s.z = was.z;
+                s.rx = was.rx; s.ry = was.ry; s.rz = was.rz;
+            }
             if (!SameTransform(was, s) || was.collisions != s.collisions || was.interior != s.interior ||
                 was.frozen != s.frozen || was.alpha != s.alpha) {
                 Move(api, found->second, s);
@@ -400,12 +436,103 @@ void Pulse(float cameraX, float cameraY, float cameraZ) {
             }
             continue;
         }
+        const State& s = s0;
         if (creates >= kCreatesPerFrame) continue;
         ++creates;
         if (void* entity = Create(api, s)) {
             g_live[s.id] = {entity, s};
             g_byEntity[entity] = s.id;
         }
+    }
+}
+
+namespace {
+// The pose GTA draws for a CPed: matrix position at +0x30 and the forward row's heading
+// (FindPlayerHeading, libGTASA 2.10 0x4f0720: atan2(-forward.x, forward.y); 0 is north, west is +90 degrees,
+// the MTA rotation). Anything that is not a live ped body returns false and keeps the Pulse placement.
+bool LivePedBasePose(void* entity, float pos[3], float rotDeg[3]) {
+    auto* ped = static_cast<unsigned char*>(entity);
+    const auto pedAddr = reinterpret_cast<uintptr_t>(ped);
+    if (!ped || (pedAddr & 7u) != 0 || pedAddr < 0x10000u) return false;
+    if ((ped[0x5A] & 7u) != 3u) return false;  // CEntity::m_nType, 3 = ped
+    const auto* matrix = *reinterpret_cast<unsigned char* const*>(ped + 0x18);
+    const auto matrixAddr = reinterpret_cast<uintptr_t>(matrix);
+    if (!matrix || (matrixAddr & 3u) != 0 || matrixAddr < 0x10000u) return false;
+    const float fx = *reinterpret_cast<const float*>(matrix + 0x10);
+    const float fy = *reinterpret_cast<const float*>(matrix + 0x14);
+    pos[0] = *reinterpret_cast<const float*>(matrix + 0x30);
+    pos[1] = *reinterpret_cast<const float*>(matrix + 0x34);
+    pos[2] = *reinterpret_cast<const float*>(matrix + 0x38);
+    if (!std::isfinite(pos[0]) || !std::isfinite(pos[1]) || !std::isfinite(pos[2]) || !std::isfinite(fx) ||
+        !std::isfinite(fy) || (fx == 0.f && fy == 0.f))
+        return false;
+    constexpr float kRadToDeg = 57.29577951308232f;
+    rotDeg[0] = rotDeg[1] = 0.f;
+    rotDeg[2] = std::atan2(-fx, fy) * kRadToDeg;
+    return true;
+}
+
+// TEMPORARY DIAG: confirms the matrix attachElementToBone places objects from is in world space. Logs the local
+// ped's bone 3 matrix position against CPed::GetBonePosition for a few frames.
+void DiagBoneMatrix() {
+    static int lines = 0, tick = 0;
+    if (lines >= 6 || (++tick % 120) != 0) return;
+    using GetBone = void (*)(void*, float*, uint32_t, bool);
+    static GetBone getBone = nullptr;
+    static bool looked = false;
+    if (!looked) {
+        looked = true;
+        if (void* handle = dlopen("libGTASA.so", RTLD_NOLOAD | RTLD_GLOBAL))
+            getBone = reinterpret_cast<GetBone>(dlsym(handle, "_ZN4CPed15GetBonePositionER5RwV3djb"));
+    }
+    const uint32_t local = WorldRPG::ServerWorld::LocalPlayer();
+    void* ped = WorldRPG::Game::ElementEntity(local);
+    float root[3], rot[3], mat[16] = {}, ref[3] = {};
+    if (!getBone || !LivePedBasePose(ped, root, rot) || !*reinterpret_cast<void**>(static_cast<unsigned char*>(ped) + 0x20) ||
+        !WorldRPG::Gta::ReadElementBoneMatrixOnGameThread(local, 3, mat))
+        return;
+    getBone(ped, ref, 3, true);
+    ++lines;
+    WO_LOGI("DIAG bone3 matrix pos=%.2f,%.2f,%.2f GetBonePosition=%.2f,%.2f,%.2f root=%.2f,%.2f,%.2f", mat[12], mat[13],
+            mat[14], ref[0], ref[1], ref[2], root[0], root[1], root[2]);
+}
+}  // namespace
+
+// Desktop CClientGame::PostWorldProcessPedsAfterPreRenderHandler (CClientGame.cpp:4122-4157): attached
+// elements are placed after the world step and the ped PreRender, from the parent's matrix of that frame.
+// Pulse runs before the physics step, so a pose taken there trails a walking ped by one step.
+void PostPedsAfterPreRender() {
+    g_postHookRan = true;
+    g_postPlaced.clear();
+    if (g_live.empty() || !WorldRPG::ServerWorld::HasAnyAttachments()) return;
+    Api& api = Engine();
+    if (!api.ok) return;
+    const auto base = [](uint32_t rootId, float pos[3], float rotDeg[3]) -> bool {
+        return LivePedBasePose(WorldRPG::Game::ElementEntity(rootId), pos, rotDeg);
+    };
+    constexpr float kDegToRad = 0.017453292519943295f;
+    for (auto& [id, live] : g_live) {
+        if (!live.entity || !StillOurs(api, live.entity, live.state.model)) continue;
+        float pos[3] = {}, rotDeg[3] = {};
+        if (!WorldRPG::ServerWorld::ResolveAttachedTransform(id, base, pos, rotDeg,
+                                                             &WorldRPG::Gta::ReadElementBoneMatrixOnGameThread)) continue;
+        State s = live.state;
+        s.x = pos[0];
+        s.y = pos[1];
+        s.z = pos[2];
+        s.rx = rotDeg[0] * kDegToRad;
+        s.ry = rotDeg[1] * kDegToRad;
+        s.rz = rotDeg[2] * kDegToRad;
+        g_postPlaced[id] = true;
+        if (SameTransform(live.state, s)) continue;
+        Move(api, live, s);
+        live.state = s;
+    }
+    DiagBoneMatrix();
+    static bool logged = false;
+    if (!logged && !g_postPlaced.empty()) {
+        logged = true;
+        WO_LOGI("DIAG attach post-PreRender placed %zu object(s) from the live ped matrix", g_postPlaced.size());
     }
 }
 
@@ -436,6 +563,7 @@ void Reset() {
     for (auto& [id, live] : g_live)
         if (api.ok) Destroy(api, live);
     g_live.clear();
+    g_postPlaced.clear();
     g_byEntity.clear();
     g_states.clear();
     g_revision = 0;

@@ -2654,6 +2654,33 @@ static void SampleVehicleTouchControlBounds(bool inVehicle) {
     }
 }
 
+// TEMPORARY DIAG: which native touch widgets are enabled, and the player's vehicle state, each time the set
+// changes. Finds what shows the pedal, brake and horn buttons while the player walks (CTouchInterface::m_pWidgets,
+// +0x58 draw alpha, +0x59 enabled; see SampleVehicleTouchControlBounds).
+static void DiagTouchWidgets(void* vehicle) {
+    static void* library = dlopen("libGTASA.so", RTLD_NOLOAD | RTLD_GLOBAL);
+    static const auto* widgets = library ? static_cast<const unsigned char* const*>(
+        dlsym(library, "_ZN15CTouchInterface10m_pWidgetsE")) : nullptr;
+    if (!widgets) return;
+    static std::string last;
+    static int lines = 0;
+    if (lines >= 120) return;
+    std::string now = vehicle ? "veh " : "foot ";
+    for (size_t i = 0; i < 190; ++i) {
+        const auto* widget = widgets[i];
+        if (!widget || (widget[0x59] == 0 && widget[0x58] == 0)) continue;
+        char item[24];
+        // index:enabled/drawAlpha, with the alpha in steps of 64 so a fade does not flood the log
+        std::snprintf(item, sizeof(item), "%zu:%u/%u ", i, static_cast<unsigned>(widget[0x59]),
+                      static_cast<unsigned>(widget[0x58]) / 64u);
+        now += item;
+    }
+    if (now == last) return;
+    last = now;
+    ++lines;
+    ENGINE_LOGI("DIAG widgets %s", now.c_str());
+}
+
 using EnterCarFirstTask = void* (*)(void*, void*);
 static EnterCarFirstTask g_enterCarFirstTask = nullptr;
 static void* (*g_createEnterCarSubTask)(void*, int, void*) = nullptr;
@@ -2791,6 +2818,7 @@ static void WatchLocalVehicle() {
         c.firePress = pressed ? ++g_vehicleFireSequence : pendingPress;
     }
     SampleVehicleTouchControlBounds(vehicle != nullptr);
+    DiagTouchWidgets(vehicle);
     if (current == g_localVehicleId && (current == kNoVehicle || seat == g_localSeat)) return;
     g_localAttackLatch = 0;
     if (g_localVehicleId != kNoVehicle) {
@@ -6865,6 +6893,15 @@ static void GenerateRandomCars() {
     if (g_allowAmbientVehicles.load(std::memory_order_relaxed) && g_generateRandomCars) g_generateRandomCars();
 }
 
+// CWorld::ProcessPedsAfterPreRender (libGTASA 2.10 0x50cdc8) runs from Idle (0x4d8e60) after the physics step
+// and the ped PreRender, right before drawing. Desktop CClientGame::PostWorldProcessPedsAfterPreRenderHandler
+// (CClientGame.cpp:4122-4157) is hooked at that point to place attached elements. The original is called first.
+static void (*g_processPedsAfterPreRender)() = nullptr;
+static void ProcessPedsAfterPreRenderHook() {
+    if (g_processPedsAfterPreRender) g_processPedsAfterPreRender();
+    WorldObjects::PostPedsAfterPreRender();
+}
+
 static void ProcessCarGenerators() {
     if (g_allowAmbientVehicles.load(std::memory_order_relaxed) && g_processCarGenerators) g_processCarGenerators();
 }
@@ -6932,6 +6969,20 @@ bool InstallServerSessionHook() {
         ENGINE_LOGE("DIAG server session: could not bind single-player police/wanted suppression hooks");
     }
     VehiclePaint::Install(handle);
+    // The prologue of CWorld::ProcessPedsAfterPreRender holds a PC-relative ADRP, so it is entered through its
+    // JUMP_SLOT (the single call is Idle 0x4d8ff0 through the PLT stub 0x2312e0; slot 0x849a20).
+    // BindImports refuses the write unless the slot still holds the symbol address.
+    std::array<Import, 1> postPedImports{{
+        {"_ZN6CWorld25ProcessPedsAfterPreRenderEv", 0x849a20, reinterpret_cast<void*>(&ProcessPedsAfterPreRenderHook)},
+    }};
+    g_processPedsAfterPreRender = reinterpret_cast<decltype(g_processPedsAfterPreRender)>(
+        dlsym(handle, postPedImports[0].symbol));
+    if (g_processPedsAfterPreRender && BindImports(handle, postPedImports)) {
+        ENGINE_LOGI("DIAG attach: CWorld::ProcessPedsAfterPreRender hook installed");
+    } else {
+        g_processPedsAfterPreRender = nullptr;
+        ENGINE_LOGE("DIAG attach: could not hook CWorld::ProcessPedsAfterPreRender, attached objects keep the pre-physics lead");
+    }
     dlclose(handle);
     ENGINE_LOGI("Server session dispatcher installed before GTA threads (DoGameState)");
     return true;

@@ -186,6 +186,8 @@ bool CopyWeaponSpawn(uint32_t id, Entity::WeaponSpawn& out);
 struct Attachment {
     uint32_t parent = 0xFFFFFFFFu;
     float position[3] = {}, rotation[3] = {}; // Lua-facing rotation in degrees.
+    // Android extension (attachElementToBone): GTA bone tag on the parent ped, or -1 for a plain attachElements link.
+    int32_t bone = -1;
 };
 bool CopyAttachment(uint32_t id, Attachment& out);
 // setElementAttachedOffsets. Rotation stays in degrees, the same units CopyAttachment returns.
@@ -194,6 +196,8 @@ void NoteAttachedOffsets(uint32_t id, float x, float y, float z, float rx, float
 // CClientEntity::AttachTo (CClientEntity.cpp:632-665): links id under parent, or unlinks it when parent is
 // 0xFFFFFFFF. The offsets stay, as on desktop. An element is never attached to itself.
 void NoteAttachTo(uint32_t id, uint32_t parent);
+// Android extension: the bone of the parent ped the attachment follows (-1 clears it). Detaching also clears it.
+void NoteAttachBone(uint32_t id, int32_t bone);
 std::vector<uint32_t> CopyAttachedElements(uint32_t parent);
 bool HasAnyAttachments();
 // Desktop Utils::AttachedMatrix + CClientEntity::DoAttaching (CClientEntity.cpp:1185-1197,
@@ -201,12 +205,21 @@ bool HasAnyAttachments();
 void ComposeAttachedTransform(const float parentPos[3], const float parentRotDeg[3],
                               const float offsetPos[3], const float offsetRotDeg[3],
                               float outPos[3], float outRotDeg[3]);
+// Android extension following worldrpg_pattach/client.lua:320-395 (onPedsProcessed): the attached element's matrix is
+// offsetRotation * bone rotation, positioned at bonePosition + offset expressed in the bone axes. boneMat is the 16 floats
+// getElementBoneMatrix returns (rows right, forward, up, position). Angles are in degrees.
+void ComposeBoneAttachedTransform(const float boneMat[16], const float offsetPos[3], const float offsetRotDeg[3],
+                                  float outPos[3], float outRotDeg[3]);
 // Resolves world pose of an attached element by walking its parent chain (cycle-safe, max depth 8).
 // Returns false if id is not attached or the root ancestor pose cannot be resolved.
+// boneMatrixGetter reads the world bone matrix of a ped for a link made with attachElementToBone. Without one, or when it
+// fails, that link is composed with the plain parent pose, as attachElements does.
+using BoneMatrixGetter = std::function<bool(uint32_t pedId, int32_t bone, float outMat[16])>;
 bool ResolveAttachedTransform(
     uint32_t id,
     const std::function<bool(uint32_t, float[3], float[3])>& basePoseGetter,
-    float outPos[3], float outRotDeg[3]);
+    float outPos[3], float outRotDeg[3],
+    const BoneMatrixGetter& boneMatrixGetter = {});
 // PLAYER_QUIT (5): CPacketHandler::Packet_PlayerQuit -> CClientGame::QuitPlayer deletes the player element.
 // reason is CClientGame::QuitPlayer's text ("Quit", "Kicked", ... "Unknown").
 void OnPlayerQuit(uint32_t id, const char* reason = "Unknown");

@@ -163,6 +163,7 @@ std::vector<std::uint8_t> ReadTxdDictionary(const char* filepath) {
 
 #include <array>
 #include <cstddef>
+#include <cstdio>
 #include <cstring>
 #include <dlfcn.h>
 #include <optional>
@@ -757,12 +758,70 @@ bool NativeLoadIFP(std::span<const std::uint8_t> ifpBytes) {
                 dlsym(lib, "_ZN12CAnimManager12LoadAnimFileEP8RwStreambPA32_Kc"));
         }();
         if (!loadAnimFile) return;
+
+        // Safety guard (device-neutral, evidence from libGTASA.so 2.10 arm64):
+        //  - ms_aAnimations is 0x186a0 bytes and CAnimBlendHierarchy is 0x28 bytes (GetAnimation
+        //    0x466aa4: `mov w12,#0x28; madd`), so the global array holds exactly 2500 hierarchies.
+        //    It is followed directly by ms_aAnimBlocks (0xba7220), so an overflow corrupts the block table.
+        //  - ms_aAnimBlocks is 0x1680 bytes of 0x20-byte CAnimBlock entries, so 180 blocks.
+        //  - LoadAnimFile reuses the block whose name matches the ANP2/ANP3 name field
+        //    (CAnimManager::GetOrCreateAnimBlock in gta-reversed AnimManager.cpp:591-617), so a
+        //    file named "ped" would re-point GTA's own "ped" block at the new hierarchies.
+        constexpr std::int32_t kMaxHierarchies = 2500;
+        constexpr std::int32_t kMaxBlocks = 180;
+        constexpr std::size_t kHeaderName = 8;      // ANP2/ANP3: fourcc, size, char name[24], int count
+        constexpr std::size_t kHeaderCount = 32;
+        constexpr std::size_t kAliasMax = 15;       // CAnimBlock::Name is char[16]
+        if (copy.size() < kHeaderCount + 4 || (std::memcmp(copy.data(), "ANP3", 4) != 0 && std::memcmp(copy.data(), "ANP2", 4) != 0)) {
+            HOOK_LOGE("IFP: only ANP2/ANP3 files are loaded (header %.4s); animation block skipped",
+                      reinterpret_cast<const char*>(copy.data()));
+            return;
+        }
+        void* lib = dlopen("libGTASA.so", RTLD_NOLOAD | RTLD_NOW);
+        auto* numAnims = lib ? static_cast<std::int32_t*>(dlsym(lib, "_ZN12CAnimManager16ms_numAnimationsE")) : nullptr;
+        auto* numBlocks = lib ? static_cast<std::int32_t*>(dlsym(lib, "_ZN12CAnimManager16ms_numAnimBlocksE")) : nullptr;
+        auto* blocks = lib ? static_cast<std::uint8_t*>(dlsym(lib, "_ZN12CAnimManager14ms_aAnimBlocksE")) : nullptr;
+        if (!numAnims || !numBlocks || !blocks) {
+            HOOK_LOGE("IFP: CAnimManager globals not resolved; animation block skipped");
+            return;
+        }
+        std::int32_t fileAnims = 0;
+        std::memcpy(&fileAnims, copy.data() + kHeaderCount, sizeof(fileAnims));
+        if (fileAnims <= 0 || *numAnims < 0 || *numBlocks < 0 ||
+            *numAnims + fileAnims > kMaxHierarchies || *numBlocks + 1 > kMaxBlocks) {
+            HOOK_LOGE("IFP: GTA animation array has no room (file %d anims, used %d of %d, blocks %d of %d); "
+                      "block skipped, ped keeps the default animations",
+                      fileAnims, *numAnims, kMaxHierarchies, *numBlocks, kMaxBlocks);
+            return;
+        }
+
+        // Unique short engine alias so the real "ped" block (and any other GTA block) is never reused.
+        static std::uint32_t aliasSerial = 0;
+        char alias[kAliasMax + 1] = {};
+        std::snprintf(alias, sizeof(alias), "wrifp%u", ++aliasSerial);
+        std::memset(copy.data() + kHeaderName, 0, 24);
+        std::memcpy(copy.data() + kHeaderName, alias, std::strlen(alias));
+
         RwMemory mem{copy.data(), static_cast<std::uint32_t>(copy.size())};
         RwStream* stream = rw.open(kStreamMemory, kStreamRead, &mem);
         if (!stream) return;
+        const std::int32_t firstAnim = *numAnims;
         loadAnimFile(stream, true, nullptr);
         rw.close(stream, nullptr);
-        loaded = true;
+
+        // CAnimBlock: Name +0x00, IsLoaded +0x10, FirstAnimIdx +0x14, NumAnims +0x18 (GetAnimation 0x466aa4).
+        bool found = false;
+        for (std::int32_t i = 0; i < *numBlocks && i < kMaxBlocks; ++i) {
+            const std::uint8_t* b = blocks + static_cast<std::size_t>(i) * 0x20u;
+            if (strncmp(reinterpret_cast<const char*>(b), alias, 16) != 0) continue;
+            found = true;
+            HOOK_LOGI("DIAG IFP block %s: index %d loaded=%u first=%d anims=%d (hierarchies used %d->%d of %d)",
+                      alias, i, static_cast<unsigned>(b[0x10]), *reinterpret_cast<const std::int32_t*>(b + 0x14),
+                      *reinterpret_cast<const std::int32_t*>(b + 0x18), firstAnim, *numAnims, kMaxHierarchies);
+            break;
+        }
+        if (!found) HOOK_LOGE("IFP: block %s was not registered by LoadAnimFile", alias);
+        loaded = found;
     });
     return loaded;
 }

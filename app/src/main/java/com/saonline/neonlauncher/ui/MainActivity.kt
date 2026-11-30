@@ -210,10 +210,12 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             try {
                 val netcBuild = PcNetworkSettings.buildFor(server)
-                // A server that advertises Android support, or an explicit quic:// favorite, may run its own
-                // QUIC listener. It is used automatically when it answers; otherwise the classic path below stays.
-                val privateQuic = if (server.supportsAndroid || server.ip.startsWith("quic://"))
-                    withContext(Dispatchers.IO) { privateQuicFor(server) } else null
+                // Every server is probed for its private QUIC listener, whatever entry was selected and whether or not
+                // its ASE reply carries android=1. The probe is one HTTPS request pinned to the embedded server CA, so
+                // only a World RPG host answers it; any other host fails fast (3 s connect, 4 s read) and the classic
+                // path below stays. Gating it on the badge sent the phone down the RakNet route, where the join times
+                // out, whenever a restarted server briefly lost the badge.
+                val privateQuic = withContext(Dispatchers.IO) { privateQuicFor(server) }
                 val pcNetwork = privateQuic == null && PcNetworkSettings.isEnabled(this@MainActivity, server.ip, server.port)
                 // An empty path means the normal transport. The join dialog made
                 // sure the module exists; a bundled copy is installed here.

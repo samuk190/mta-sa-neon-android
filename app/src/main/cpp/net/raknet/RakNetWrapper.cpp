@@ -815,6 +815,15 @@ bool RakNetWrapper::IsReady() const {
     return pImpl_->ready.load();
 }
 
+// DIAG receive health for the "connection lost after join" investigation.
+static std::atomic<uint64_t> g_diagRecvPackets{0}, g_diagRecvBytes{0};
+static std::atomic<int64_t> g_diagLastRecvMs{0};
+static std::atomic<int> g_diagLastRecvId{-1};
+static int64_t DiagNowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 bool RakNetWrapper::IsConnected() const {
     if (pImpl_->pc) return IsRakNetConnected();
 #ifdef __ANDROID__
@@ -830,19 +839,38 @@ void RakNetWrapper::DoPulse() {
         // Hands queued game packets to the handler. Before the session is torn
         // down everything left is delivered, so a SERVER_DISCONNECTED (kick, ban,
         // netcode refusal) that arrived with the close is still seen.
-        const auto drain = [this](int limit) {
+        // budgetMs > 0 stops early so netc is pulsed again soon (the join burst handler takes ~5 ms per packet
+        // on the phone). Packets not taken stay in netc's queue for the next pulse.
+        const auto drain = [this](int limit, int budgetMs = 0) {
             const auto user = static_cast<uint8_t>(PacketID::USER_PACKET_ENUM);
             auto& packet = pImpl_->pcPacket;
             size_t bits = 0;
-            for (int i = 0; i < limit && pImpl_->pc && pImpl_->pc->Pop(packet, bits); ++i) {
+            const auto drainStart = std::chrono::steady_clock::now();
+            for (int i = 0; i < limit && pImpl_->pc; ++i) {
+                if (budgetMs > 0 && std::chrono::steady_clock::now() - drainStart >= std::chrono::milliseconds(budgetMs)) break;
+                if (!pImpl_->pc->Pop(packet, bits)) break;
                 if (packet[0] > UINT8_MAX - user) continue;
+                g_diagRecvPackets.fetch_add(1);
+                g_diagRecvBytes.fetch_add(packet.size());
+                g_diagLastRecvMs.store(DiagNowMs());
+                g_diagLastRecvId.store(packet[0] + user);
                 NoteUsage(true, packet[0] + user, packet.size());
                 if (pImpl_->packetHandler) pImpl_->packetHandler(user, packet.data(), packet.size(), bits);
             }
         };
         constexpr int kFinalDrain = 1 << 16;
         std::string error;
+        const auto diagT0 = std::chrono::steady_clock::now();
         const auto status = pImpl_->pc->Pulse(&error);
+        {
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - diagT0).count();
+            static auto lastLog = std::chrono::steady_clock::time_point{};
+            const auto now = std::chrono::steady_clock::now();
+            if (ms > 30.0 && now - lastLog > std::chrono::milliseconds(250)) {
+                LOGI("DIAG pc->Pulse %.1f ms", ms);
+                lastLog = now;
+            }
+        }
         if (status == PcNetworkTransport::Status::Loading || status == PcNetworkTransport::Status::Connecting) return;
         if (status == PcNetworkTransport::Status::Connected) {
             if (pImpl_->handshakeState.load() == HandshakeState::IDLE) {
@@ -852,8 +880,27 @@ void RakNetWrapper::DoPulse() {
             }
             // After the join a silent RakNet timeout queues no packet; netc then
             // only reports it through IsConnected.
+            if (pImpl_->handshakeState.load() == HandshakeState::HANDSHAKE_COMPLETE) {
+                // DIAG: receive health every 5 s, to tell a silent server/network stop from a local stall.
+                static int64_t lastReport = 0;
+                const int64_t nowMs = DiagNowMs();
+                if (nowMs - lastReport >= 5000) {
+                    lastReport = nowMs;
+                    const int64_t lastRecv = g_diagLastRecvMs.load();
+                    LOGI("DIAG net recv packets=%llu bytes=%llu silent=%lld ms lastId=%d",
+                         static_cast<unsigned long long>(g_diagRecvPackets.exchange(0)),
+                         static_cast<unsigned long long>(g_diagRecvBytes.exchange(0)),
+                         static_cast<long long>(lastRecv ? nowMs - lastRecv : -1), g_diagLastRecvId.load());
+                }
+            }
             if (pImpl_->handshakeState.load() == HandshakeState::HANDSHAKE_COMPLETE && !pImpl_->pc->IsConnected()) {
-                LOGE("PC network: connection lost");
+                {
+                    const int64_t nowMs = DiagNowMs();
+                    const int64_t lastRecv = g_diagLastRecvMs.load();
+                    LOGE("PC network: connection lost (last game packet %lld ms ago, id %d, %llu packets since last report)",
+                         static_cast<long long>(lastRecv ? nowMs - lastRecv : -1), g_diagLastRecvId.load(),
+                         static_cast<unsigned long long>(g_diagRecvPackets.load()));
+                }
                 drain(kFinalDrain);
                 if (!pImpl_->running.load()) return;  // a handler already ended the session
                 StopNetwork();
@@ -862,7 +909,17 @@ void RakNetWrapper::DoPulse() {
             }
             // A burst (resource start) drains in a few frames, well before the
             // queue limit that ends the session.
-            drain(512);
+            const auto diagT1 = std::chrono::steady_clock::now();
+            drain(512, 8);
+            {
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - diagT1).count();
+                static auto lastLog = std::chrono::steady_clock::time_point{};
+                const auto now = std::chrono::steady_clock::now();
+                if (ms > 30.0 && now - lastLog > std::chrono::milliseconds(250)) {
+                    LOGI("DIAG drain %.1f ms", ms);
+                    lastLog = now;
+                }
+            }
             return;
         }
         LOGE("PC network: %s", error.c_str());

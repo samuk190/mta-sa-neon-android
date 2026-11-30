@@ -153,7 +153,8 @@ public final class MtaDxView extends View {
     // Here the overlay takes the touch and reports it at the coordinates the frame is drawn in.
     @Override
     public boolean onTouchEvent(android.view.MotionEvent event) {
-        if (!cursorShown || cursorListener == null) return false;
+        if (cursorListener == null) return false;
+        if (!cursorShown) return onTouchZoneEvent(event);
 
         switch (event.getActionMasked()) {
             case android.view.MotionEvent.ACTION_DOWN:
@@ -212,11 +213,76 @@ public final class MtaDxView extends View {
         cursorListener.onCursor(action, x, y);
     }
 
+    // Touch capture zones (addTouchCaptureZone): x, y, width, height of each, in the frame's logical coordinates.
+    // A script that draws a tappable bar without showing the cursor registers its rectangles every frame. A touch
+    // that starts in one is the interface's, so the game never sees it and the character does not move.
+    private static final float[] NO_ZONES = new float[0];
+    private static final int ZONE_DOWN = 10;
+    private static final int ZONE_UP = 11;
+    private float[] touchZones = NO_ZONES;
+    private boolean zoneTouchActive;
+
+    /** The zones carried by a frame's header: lines C, V, T and K come first, the draw commands after them. */
+    static float[] parseTouchZones(String frame) {
+        int pos = 0;
+        while (pos < frame.length()) {
+            int end = frame.indexOf('\n', pos);
+            if (end < 0) end = frame.length();
+            if (frame.startsWith("T ", pos)) {
+                String[] parts = frame.substring(pos + 2, end).trim().split(" ");
+                float[] zones = new float[parts.length / 4 * 4];
+                try {
+                    for (int i = 0; i < zones.length; i++) zones[i] = Float.parseFloat(parts[i]);
+                } catch (NumberFormatException e) {
+                    return NO_ZONES;
+                }
+                return zones;
+            }
+            boolean header = (end - pos == 1 && frame.charAt(pos) == 'C') || frame.startsWith("K", pos)
+                    || frame.startsWith("V ", pos);
+            if (!header) return NO_ZONES;
+            pos = end + 1;
+        }
+        return NO_ZONES;
+    }
+
+    private boolean inTouchZone(float x, float y) {
+        float[] zones = touchZones;
+        for (int i = 0; i + 3 < zones.length; i += 4) {
+            if (x >= zones[i] && x < zones[i] + zones[i + 2] && y >= zones[i + 1] && y < zones[i + 1] + zones[i + 3]) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean onTouchZoneEvent(android.view.MotionEvent event) {
+        switch (event.getActionMasked()) {
+            case android.view.MotionEvent.ACTION_DOWN: {
+                float x = InterfaceScale.toLogical((event.getX() - keyboardOffsetX()) / keyboardScale, getWidth(), viewportWidth);
+                float y = InterfaceScale.toLogical(event.getY() / keyboardScale, getHeight(), viewportHeight);
+                if (!inTouchZone(x, y)) return false;
+                zoneTouchActive = true;
+                cursorListener.onCursor(ZONE_DOWN, x, y);
+                return true;
+            }
+            case android.view.MotionEvent.ACTION_UP:
+            case android.view.MotionEvent.ACTION_CANCEL:
+                if (!zoneTouchActive) return false;
+                zoneTouchActive = false;
+                forwardCursor(ZONE_UP, event);
+                return true;
+            default:
+                return zoneTouchActive;
+        }
+    }
+
     public void setFrame(String commands) {
         String next = commands == null ? "" : commands;
         frames.offer(next);
         // A first line "C" means the cursor is showing (LuaVMStub::pumpDx).
         cursorShown = next.startsWith("C\n") || next.equals("C");
+        touchZones = parseTouchZones(next);
         setVisibility(frames.hasCommands() ? VISIBLE : INVISIBLE);
         invalidate();
     }

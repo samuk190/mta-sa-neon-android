@@ -1289,16 +1289,20 @@ void ReadElementVec3(lua_State* L, const char* fnName, int argIndex, float& x, f
 }
 
 // CLuaElementDefs.cpp:2184-2211 + CStaticFunctionDefinitions::AttachElements (1372-1401).
-int AttachElements(lua_State* L) {
+// bone >= 0 is the Android attachElementToBone extension: the offsets are then in the bone's axes
+// (worldrpg_pattach/client.lua:320-395) and the offset arguments start one position later.
+static int AttachImpl(lua_State* L, int bone) {
+    const char* name = bone >= 0 ? "attachElementToBone" : "attachElements";
+    const int firstOffset = bone >= 0 ? 4 : 3;
     uint32_t id = 0, parent = 0;
     if (!ReadElement(L, 1, id) || !ReadElement(L, 2, parent)) {
-        LUA_LOGE("attachElements: expected two elements");
+        LUA_LOGE("%s: expected two elements", name);
         lua_pushboolean(L, 0);
         return 1;
     }
     float x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0;
-    if (!ReadOffset(L, 3, x, y, z) || !ReadOffset(L, 6, rx, ry, rz)) {
-        LUA_LOGE("attachElements: expected offset numbers");
+    if (!ReadOffset(L, firstOffset, x, y, z) || !ReadOffset(L, firstOffset + 3, rx, ry, rz)) {
+        LUA_LOGE("%s: expected offset numbers", name);
         lua_pushboolean(L, 0);
         return 1;
     }
@@ -1325,9 +1329,40 @@ int AttachElements(lua_State* L) {
         return 1;
     }
     ServerWorld::NoteAttachedOffsets(id, x, y, z, rx, ry, rz);
+    ServerWorld::NoteAttachBone(id, bone);
     ServerWorld::NoteAttachTo(id, parent);
     lua_pushboolean(L, 1);
     return 1;
+}
+
+int AttachElements(lua_State* L) { return AttachImpl(L, -1); }
+
+// Android extension. attachElementToBone(element, ped, bone, x, y, z, rx, ry, rz): the element follows the ped's bone
+// matrix each frame, as worldrpg_pattach does on PC. Only a ped can carry a bone attachment.
+int AttachElementToBone(lua_State* L) {
+    uint32_t pedId = 0;
+    if (!ReadElement(L, 2, pedId) || !KnownClientElement(pedId)) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    const std::string parentType = ClientElementTypeName(pedId);
+    if (parentType != "ped" && parentType != "player") {
+        LUA_LOGE("attachElementToBone: the target must be a ped or a player");
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    if (!lua_isnumber(L, 3)) {
+        LUA_LOGE("attachElementToBone: expected a bone number");
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    const lua_Number bone = lua_tonumber(L, 3);
+    if (!(bone >= 1 && bone <= 64) || bone != static_cast<lua_Number>(static_cast<int>(bone))) {
+        LUA_LOGE("attachElementToBone: invalid bone %.0f", static_cast<double>(bone));
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    return AttachImpl(L, static_cast<int>(bone));
 }
 
 // CLuaElementDefs.cpp:2214-2227 + CStaticFunctionDefinitions::DetachElements (1403-1435).
@@ -1425,6 +1460,7 @@ void InstallElementBindings(lua_State* L) {
     Bind(L, "attachElements", AttachElements);
     // CLuaCompatibilityDefs.cpp:60. Same function as attachElements.
     Bind(L, "attachElementToElement", AttachElements);
+    Bind(L, "attachElementToBone", AttachElementToBone);
     Bind(L, "detachElements", DetachElements);
     // CLuaCompatibilityDefs.cpp:61.
     Bind(L, "detachElementFromElement", DetachElements);

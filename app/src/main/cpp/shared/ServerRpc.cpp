@@ -24,6 +24,7 @@
 #include "lua.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <cmath>
 #include <deque>
@@ -41,7 +42,7 @@ namespace Rpc = MtaIds::Rpc;
 
 // A stalled VM must not grow the queue without bound. 512 RPCs is far more than a server sends in the seconds
 // before the VM exists (a join sends well under a hundred).
-constexpr size_t kMaxQueued = 512;
+constexpr size_t kMaxQueued = 4096;
 
 std::mutex g_mutex;
 std::deque<std::function<void()>> g_queue;
@@ -1791,14 +1792,24 @@ void Enqueue(std::function<void()> op) {
     g_queue.push_back(std::move(op));
 }
 
+// The join burst queues far more RPCs than one frame can run (a 1.5 s Pump stall was measured on the device).
+// The net thread also drives netc, so an unbounded Pump starves the RakNet keepalive and the server drops
+// the session. Run in FIFO order within a time budget; the rest waits for the next pulse.
 void Pump() {
     Script::KeyBindsSyncServerReset();
-    std::deque<std::function<void()>> work;
-    {
-        std::lock_guard<std::mutex> lock(g_mutex);
-        work.swap(g_queue);
+    constexpr auto kPumpBudget = std::chrono::milliseconds(8);
+    const auto start = std::chrono::steady_clock::now();
+    for (;;) {
+        std::function<void()> op;
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            if (g_queue.empty()) break;
+            op = std::move(g_queue.front());
+            g_queue.pop_front();
+        }
+        op();
+        if (std::chrono::steady_clock::now() - start >= kPumpBudget) break;
     }
-    for (auto& op : work) op();
 }
 
 size_t Pending() {

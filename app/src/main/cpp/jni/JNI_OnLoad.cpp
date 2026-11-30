@@ -62,6 +62,7 @@ struct LastConnect {
 };
 static LastConnect g_lastConnect;
 
+#include <chrono>
 #ifdef __ANDROID__
 #include <android/log.h>
 #define JNI_LOG_TAG "WorldRPGNeon"
@@ -945,12 +946,49 @@ Java_com_saonline_neonlauncher_game_GameActivity_nativeWindowFocus(
 
 // The engine host keeps RakNet and Lua timers running while backgrounded. Only
 // the foreground host marshals draw commands and starts game-thread resources.
+struct DiagPulseTimes {
+    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    double lockMs = 0, netMs = 0, joinMs = 0, resMs = 0, weaponsMs = 0, pumpMs = 0, jniMs = 0;
+    std::chrono::steady_clock::time_point mark = start;
+    double lap() {
+        const auto now = std::chrono::steady_clock::now();
+        const double ms = std::chrono::duration<double, std::milli>(now - mark).count();
+        mark = now;
+        return ms;
+    }
+    ~DiagPulseTimes() {
+        const double total = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        static auto lastLog = std::chrono::steady_clock::time_point{};
+        static int count = 0;
+        static double sum = 0, worst = 0;
+        ++count;
+        sum += total;
+        if (total > worst) worst = total;
+        const auto now = std::chrono::steady_clock::now();
+        if (total > 60.0 || now - lastLog > std::chrono::seconds(2)) {
+            if (now - lastLog > std::chrono::milliseconds(250)) {
+                __android_log_print(ANDROID_LOG_INFO, "WorldRPGNeon",
+                    "DIAG pulse total=%.1f lock=%.1f net=%.1f join=%.1f res=%.1f weapons=%.1f pump=%.1f jni=%.1f avg=%.1f worst=%.1f n=%d",
+                    total, lockMs, netMs, joinMs, resMs, weaponsMs, pumpMs, jniMs, count ? sum / count : 0.0, worst, count);
+                lastLog = now;
+                count = 0;
+                sum = 0;
+                worst = 0;
+            }
+        }
+    }
+};
+
 static void PulseClient(JNIEnv* env, jobject thiz, bool renderFrame) {
+    DiagPulseTimes diag;
     const std::lock_guard lock(g_stateMutex);
+    diag.lockMs = diag.lap();
     if (!isOwner(env, thiz) || !g_state->network) return;
     if (g_enterServer.load()) WorldRPG::Game::BeginServerSession();
     g_state->network->DoPulse();
+    diag.netMs = diag.lap();
     g_state->join->Pulse();
+    diag.joinMs = diag.lap();
     if (g_state->join->TakeReleaseFallback()) {
         // Automatic server release: the server refused this netcode before the
         // join completed. Reopen the same transport and join once more with the
@@ -1013,14 +1051,19 @@ static void PulseClient(JNIEnv* env, jobject thiz, bool renderFrame) {
     WorldRPG::ConnectionLoading::Flush();
     // Initial resource scripts may load models synchronously through the
     // game's task queue. Run them once the game can service that queue.
+    diag.lap();
     if (gameReady && renderFrame) WorldRPG::Script::ActiveVmPulseResources();
+    diag.resMs = diag.lap();
     const auto traffic = WorldRPG::Script::ResourceLoader::RunningAmbientTraffic(
         g_state->join->State() == WorldRPG::Net::JoinState::Complete);
     WorldRPG::Game::SetAmbientTrafficEnabled(traffic.pedestrians, traffic.vehicles);
     // CClientWeaponManager::DoPulse for createWeapon and touched server weapons.
+    diag.lap();
     WorldRPG::Script::WeaponsPulse();
+    diag.weaponsMs = diag.lap();
     if (!g_onDxFrameMethod || !g_gameActivityRef) return;
     const std::string frame = WorldRPG::Script::ActiveVmPump(renderFrame);
+    diag.pumpMs = diag.lap();
     // Commands that a key bind ran go to the server as a typed command does (COMMAND_Executed).
     for (const std::string& line : WorldRPG::Script::ActiveVmTakeServerCommands()) {
         if (g_state->join) g_state->join->SendChat(line);

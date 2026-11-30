@@ -378,6 +378,12 @@ constexpr size_t kEntityColFlagsOff = 0x28;      // bit 0 = bUsesCollision (CPhy
 constexpr size_t kCameraActiveCamOff = 0x5F;     // CCamera::FindCamFOV (0x4b9ac4)
 constexpr size_t kCameraCamStride = 0x228;       // CCamera::FindCamFOV (0x4b9ac4)
 constexpr size_t kCameraCamFovOff = 0x204;       // CCamera::FindCamFOV (0x4b9ac4)
+constexpr size_t kCameraFovLerpStartTimeOff = 0xCD8;  // CCamera::LerpFOV (0x4bfa2c)
+constexpr size_t kCameraFovLerpEndTimeOff = 0xCDC;    // CCamera::LerpFOV (0x4bfa2c)
+constexpr size_t kCameraFovLerpStartOff = 0xCE0;      // CCamera::LerpFOV (0x4bfa2c)
+constexpr size_t kCameraFovLerpEndOff = 0xCE4;        // CCamera::LerpFOV (0x4bfa2c)
+constexpr size_t kCameraFovLerpActiveOff = 0xCE9;     // CCamera::ProcessFOVLerp (0x4c00ac)
+constexpr size_t kCameraFovLerpValueOff = 0xCEC;      // CCamera::ProcessFOVLerp (0x4c00ac)
 constexpr size_t kPedIntelPtrOff = 0x538;        // CPed::CPed (0x595128) & CPed::ProcessControl (0x598798)
 constexpr size_t kPedCreatedByOff = 0x548;       // CPed::CPed (0x594e20): 1=game, 2=mission
 constexpr size_t kPedWeaponsOff = 0x730;         // CPed::CPed (0x59503c) & ProcessControl (0x598774), stride 0x20
@@ -1306,32 +1312,36 @@ bool NativeGetPedBonePosition(uint32_t id, uint32_t boneId, float outPos[3]) {
     return true;
 }
 
+// Game thread only. Rows are right, forward, up, position (RwMatrix right, up, at, pos).
+bool ReadBoneMatrixOnGameThread(uint32_t id, uint32_t boneId, float mat[16]) {
+    if (!g_getAnimHierarchy || !g_rpHAnimIdGetIndex || !g_rpHAnimGetMatrixArray || !mat) return false;
+    void* entity = Game::ElementEntity(id);
+    if (!entity) return false;
+    auto* bytes = static_cast<uint8_t*>(entity);
+    void* clump = *reinterpret_cast<void**>(bytes + kEntityRwObjectOff);
+    if (!clump) return false;
+    void* hierarchy = g_getAnimHierarchy(clump);
+    if (!hierarchy) return false;
+    const int32_t idx = g_rpHAnimIdGetIndex(hierarchy, static_cast<int32_t>(boneId));
+    if (idx < 0) return false;
+    auto* arr = static_cast<const uint8_t*>(g_rpHAnimGetMatrixArray(hierarchy));
+    if (!arr) return false;
+    // RwMatrix stride is 64 bytes (4 x 16B: right, up, at, pos; verified 0x59af60 lsl #6).
+    const float* m = reinterpret_cast<const float*>(arr + static_cast<size_t>(idx) * 64u);
+    for (int r = 0; r < 4; ++r) {
+        mat[r * 4 + 0] = m[r * 4 + 0];
+        mat[r * 4 + 1] = m[r * 4 + 1];
+        mat[r * 4 + 2] = m[r * 4 + 2];
+        mat[r * 4 + 3] = (r == 3) ? 1.f : 0.f;
+    }
+    return true;
+}
+
 bool NativeGetElementBoneMatrix(uint32_t id, uint32_t boneId, float outMat[16]) {
     if (!g_getAnimHierarchy || !g_rpHAnimIdGetIndex || !g_rpHAnimGetMatrixArray || !outMat) return false;
     bool ok = false;
     float mat[16] = {};
-    if (!GameTasks::RunQuery([id, boneId, &ok, &mat]() {
-            void* entity = Game::ElementEntity(id);
-            if (!entity) return;
-            auto* bytes = static_cast<uint8_t*>(entity);
-            void* clump = *reinterpret_cast<void**>(bytes + kEntityRwObjectOff);
-            if (!clump) return;
-            void* hierarchy = g_getAnimHierarchy(clump);
-            if (!hierarchy) return;
-            const int32_t idx = g_rpHAnimIdGetIndex(hierarchy, static_cast<int32_t>(boneId));
-            if (idx < 0) return;
-            auto* arr = static_cast<const uint8_t*>(g_rpHAnimGetMatrixArray(hierarchy));
-            if (!arr) return;
-            // RwMatrix stride is 64 bytes (4 x 16B: right, up, at, pos; verified 0x59af60 lsl #6).
-            const float* m = reinterpret_cast<const float*>(arr + static_cast<size_t>(idx) * 64u);
-            for (int r = 0; r < 4; ++r) {
-                mat[r * 4 + 0] = m[r * 4 + 0];
-                mat[r * 4 + 1] = m[r * 4 + 1];
-                mat[r * 4 + 2] = m[r * 4 + 2];
-                mat[r * 4 + 3] = (r == 3) ? 1.f : 0.f;
-            }
-            ok = true;
-        })) {
+    if (!GameTasks::RunQuery([id, boneId, &ok, &mat]() { ok = ReadBoneMatrixOnGameThread(id, boneId, mat); })) {
         return false;
     }
     if (!ok) return false;
@@ -2179,11 +2189,22 @@ bool NativeSetEntityPhysicalProofs(uint32_t id, bool bullet, bool fire, bool exp
 }
 
 bool NativeSetCameraFov(float fov) {
-    if (!g_theCamera) return false;
+    if (!g_theCamera || !std::isfinite(fov)) return false;
     const float clamped = std::clamp(fov, 1.f, 179.f);
     GameTasks::Defer([clamped]() {
         if (!g_theCamera) return true;
-        if (g_camLerpFov) g_camLerpFov(g_theCamera, clamped, clamped, 0.f, false);
+        // CCamera::LerpFOV(..., 0.f, false) sets endTime == startTime == now; a same-tick
+        // CCamera::ProcessFOVLerp() takes endTime >= now and divides (now - startTime) / (endTime - startTime)
+        // = 0.0f / 0.0f = NaN into m_fScriptZoomValue (+0xcec), poisoning rwCam->viewWindow and
+        // hanging CWorldScan::ScanWorld (0x6f3414) forever in an ARM64 fcmp/b.lt NaN loop.
+        // Clear any pending FOV lerp and write the target FOV directly instead.
+        const float zero = 0.f;
+        std::memcpy(g_theCamera + kCameraFovLerpStartTimeOff, &zero, sizeof(zero));
+        std::memcpy(g_theCamera + kCameraFovLerpEndTimeOff, &zero, sizeof(zero));
+        std::memcpy(g_theCamera + kCameraFovLerpStartOff, &clamped, sizeof(clamped));
+        std::memcpy(g_theCamera + kCameraFovLerpEndOff, &clamped, sizeof(clamped));
+        std::memcpy(g_theCamera + kCameraFovLerpValueOff, &clamped, sizeof(clamped));
+        g_theCamera[kCameraFovLerpActiveOff] = 0;
         const uint8_t active = g_theCamera[kCameraActiveCamOff];
         if (active < 3u) {
             std::memcpy(g_theCamera + static_cast<size_t>(active) * kCameraCamStride + kCameraCamFovOff,
@@ -2638,6 +2659,11 @@ bool NativeSetWeaponProperty(int weaponId, int skill, const char* property, doub
 }
 
 }  // namespace
+
+bool ReadElementBoneMatrixOnGameThread(uint32_t id, int32_t bone, float outMat[16]) {
+    if (bone < 0) return false;
+    return ReadBoneMatrixOnGameThread(id, static_cast<uint32_t>(bone), outMat);
+}
 
 void InstallWorldNativeHooks(void* gtasaHandle) {
     g_lib = gtasaHandle;

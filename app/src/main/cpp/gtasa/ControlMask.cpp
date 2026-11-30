@@ -87,6 +87,25 @@ int32_t Gate(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, ui
     } else {
         raw = g_original[I](a0, a1, a2, a3, a4, a5);
     }
+    if constexpr (kRows[I].getter == Getter::Horn || kRows[I].getter == Getter::Accelerate ||
+                  kRows[I].getter == Getter::Brake) {
+        // TEMPORARY DIAG: who reads the driving pad, to find what shows the pedal, brake and horn buttons on foot.
+        static std::atomic<int> logged{0};
+        if (logged.load(std::memory_order_relaxed) < 40) {
+            const void* caller = __builtin_return_address(0);
+            Dl_info info{};
+            const uintptr_t offset = dladdr(caller, &info) && info.dli_fbase
+                ? reinterpret_cast<uintptr_t>(caller) - reinterpret_cast<uintptr_t>(info.dli_fbase) : 0;
+            static std::atomic<uintptr_t> lastCaller[3]{};
+            const int slot = kRows[I].getter == Getter::Horn ? 0 : kRows[I].getter == Getter::Accelerate ? 1 : 2;
+            if (lastCaller[slot].exchange(offset) != offset) {
+                logged.fetch_add(1);
+                ENGINE_LOGI("DIAG drive pad getter %s caller=%s+0x%zx remote=%d",
+                            kRows[I].symbol, info.dli_fname ? info.dli_fname : "?", static_cast<size_t>(offset),
+                            InRemoteControlContext() ? 1 : 0);
+            }
+        }
+    }
     // A remote player's body runs CPlayerPed::ProcessControl on a swapped pad (PlayerPedPort.cpp
     // RemotePlayerProcessControl). That pad belongs to the remote player, so the local toggles do not apply to it.
     if (InRemoteControlContext()) return raw;

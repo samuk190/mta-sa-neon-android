@@ -614,11 +614,18 @@ void NoteAttachTo(uint32_t id, uint32_t parent) {
     if (id == 0 || id == 0xFFFFFFFFu || id == parent) return;
     std::lock_guard lock(g_lock);
     g_attachments[id].parent = parent;
+    if (parent == 0xFFFFFFFFu) g_attachments[id].bone = -1;
     g_attachmentOrder.erase(std::remove(g_attachmentOrder.begin(), g_attachmentOrder.end(), id), g_attachmentOrder.end());
     if (parent != 0xFFFFFFFFu) g_attachmentOrder.push_back(id);
     if (auto it = g_visuals.find(id); it != g_visuals.end() && it->second.kind == 5) {
         it->second.attached = parent;
     }
+}
+
+void NoteAttachBone(uint32_t id, int32_t bone) {
+    if (id == 0 || id == 0xFFFFFFFFu) return;
+    std::lock_guard lock(g_lock);
+    g_attachments[id].bone = bone < 0 ? -1 : bone;
 }
 
 std::vector<uint32_t> CopyAttachedElements(uint32_t parent) {
@@ -712,10 +719,43 @@ void ComposeAttachedTransform(const float parentPos[3], const float parentRotDeg
     ExtractAttachRotationDeg(worldMat, outRotDeg);
 }
 
+// worldrpg_pattach/client.lua:320-329 builds rotMat from the offset angles (rx, ry, rz in degrees) and 331-395 multiplies
+// it by the bone's 3x3 rows; the position is bonePosition + ox * right + oy * forward + oz * up.
+void ComposeBoneAttachedTransform(const float boneMat[16], const float offsetPos[3], const float offsetRotDeg[3],
+                                  float outPos[3], float outRotDeg[3]) {
+    const float rx = offsetRotDeg[0] * kAttachDegToRad;
+    const float ry = offsetRotDeg[1] * kAttachDegToRad;
+    const float rz = offsetRotDeg[2] * kAttachDegToRad;
+    const float sx = std::sin(rx), cx = std::cos(rx);
+    const float sy = std::sin(ry), cy = std::cos(ry);
+    const float sz = std::sin(rz), cz = std::cos(rz);
+    const float rot[3][3] = {
+        {cy * cz - sy * sx * sz, cy * sz + sy * sx * cz, -sy * cx},
+        {-cx * sz, cx * cz, sx},
+        {sy * cz + cy * sx * sz, sy * sz - cy * sx * cz, cy * cx},
+    };
+    const float* right = boneMat;
+    const float* forward = boneMat + 4;
+    const float* up = boneMat + 8;
+    const float* bonePos = boneMat + 12;
+    AttachMatrix world{};
+    for (int i = 0; i < 3; ++i) {
+        world.r[i] = rot[0][0] * right[i] + rot[0][1] * forward[i] + rot[0][2] * up[i];
+        world.f[i] = rot[1][0] * right[i] + rot[1][1] * forward[i] + rot[1][2] * up[i];
+        world.u[i] = rot[2][0] * right[i] + rot[2][1] * forward[i] + rot[2][2] * up[i];
+        world.p[i] = bonePos[i] + offsetPos[0] * right[i] + offsetPos[1] * forward[i] + offsetPos[2] * up[i];
+    }
+    outPos[0] = world.p[0];
+    outPos[1] = world.p[1];
+    outPos[2] = world.p[2];
+    ExtractAttachRotationDeg(world, outRotDeg);
+}
+
 bool ResolveAttachedTransform(
     uint32_t id,
     const std::function<bool(uint32_t, float[3], float[3])>& basePoseGetter,
-    float outPos[3], float outRotDeg[3]) {
+    float outPos[3], float outRotDeg[3],
+    const BoneMatrixGetter& boneMatrixGetter) {
     if (id == 0 || id == 0xFFFFFFFFu || !basePoseGetter) return false;
     struct Link {
         uint32_t child;
@@ -742,7 +782,12 @@ bool ResolveAttachedTransform(
     if (!basePoseGetter(cur, pos, rotDeg)) return false;
     for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
         float nextPos[3] = {}, nextRot[3] = {};
-        ComposeAttachedTransform(pos, rotDeg, it->att.position, it->att.rotation, nextPos, nextRot);
+        float boneMat[16] = {};
+        if (it->att.bone >= 0 && boneMatrixGetter && boneMatrixGetter(it->att.parent, it->att.bone, boneMat)) {
+            ComposeBoneAttachedTransform(boneMat, it->att.position, it->att.rotation, nextPos, nextRot);
+        } else {
+            ComposeAttachedTransform(pos, rotDeg, it->att.position, it->att.rotation, nextPos, nextRot);
+        }
         for (int i = 0; i < 3; ++i) {
             pos[i] = nextPos[i];
             rotDeg[i] = nextRot[i];
