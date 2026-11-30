@@ -8,6 +8,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed — CDN resource & asset download pipeline hardening (retry, timeouts, integrity & fallback) (2026-11-30)
+
+- **MTA server resource CDN downloader (`net/HttpDownloader.{h,cpp}`, `jni/JNI_OnLoad.cpp`, `network/NativeHttpBridge.java`, `tools/headless/main.cpp`)**:
+  - Added desktop-matching external CDN -> internal HTTP fallback (`BuildFallbackServerBase` / `SetFallbackServerBase`, ref `CPacketHandler.cpp:488-498`, `CResourceFileDownloadManager.cpp:391-436`) on transfer failures or checksum mismatches, plus IPv6 literal formatting in URL/Host headers and native `http://` -> `http://` redirect following (up to 5 hops).
+  - Replaced blocking `::connect()` / `::recv()` / `::send()` calls with non-blocking `O_NONBLOCK` + `::poll()` slices (200ms) with explicit connect deadlines (`6s` external CDN with fallback / `10s` internal, `20s` I/O idle timeout) so dual-stack stalls and `Shutdown()` abort promptly.
+  - Expanded retry handling (up to 3 transport attempts with interruptible backoff, plus 1 integrity retry before fallback) to cover transient CDN statuses (`408`, `429`, `500`, `502`, `503`, `504`), timeouts, DNS/connect/recv resets, and cut-off bodies while never retrying local I/O or permanent 4xx errors.
+  - Hardened file integrity: early rejection of mismatched `Content-Length` and streaming overflow beyond declared `RESOURCE_START` size, strict RFC 7230 chunk-size parsing, `fflush` + `fsync` before atomic rename, `S_ISREG` + post-hash `Size()` check on cache hits, path-traversal defense-in-depth in `Enqueue`, and HTTPS -> HTTP downgrade rejection + `getFD().sync()` in `NativeHttpBridge.downloadToFile`.
+- **Launcher GTA asset CDN sync (`utils/NativeAssetBridge.kt`)**:
+  - Added cancellable exponential-backoff retry (up to 3 attempts, honoring numeric `Retry-After` up to 3s) for manifest and CDN asset transfers on transient network errors, timeouts, mid-stream truncation/corruption, and HTTP `408`/`429`/`5xx`, while failing fast on permanent `4xx` and invalid manifests.
+  - Added early `Content-Length` validation against manifest size, `User-Agent` / `Accept-Encoding: identity` headers, monotonic progress rollback/guarding across retries, and `AtomicMoveNotSupportedException` fallback.
+  - Added regression tests in `tools/headless/core_packets_tests.cpp` (`TestCdnDownloadPipelineFixes`) and `tools/headless/kotlin/GameAssetSyncRegressionTest.kt`.
+
 ### Fixed — Attached-transform unit parity, sync validation & post-review regression fixes (2026-11-30)
 
 - **Attached-element rotation & position parity (`CMatrix::SetRotation` / `CClientEntity::DoAttaching`)** (`gtasa/WorldObjects.cpp`, `shared/LuaFieldApi.cpp`, `shared/LuaVMStub.cpp`, `shared/ServerWorld.{h,cpp}`, `shared/PacketHandler.cpp`):

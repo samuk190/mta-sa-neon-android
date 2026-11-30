@@ -10,6 +10,7 @@
 #include "game_script.h"
 #include "gtasa/ProjectileEngine.h"
 #include "gtasa/RemoteVehicle.h"
+#include "net/Checksums.h"
 #include "net/DisconnectMessages.h"
 #include "net/HttpDownloader.h"
 #include "net/NeonJoinProtocol.h"
@@ -40,6 +41,7 @@
 #include "lua.hpp"
 #include <zlib.h>
 
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -47,9 +49,16 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <string>
+#include <thread>
 #include <vector>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 using namespace WorldRPG;
 namespace PktId = WorldRPG::MtaIds::Packet;
@@ -2954,6 +2963,250 @@ void TestSyncParityAndAttachedRotationFixes() {
     }
 }
 
+class MiniCdnServer {
+public:
+    using Handler = std::function<std::string(const std::string& path, int hit)>;
+
+    explicit MiniCdnServer(Handler handler) : handler_(std::move(handler)) {
+        listenFd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+        if (listenFd_ < 0) return;
+        int opt = 1;
+        ::setsockopt(listenFd_, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = ::htonl(INADDR_LOOPBACK);
+        addr.sin_port = 0;
+        if (::bind(listenFd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 || ::listen(listenFd_, 16) != 0) {
+            ::close(listenFd_);
+            listenFd_ = -1;
+            return;
+        }
+        socklen_t len = sizeof(addr);
+        if (::getsockname(listenFd_, reinterpret_cast<sockaddr*>(&addr), &len) == 0) {
+            port_ = ::ntohs(addr.sin_port);
+        }
+        thread_ = std::thread([this] { Serve(); });
+    }
+
+    ~MiniCdnServer() {
+        stop_ = true;
+        if (listenFd_ >= 0) {
+            ::shutdown(listenFd_, SHUT_RDWR);
+            ::close(listenFd_);
+            listenFd_ = -1;
+        }
+        if (thread_.joinable()) thread_.join();
+    }
+
+    bool Ok() const { return listenFd_ >= 0 && port_ != 0; }
+    uint16_t Port() const { return port_; }
+    std::string BaseUrl() const { return "http://127.0.0.1:" + std::to_string(port_); }
+    int Hits() const { return hits_.load(); }
+
+private:
+    void Serve() {
+        while (!stop_.load()) {
+            sockaddr_in peer{};
+            socklen_t peerLen = sizeof(peer);
+            int client = ::accept(listenFd_, reinterpret_cast<sockaddr*>(&peer), &peerLen);
+            if (client < 0) {
+                if (stop_.load()) break;
+                continue;
+            }
+            std::string req;
+            char buf[2048];
+            while (req.find("\r\n\r\n") == std::string::npos) {
+                const ssize_t n = ::recv(client, buf, sizeof(buf), 0);
+                if (n <= 0) break;
+                req.append(buf, static_cast<size_t>(n));
+                if (req.size() > 8192) break;
+            }
+            std::string path;
+            const size_t sp1 = req.find(' ');
+            const size_t sp2 = sp1 == std::string::npos ? std::string::npos : req.find(' ', sp1 + 1);
+            if (sp1 != std::string::npos && sp2 != std::string::npos) {
+                path = req.substr(sp1 + 1, sp2 - sp1 - 1);
+            }
+            const int hit = ++hits_;
+            const std::string resp = handler_(path, hit);
+            size_t sent = 0;
+            while (sent < resp.size()) {
+                const ssize_t n = ::send(client, resp.data() + sent, resp.size() - sent, MSG_NOSIGNAL);
+                if (n <= 0) break;
+                sent += static_cast<size_t>(n);
+            }
+            ::close(client);
+        }
+    }
+
+    Handler handler_;
+    int listenFd_ = -1;
+    uint16_t port_ = 0;
+    std::atomic<bool> stop_{false};
+    std::atomic<int> hits_{0};
+    std::thread thread_;
+};
+
+Net::ResourceFile MakeVerifiedFile(const std::string& name, const std::string& body) {
+    Net::FileHasher hasher;
+    hasher.Update(body.data(), body.size());
+    Net::ResourceFile f;
+    f.name = name;
+    f.clientFile = true;
+    f.type = Net::kResourceFileTypeClientFile;
+    f.autoDownload = true;
+    f.size = body.size();
+    f.crc = hasher.Crc();
+    f.hasMd5 = true;
+    hasher.Md5Digest(f.md5);
+    return f;
+}
+
+void TestCdnDownloadPipelineFixes() {
+    const auto cacheRoot = std::filesystem::temp_directory_path() / "neon-cdn-pipeline-tests";
+    std::error_code ec;
+    std::filesystem::remove_all(cacheRoot, ec);
+    std::filesystem::create_directories(cacheRoot, ec);
+    Net::HttpDownloader::SetResourceCacheRoot(cacheRoot.string());
+    (void)Net::HttpDownloader::TakeCompletions();
+
+    // 1. BuildServerBase / BuildFallbackServerBase (including IPv6 literal formatting)
+    {
+        Net::NeonJoinInfo info;
+        info.httpDownloadType = 2;
+        info.httpPort = 22005;
+        info.httpUrl = "https://cdn.example.com/resources/";
+        Check(Net::HttpDownloader::BuildServerBase(info, "::1") == "https://cdn.example.com/resources",
+              "BuildServerBase external URL trims trailing slash");
+        Check(Net::HttpDownloader::BuildFallbackServerBase(info, "::1") == "http://[::1]:22005",
+              "BuildFallbackServerBase builds IPv6 internal HTTP fallback");
+        info.httpDownloadType = 1;
+        Check(Net::HttpDownloader::BuildServerBase(info, "::1") == "http://[::1]:22005",
+              "BuildServerBase internal HTTP formats IPv6 host");
+        Check(Net::HttpDownloader::BuildFallbackServerBase(info, "::1").empty(),
+              "BuildFallbackServerBase empty when already on internal HTTP");
+    }
+
+    // 2. Retry on transient HTTP 503 and mid-body truncation ("short body"), with CRC+MD5 verification
+    {
+        const std::string payload = "hello-cdn-verified-payload-1234567890";
+        MiniCdnServer cdn([&](const std::string& path, int hit) -> std::string {
+            if (path == "/res-retry/transient503.lua") {
+                if (hit == 1) {
+                    return "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                }
+                return "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(payload.size()) +
+                       "\r\nConnection: close\r\n\r\n" + payload;
+            }
+            if (path == "/res-retry/truncated.lua") {
+                if (hit <= 3) {
+                    return "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(payload.size()) +
+                           "\r\nConnection: close\r\n\r\n" + payload.substr(0, 8);
+                }
+                return "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(payload.size()) +
+                       "\r\nConnection: close\r\n\r\n" + payload;
+            }
+            return "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        });
+        Check(cdn.Ok(), "MiniCdnServer started for retry tests");
+        Net::HttpDownloader::SetServerBase(cdn.BaseUrl());
+
+        const auto f503 = MakeVerifiedFile("transient503.lua", payload);
+        Check(Net::HttpDownloader::Enqueue("res-retry", f503, 1001) == Net::HttpDownloader::EnqueueResult::Queued,
+              "enqueue transient 503 file");
+        Check(Net::HttpDownloader::WaitIdle(5000), "wait idle after 503 retry");
+        auto done = Net::HttpDownloader::TakeCompletions();
+        Check(done.size() == 1 && done[0].ok && done[0].file == "transient503.lua",
+              "HTTP 503 retried and verified");
+        Check(cdn.Hits() == 2, "HTTP 503 took exactly 2 attempts");
+
+        const auto fTrunc = MakeVerifiedFile("truncated.lua", payload);
+        Check(Net::HttpDownloader::Enqueue("res-retry", fTrunc, 1002) == Net::HttpDownloader::EnqueueResult::Queued,
+              "enqueue truncated file");
+        Check(Net::HttpDownloader::WaitIdle(5000), "wait idle after short-body retry");
+        done = Net::HttpDownloader::TakeCompletions();
+        Check(done.size() == 1 && done[0].ok && done[0].file == "truncated.lua",
+              "truncated body retried and verified");
+        Check(cdn.Hits() == 4, "truncated body took 2 attempts (hit 3 + hit 4)");
+    }
+
+    // 3. External CDN mismatch / failure falls back to internal HTTP server (desktop CResourceFileDownloadManager)
+    {
+        const std::string goodBody = "good-internal-file-bytes";
+        const std::string badBody = "corrupt-cdn-bytes-wrong!";
+        MiniCdnServer brokenCdn([&](const std::string& path, int) -> std::string {
+            if (path == "/res-fb/corrupt.dff") {
+                return "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(badBody.size()) +
+                       "\r\nConnection: close\r\n\r\n" + badBody;
+            }
+            return "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        });
+        MiniCdnServer internalHttp([&](const std::string&, int) -> std::string {
+            return "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(goodBody.size()) +
+                   "\r\nConnection: close\r\n\r\n" + goodBody;
+        });
+        Check(brokenCdn.Ok() && internalHttp.Ok(), "fallback servers started");
+        Net::HttpDownloader::SetServerBase(brokenCdn.BaseUrl());
+        Net::HttpDownloader::SetFallbackServerBase(internalHttp.BaseUrl());
+
+        const auto fCorrupt = MakeVerifiedFile("corrupt.dff", goodBody);
+        const auto fDown = MakeVerifiedFile("down.dff", goodBody);
+        Check(Net::HttpDownloader::Enqueue("res-fb", fCorrupt, 1003) == Net::HttpDownloader::EnqueueResult::Queued,
+              "enqueue corrupt-CDN fallback file");
+        Check(Net::HttpDownloader::Enqueue("res-fb", fDown, 1004) == Net::HttpDownloader::EnqueueResult::Queued,
+              "enqueue 502-CDN fallback file");
+        Check(Net::HttpDownloader::WaitIdle(8000), "wait idle after fallback downloads");
+        auto done = Net::HttpDownloader::TakeCompletions();
+        Check(done.size() == 2 && done[0].ok && done[1].ok,
+              "both corrupt-CDN and 502-CDN files succeeded via internal fallback");
+        Check(internalHttp.Hits() == 2, "internal fallback served both files");
+    }
+
+    // 4. Redirect http:// -> http:// followed natively, Content-Length mismatch rejected early, unsafe path rejected
+    {
+        const std::string body = "redirected-ok-data";
+        MiniCdnServer targetServer([&](const std::string& path, int) -> std::string {
+            if (path == "/final/asset.txd") {
+                return "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(body.size()) +
+                       "\r\nConnection: close\r\n\r\n" + body;
+            }
+            return "HTTP/1.1 200 OK\r\nContent-Length: 999999\r\nConnection: close\r\n\r\n";
+        });
+        MiniCdnServer redirectServer([&](const std::string& path, int) -> std::string {
+            if (path == "/res-redir/asset.txd") {
+                return "HTTP/1.1 302 Found\r\nLocation: " + targetServer.BaseUrl() +
+                       "/final/asset.txd\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            }
+            return "HTTP/1.1 200 OK\r\nContent-Length: 999999\r\nConnection: close\r\n\r\n";
+        });
+        Check(targetServer.Ok() && redirectServer.Ok(), "redirect servers started");
+        Net::HttpDownloader::SetServerBase(redirectServer.BaseUrl());
+
+        const auto fRedir = MakeVerifiedFile("asset.txd", body);
+        Check(Net::HttpDownloader::Enqueue("res-redir", fRedir, 1005) == Net::HttpDownloader::EnqueueResult::Queued,
+              "enqueue redirect file");
+        const auto fBadLen = MakeVerifiedFile("oversized.txd", body);
+        Check(Net::HttpDownloader::Enqueue("res-redir", fBadLen, 1006) == Net::HttpDownloader::EnqueueResult::Queued,
+              "enqueue oversized Content-Length file");
+        const auto fUnsafe = MakeVerifiedFile("../escape.lua", body);
+        Check(Net::HttpDownloader::Enqueue("res-redir", fUnsafe, 1007) == Net::HttpDownloader::EnqueueResult::Queued,
+              "enqueue unsafe path produces failed completion");
+        Check(Net::HttpDownloader::WaitIdle(5000), "wait idle after redirect/integrity checks");
+        auto done = Net::HttpDownloader::TakeCompletions();
+        bool sawRedirOk = false, sawOversizedFail = false, sawUnsafeFail = false;
+        for (const auto& c : done) {
+            if (c.file == "asset.txd") sawRedirOk = c.ok;
+            if (c.file == "oversized.txd") sawOversizedFail = !c.ok && c.note.find("size") != std::string::npos;
+            if (c.file == "../escape.lua") sawUnsafeFail = !c.ok && c.note.find("unsafe path") != std::string::npos;
+        }
+        Check(sawRedirOk, "HTTP 302 redirect downloaded and verified");
+        Check(sawOversizedFail, "mismatched Content-Length rejected before body stream");
+        Check(sawUnsafeFail, "path traversal rejected in Enqueue");
+    }
+
+    std::filesystem::remove_all(cacheRoot, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -2981,6 +3234,7 @@ int main() {
     TestCodeReviewAndSyncParityFixes();
     TestConcurrencyAndLeakAuditFixes();
     TestSyncParityAndAttachedRotationFixes();
+    TestCdnDownloadPipelineFixes();
     std::printf("core_packets_tests: %u checks passed\n", checks);
     return 0;
 }

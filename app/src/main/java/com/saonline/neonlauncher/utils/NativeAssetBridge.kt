@@ -9,6 +9,7 @@ import com.saonline.neonlauncher.utils.GameAssetManifest.Entry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
@@ -26,6 +27,7 @@ import java.io.InputStream
 import java.io.UncheckedIOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption
@@ -101,7 +103,7 @@ class NativeAssetBridge(private val context: Context) {
         val cdn = usesCdn()
         val current = activeDir?.takeIf { cdn && !it.name.startsWith("local-") }
         val manifest = try {
-            if (cdn) fetchManifest(cdnRoot) else null
+            if (cdn) fetchManifest(cdnRoot, maxAttempts = 1) else null
         } catch (error: IOException) {
             if (error is SyncException && error.reason == SyncFailure.INVALID_MANIFEST) throw error
             currentCoroutineContext().ensureActive()
@@ -252,16 +254,35 @@ class NativeAssetBridge(private val context: Context) {
                     if (!copyMatchingAsset(old, partial, entry)) {
                         val path = entry.path.split('/').joinToString("/") { Uri.encode(it) }
                         val url = URL("$cdnRoot/${manifest.sourceRevision}/$CONTENT_DIR/$path")
-                        val connection = open(url)
-                        try {
-                            connection.inputStream.use { input ->
-                                copyVerified(input, partial, entry) { total ->
-                                    progress.advance(total - reported)
-                                    reported = total
+                        withCdnRetry(
+                            label = entry.path,
+                            maxAttempts = MAX_CDN_ATTEMPTS,
+                            onRetry = {
+                                partial.delete()
+                                if (reported > 0L) {
+                                    progress.advance(-reported)
+                                    reported = 0L
                                 }
                             }
-                        } finally {
-                            connection.disconnect()
+                        ) {
+                            val connection = open(url)
+                            try {
+                                val contentLength = connection.contentLengthLong
+                                if (contentLength >= 0L && contentLength != entry.size) {
+                                    throw AssetContentsException(
+                                        entry.path,
+                                        "Unexpected Content-Length $contentLength for ${entry.path} (expected ${entry.size})."
+                                    )
+                                }
+                                connection.inputStream.use { input ->
+                                    copyVerified(input, partial, entry) { total ->
+                                        progress.advance(total - reported)
+                                        reported = total
+                                    }
+                                }
+                            } finally {
+                                connection.disconnect()
+                            }
                         }
                     }
                     atomicMove(partial, target)
@@ -417,30 +438,33 @@ class NativeAssetBridge(private val context: Context) {
         return files
     }
 
-    private suspend fun fetchManifest(cdnRoot: String): GameAssetManifest.Remote {
-        val connection = open(URL("$cdnRoot/main/${GameAssetManifest.FILE_NAME}"))
-        try {
-            val json = connection.inputStream.use { input ->
-                val output = ByteArrayOutputStream()
-                val buffer = ByteArray(BUFFER_SIZE)
-                while (true) {
-                    currentCoroutineContext().ensureActive()
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    if (output.size() + count > GameAssetManifest.MAX_BYTES) {
-                        throw SyncException(SyncFailure.INVALID_MANIFEST, "Game asset manifest is too large.")
+    private suspend fun fetchManifest(cdnRoot: String, maxAttempts: Int = MAX_CDN_ATTEMPTS): GameAssetManifest.Remote {
+        val url = URL("$cdnRoot/main/${GameAssetManifest.FILE_NAME}")
+        return withCdnRetry(label = GameAssetManifest.FILE_NAME, maxAttempts = maxAttempts) {
+            val connection = open(url)
+            try {
+                val json = connection.inputStream.use { input ->
+                    val output = ByteArrayOutputStream()
+                    val buffer = ByteArray(BUFFER_SIZE)
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        if (output.size() + count > GameAssetManifest.MAX_BYTES) {
+                            throw SyncException(SyncFailure.INVALID_MANIFEST, "Game asset manifest is too large.")
+                        }
+                        output.write(buffer, 0, count)
                     }
-                    output.write(buffer, 0, count)
+                    output.toString(Charsets.UTF_8.name())
                 }
-                output.toString(Charsets.UTF_8.name())
+                try {
+                    GameAssetManifest.parseRemote(connection.getHeaderField("X-Repo-Commit"), json)
+                } catch (error: IOException) {
+                    throw SyncException(SyncFailure.INVALID_MANIFEST, "Invalid game asset manifest.", cause = error)
+                }
+            } finally {
+                connection.disconnect()
             }
-            return try {
-                GameAssetManifest.parseRemote(connection.getHeaderField("X-Repo-Commit"), json)
-            } catch (error: IOException) {
-                throw SyncException(SyncFailure.INVALID_MANIFEST, "Invalid game asset manifest.", cause = error)
-            }
-        } finally {
-            connection.disconnect()
         }
     }
 
@@ -494,7 +518,11 @@ class NativeAssetBridge(private val context: Context) {
     }
 
     private fun atomicMove(from: File, to: File) {
-        Files.move(from.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        try {
+            Files.move(from.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(from.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
     }
 
     private suspend fun matches(file: File, entry: Entry): Boolean {
@@ -519,7 +547,8 @@ class NativeAssetBridge(private val context: Context) {
         val reason: SyncFailure,
         message: String,
         val detail: String? = null,
-        cause: Throwable? = null
+        cause: Throwable? = null,
+        val retryAfterMs: Long? = null
     ) : IOException(message, cause)
 
     private class AssetContentsException(val path: String, message: String) : IOException(message)
@@ -587,9 +616,14 @@ class NativeAssetBridge(private val context: Context) {
         suspend fun start() = emitState(DownloadState.Syncing(0, totalFiles, 0))
 
         suspend fun advance(delta: Long, finished: Boolean = false) = mutex.withLock {
-            bytes += delta
+            bytes = (bytes + delta).coerceAtLeast(0L)
             if (finished) ++files
-            val nextPercent = if (files == totalFiles) 100 else (100L * bytes / totalBytes).toInt().coerceAtMost(99)
+            val computed = when {
+                files == totalFiles -> 100
+                totalBytes <= 0L -> 0
+                else -> (100L * bytes / totalBytes).toInt().coerceIn(0, 99)
+            }
+            val nextPercent = maxOf(percent, computed)
             if (nextPercent != percent || finished) {
                 percent = nextPercent
                 emitState(DownloadState.Syncing(files, totalFiles, percent))
@@ -597,16 +631,51 @@ class NativeAssetBridge(private val context: Context) {
         }
     }
 
-    private fun open(url: URL): HttpURLConnection {
+    private fun isRetryableCdnError(error: IOException): Boolean = when (error) {
+        is InvalidGameFolder -> false
+        is SyncException -> error.reason == SyncFailure.HTTP_ERROR &&
+            error.detail?.toIntOrNull() in RETRYABLE_HTTP_STATUSES
+        else -> true
+    }
+
+    private suspend fun <T> withCdnRetry(
+        label: String,
+        maxAttempts: Int,
+        onRetry: suspend () -> Unit = {},
+        block: suspend () -> T
+    ): T {
+        var attempt = 1
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            try {
+                return block()
+            } catch (error: IOException) {
+                currentCoroutineContext().ensureActive()
+                if (attempt >= maxAttempts || !isRetryableCdnError(error)) throw error
+                onRetry()
+                val retryAfter = (error as? SyncException)?.retryAfterMs
+                val delayMs = retryAfter?.coerceIn(RETRY_BASE_DELAY_MS, MAX_RETRY_AFTER_MS)
+                    ?: (RETRY_BASE_DELAY_MS * attempt)
+                Log.w(TAG, "Retrying CDN transfer for $label (attempt ${attempt + 1}/$maxAttempts in ${delayMs}ms)", error)
+                delay(delayMs)
+                ++attempt
+            }
+        }
+    }
+
+    private suspend fun open(url: URL): HttpURLConnection {
         var endpoint = url
         repeat(6) {
+            currentCoroutineContext().ensureActive()
             if (endpoint.protocol != "https" && endpoint.protocol != "http") {
                 throw IOException("Game asset URLs must use HTTP or HTTPS.")
             }
             val connection = (endpoint.openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
-                connectTimeout = 15_000
-                readTimeout = 30_000
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                setRequestProperty("User-Agent", "MTAMobile/1.0")
+                setRequestProperty("Accept-Encoding", "identity")
             }
             var keepOpen = false
             try {
@@ -616,7 +685,14 @@ class NativeAssetBridge(private val context: Context) {
                     return connection
                 }
                 if (status !in REDIRECTS) {
-                    throw SyncException(SyncFailure.HTTP_ERROR, "Game assets CDN returned HTTP $status.", status.toString())
+                    val retryAfterSec = connection.getHeaderField("Retry-After")?.trim()?.toLongOrNull()
+                    val retryAfterMs = retryAfterSec?.takeIf { it > 0L }?.let { it * 1_000L }
+                    throw SyncException(
+                        SyncFailure.HTTP_ERROR,
+                        "Game assets CDN returned HTTP $status.",
+                        status.toString(),
+                        retryAfterMs = retryAfterMs
+                    )
                 }
                 val location = connection.getHeaderField("Location")
                     ?: throw IOException("Missing game asset redirect.")
@@ -639,8 +715,14 @@ class NativeAssetBridge(private val context: Context) {
         const val BUFFER_SIZE = 64 * 1024
         const val DOWNLOAD_WORKERS = 4
         const val DISK_WORKERS = 2
+        const val MAX_CDN_ATTEMPTS = 3
+        const val RETRY_BASE_DELAY_MS = 250L
+        const val MAX_RETRY_AFTER_MS = 3_000L
+        const val CONNECT_TIMEOUT_MS = 15_000
+        const val READ_TIMEOUT_MS = 30_000
         val GENERATION = Regex("([0-9a-f]{40}|local)-[0-9a-f-]{36}")
         val REDIRECTS = setOf(301, 302, 303, 307, 308)
+        val RETRYABLE_HTTP_STATUSES = setOf(408, 429, 500, 502, 503, 504)
         val installationLock = Mutex()
     }
 }

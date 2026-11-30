@@ -86,7 +86,12 @@ private suspend fun verifyLocalImport(root: File) {
 private data class Update(
     val files: Map<String, ByteArray>,
     val json: String = manifest(files),
-    val corrupt: String? = null
+    val corrupt: String? = null,
+    val transientManifest503: AtomicInteger = AtomicInteger(0),
+    val transientFile503: MutableMap<String, AtomicInteger> = ConcurrentHashMap(),
+    val transientTruncate: MutableMap<String, AtomicInteger> = ConcurrentHashMap(),
+    val missingFile: String? = null,
+    val badContentLengthFile: String? = null
 )
 
 private suspend fun verifyCdn(root: File) {
@@ -106,12 +111,39 @@ private suspend fun verifyCdn(root: File) {
                 if (offline.get()) throw java.net.UnknownHostException(url.host)
                 val current = update.get()
                 val prefix = "/main/game_files_android_mta/"
+                var forcedStatus: Int? = null
+                var forcedContentLength = -1L
                 val body = when {
-                    url.path == "/main/${GameAssetManifest.FILE_NAME}" -> current.json.toByteArray()
+                    url.path == "/main/${GameAssetManifest.FILE_NAME}" -> {
+                        if (current.transientManifest503.getAndUpdate { if (it > 0) it - 1 else 0 } > 0) {
+                            forcedStatus = 503
+                            null
+                        } else {
+                            current.json.toByteArray()
+                        }
+                    }
                     url.path.startsWith(prefix) -> {
                         val asset = url.path.removePrefix(prefix)
                         requests.merge(asset, 1, Int::plus)
-                        if (asset == current.corrupt) "bad".toByteArray() else current.files[asset]
+                        val fail503 = current.transientFile503[asset]?.getAndUpdate { if (it > 0) it - 1 else 0 } ?: 0
+                        val trunc = current.transientTruncate[asset]?.getAndUpdate { if (it > 0) it - 1 else 0 } ?: 0
+                        when {
+                            asset == current.missingFile -> {
+                                forcedStatus = 404
+                                null
+                            }
+                            fail503 > 0 -> {
+                                forcedStatus = 503
+                                null
+                            }
+                            asset == current.badContentLengthFile -> {
+                                forcedContentLength = 999_999L
+                                current.files[asset]
+                            }
+                            trunc > 0 -> current.files[asset]?.copyOf(1)
+                            asset == current.corrupt -> "bad".toByteArray()
+                            else -> current.files[asset]
+                        }
                     }
                     else -> null
                 }
@@ -119,7 +151,8 @@ private suspend fun verifyCdn(root: File) {
                     override fun connect() {}
                     override fun disconnect() {}
                     override fun usingProxy() = false
-                    override fun getResponseCode() = if (body == null) 404 else 200
+                    override fun getResponseCode() = forcedStatus ?: if (body == null) 404 else 200
+                    override fun getContentLengthLong() = forcedContentLength
                     override fun getInputStream(): InputStream {
                         val path = url.path
                         if (current === first && path.startsWith(prefix)) {
@@ -222,6 +255,50 @@ private suspend fun verifyCdn(root: File) {
     check(requests.filterKeys { it !in libraries } == beforeEngineSync)
     check(File(withEngine, "lib/libSCAnd.so").delete())
     check(bridge.getReadyStoragePath() == null)
+
+    // Transient 503 on manifest + transient 503 and mid-stream truncation on files recover automatically
+    // with monotonic progress up to 100%.
+    val retryPayload = second.files + libraries + mapOf(
+        "data/retry_503.dat" to "recovered-after-503".toByteArray(),
+        "data/retry_trunc.dat" to "recovered-after-truncation".toByteArray()
+    )
+    update.set(
+        Update(
+            files = retryPayload,
+            transientManifest503 = AtomicInteger(1),
+            transientFile503 = ConcurrentHashMap(mapOf("data/retry_503.dat" to AtomicInteger(1))),
+            transientTruncate = ConcurrentHashMap(mapOf("data/retry_trunc.dat" to AtomicInteger(1)))
+        )
+    )
+    val retryStates = bridge.syncAssets().toList()
+    check(retryStates.last() is NativeAssetBridge.DownloadState.Complete) { "Transient CDN errors should recover: ${retryStates.last()}" }
+    val retryProgress = retryStates.filterIsInstance<NativeAssetBridge.DownloadState.Syncing>()
+    check(retryProgress.zipWithNext().all { (a, b) -> a.current <= b.current && a.percent <= b.percent })
+    check(retryProgress.last().let { it.percent == 100 && it.current == it.total })
+    check(requests["data/retry_503.dat"] == 2) { "503 file should have been retried once" }
+    check(requests["data/retry_trunc.dat"] == 2) { "Truncated file should have been retried once" }
+    val afterRetry = installed(bridge)
+    check(File(afterRetry, "data/retry_503.dat").readText() == "recovered-after-503")
+    check(File(afterRetry, "data/retry_trunc.dat").readText() == "recovered-after-truncation")
+
+    // Permanent 404 is NOT retried and fails cleanly with HTTP_ERROR, leaving active generation intact.
+    val missingPayload = retryPayload + mapOf("data/permanent_404.dat" to "absent".toByteArray())
+    update.set(Update(files = missingPayload, missingFile = "data/permanent_404.dat"))
+    val missingResult = bridge.syncAssets().last()
+    check(missingResult == NativeAssetBridge.DownloadState.Error(NativeAssetBridge.SyncFailure.HTTP_ERROR, "404")) {
+        "Expected HTTP_ERROR 404, got $missingResult"
+    }
+    check(requests["data/permanent_404.dat"] == 1) { "Permanent 404 must not be retried" }
+    check(installed(bridge) == afterRetry)
+
+    // Mismatched Content-Length is rejected early as FILE_INVALID without corrupting active generation.
+    val badLenPayload = retryPayload + mapOf("data/bad_len.dat" to "short".toByteArray())
+    update.set(Update(files = badLenPayload, badContentLengthFile = "data/bad_len.dat"))
+    val badLenResult = bridge.syncAssets().last()
+    check(badLenResult == NativeAssetBridge.DownloadState.Error(NativeAssetBridge.SyncFailure.FILE_INVALID, "data/bad_len.dat")) {
+        "Expected FILE_INVALID for Content-Length mismatch, got $badLenResult"
+    }
+    check(installed(bridge) == afterRetry)
 }
 
 private suspend fun expectComplete(bridge: NativeAssetBridge) {

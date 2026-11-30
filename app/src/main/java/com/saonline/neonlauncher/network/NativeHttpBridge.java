@@ -77,7 +77,15 @@ public final class NativeHttpBridge {
                     if (redirect == MAX_DOWNLOAD_REDIRECTS) {
                         return new String[] {String.valueOf(status), "too many redirects"};
                     }
-                    currentUrl = new URL(url, location.trim()).toString();
+                    URL nextUrl = new URL(url, location.trim());
+                    String nextProto = nextUrl.getProtocol();
+                    if (!"http".equalsIgnoreCase(nextProto) && !"https".equalsIgnoreCase(nextProto)) {
+                        return new String[] {"0", "unsupported redirect scheme"};
+                    }
+                    if ("https".equalsIgnoreCase(proto) && !"https".equalsIgnoreCase(nextProto)) {
+                        return new String[] {"0", "insecure redirect"};
+                    }
+                    currentUrl = nextUrl.toString();
                     continue;
                 }
                 if (status != 200) {
@@ -102,15 +110,22 @@ public final class NativeHttpBridge {
                         totalRead += n;
                         nativeNoteHttpDownloadProgress(n);
                     }
+                    out.flush();
+                    out.getFD().sync();
                 }
                 if (declaredLength >= 0 && totalRead != declaredLength) {
                     return new String[] {"200", "short body"};
                 }
                 return new String[] {"200", ""};
+            } catch (SocketTimeoutException e) {
+                return new String[] {String.valueOf(status), "timeout"};
+            } catch (UnknownHostException e) {
+                String msg = e.getMessage();
+                return new String[] {"0", "resolve: " + (msg != null && !msg.isEmpty() ? msg : "unknown host")};
             } catch (IOException e) {
                 String msg = e.getMessage();
                 if (msg == null || msg.isEmpty()) msg = e.getClass().getSimpleName();
-                String prefix = status == 200 ? "recv: " : "";
+                String prefix = status == 200 ? "recv: " : "connect: ";
                 return new String[] {String.valueOf(status), prefix + msg};
             } catch (IllegalArgumentException e) {
                 return new String[] {"0", "bad redirect URL"};

@@ -55,6 +55,10 @@ std::string GetResourceCacheRoot();
 // Empty disables downloads. Build it with BuildServerBase after SERVER_JOINEDGAME.
 void SetServerBase(const std::string& baseUrl);
 
+// Optional fallback HTTP base URL (desktop CResourceFileDownloadManager: internal server
+// used if external CDN fails or delivers a checksum mismatch). Cleared by SetServerBase.
+void SetFallbackServerBase(const std::string& baseUrl);
+
 // Reports bytes streamed by a platform HTTPS download callback on the current worker thread.
 void NoteTransferProgress(uint64_t deltaBytes);
 
@@ -73,6 +77,10 @@ bool PlatformHttpDownloadToFile(
 // Desktop CPacketHandler::Packet_ServerJoined: download type 1 means
 // http://<host>:<httpPort>, type 2 means the external URL, type 0 means none.
 std::string BuildServerBase(const NeonJoinInfo& info, const std::string& host);
+
+// Desktop CPacketHandler::Packet_ServerJoined: when download type is 2 (external URL)
+// and httpPort != 0, returns the internal http://<host>:<httpPort> fallback; otherwise empty.
+std::string BuildFallbackServerBase(const NeonJoinInfo& info, const std::string& host);
 
 enum class EnqueueResult : uint8_t {
     Queued,     // accepted; a Completion follows

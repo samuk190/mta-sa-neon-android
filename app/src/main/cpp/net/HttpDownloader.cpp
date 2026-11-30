@@ -21,7 +21,9 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include <fcntl.h>
 #include <netdb.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -39,8 +41,12 @@ namespace WorldRPG::Net::HttpDownloader {
 
 namespace {
 
-constexpr int kWorkerCount = 4;          // desktop clamps per-client HTTP connections to 4
-constexpr int kSocketTimeoutSec = 20;
+constexpr int kWorkerCount = 4;              // desktop clamps per-client HTTP connections to 4
+constexpr int kExternalConnectTimeoutMs = 6000;   // desktop CPacketHandler.cpp:489
+constexpr int kInternalConnectTimeoutMs = 10000;  // desktop CPacketHandler.cpp:498
+constexpr int kSocketTimeoutMs = 20000;
+constexpr int kPollSliceMs = 200;
+constexpr int kMaxRedirects = 5;
 constexpr size_t kMaxFailureNotes = 20;
 constexpr size_t kMaxSamples = 4;
 constexpr size_t kMaxHeaderLine = 8192;
@@ -56,6 +62,7 @@ struct HttpTarget {
 struct Request {
     std::string cachePath;
     std::string serverBase;
+    std::string fallbackServerBase;
     std::string resource;
     std::string file;
     uint32_t generation = 0;
@@ -99,6 +106,7 @@ struct State {
     bool baseWarned = false;
     std::string cacheRoot;
     std::string serverBase;
+    std::string fallbackServerBase;
     Stats stats;
 
     ~State() { StopAndJoin(); }
@@ -237,12 +245,79 @@ bool ParseBaseUrl(const std::string& base, HttpTarget& target, std::string& erro
     return true;
 }
 
-std::string FormatOrigin(const HttpTarget& target) {
+std::string FormatHostHeader(const HttpTarget& target) {
     const bool ipv6 = target.host.find(':') != std::string::npos;
     std::string host = ipv6 ? ("[" + target.host + "]") : target.host;
     const char* defaultPort = target.https ? "443" : "80";
     if (target.port != defaultPort) host += ":" + target.port;
-    return std::string(target.https ? "https://" : "http://") + host;
+    return host;
+}
+
+std::string FormatOrigin(const HttpTarget& target) {
+    return std::string(target.https ? "https://" : "http://") + FormatHostHeader(target);
+}
+
+bool IsSafeRelativeSegmentPath(const std::string& path, bool allowSubdirs) {
+    if (path.empty() || path.size() > 512 || path.front() == '/') return false;
+    for (unsigned char c : path) {
+        if (c < 0x20 || c == 0x7F || c == '\\') return false;
+        if (!allowSubdirs && c == '/') return false;
+    }
+    size_t start = 0;
+    while (true) {
+        const size_t end = path.find('/', start);
+        const std::string_view seg = std::string_view(path).substr(
+            start, end == std::string::npos ? std::string::npos : end - start);
+        if (seg.empty() || seg == "." || seg == "..") return false;
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    return true;
+}
+
+// Polls one socket descriptor until `events` is ready, `timeoutMs` elapses, or Shutdown() is requested.
+bool WaitSocket(int fd, short events, int timeoutMs, std::string& error) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    while (true) {
+        if (GetState().stopping.load(std::memory_order_acquire)) {
+            error = "cancelled";
+            return false;
+        }
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now());
+        if (left.count() <= 0) {
+            error = "timeout";
+            return false;
+        }
+        const int slice = static_cast<int>(std::min<std::chrono::milliseconds::rep>(left.count(), kPollSliceMs));
+        pollfd pfd{};
+        pfd.fd = fd;
+        pfd.events = events;
+        const int rc = ::poll(&pfd, 1, slice);
+        if (rc < 0) {
+            if (errno == EINTR) continue;
+            error = std::string("poll: ") + std::strerror(errno);
+            return false;
+        }
+        if (rc == 0) continue;
+        if (pfd.revents & POLLNVAL) {
+            error = "socket invalid";
+            return false;
+        }
+        return true;
+    }
+}
+
+bool SleepInterruptible(int delayMs) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(delayMs);
+    while (true) {
+        if (GetState().stopping.load(std::memory_order_acquire)) return false;
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now());
+        if (left.count() <= 0) return true;
+        const auto slice = std::min<std::chrono::milliseconds::rep>(left.count(), 50);
+        std::this_thread::sleep_for(std::chrono::milliseconds(slice));
+    }
 }
 
 // Buffered reader over one TCP socket. Owns the descriptor.
@@ -260,10 +335,12 @@ public:
     bool Send(const std::string& data, std::string& error) {
         size_t offset = 0;
         while (offset < data.size()) {
+            if (!WaitSocket(fd_, POLLOUT, kSocketTimeoutMs, error)) return false;
             const ssize_t n = ::send(fd_, data.data() + offset, data.size() - offset, MSG_NOSIGNAL);
             if (n < 0 && errno == EINTR) continue;
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) continue;
             if (n <= 0) {
-                error = std::string("send: ") + std::strerror(errno);
+                error = std::string("send: ") + std::strerror(n < 0 ? errno : EPIPE);
                 return false;
             }
             offset += static_cast<size_t>(n);
@@ -278,9 +355,12 @@ public:
             pos_ = 0;
             char chunk[16384];
             ssize_t n = 0;
-            do {
+            while (true) {
+                if (!WaitSocket(fd_, POLLIN, kSocketTimeoutMs, error)) return -1;
                 n = ::recv(fd_, chunk, sizeof(chunk), 0);
-            } while (n < 0 && errno == EINTR);
+                if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+                break;
+            }
             if (n < 0) {
                 error = std::string("recv: ") + std::strerror(errno);
                 return -1;
@@ -314,9 +394,12 @@ public:
             pos_ = 0;
             char chunk[4096];
             ssize_t n = 0;
-            do {
+            while (true) {
+                if (!WaitSocket(fd_, POLLIN, kSocketTimeoutMs, error)) return false;
                 n = ::recv(fd_, chunk, sizeof(chunk), 0);
-            } while (n < 0 && errno == EINTR);
+                if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+                break;
+            }
             if (n < 0) {
                 error = std::string("recv: ") + std::strerror(errno);
                 return false;
@@ -335,7 +418,11 @@ private:
     size_t pos_ = 0;
 };
 
-bool ConnectTo(const HttpTarget& target, int& fd, std::string& error) {
+bool ConnectTo(const HttpTarget& target, int connectTimeoutMs, int& fd, std::string& error) {
+    if (GetState().stopping.load(std::memory_order_acquire)) {
+        error = "cancelled";
+        return false;
+    }
     addrinfo hints{};
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
@@ -345,21 +432,85 @@ bool ConnectTo(const HttpTarget& target, int& fd, std::string& error) {
         error = std::string("resolve: ") + ::gai_strerror(rc);
         return false;
     }
+    const auto overallDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(connectTimeoutMs);
     for (addrinfo* address = results; address && fd < 0; address = address->ai_next) {
+        if (GetState().stopping.load(std::memory_order_acquire)) {
+            error = "cancelled";
+            break;
+        }
+        const auto remainingMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            overallDeadline - std::chrono::steady_clock::now()).count();
+        if (remainingMs <= 0) {
+            if (error.empty()) error = "connect: timeout";
+            break;
+        }
         const int sock = ::socket(address->ai_family, address->ai_socktype, address->ai_protocol);
         if (sock < 0) continue;
-        timeval timeout{kSocketTimeoutSec, 0};
-        ::setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
-        ::setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-        if (::connect(sock, address->ai_addr, address->ai_addrlen) == 0) {
-            fd = sock;
-        } else {
+        const int flags = ::fcntl(sock, F_GETFL, 0);
+        if (flags < 0 || ::fcntl(sock, F_SETFL, flags | O_NONBLOCK) < 0) {
+            error = std::string("fcntl: ") + std::strerror(errno);
+            ::close(sock);
+            continue;
+        }
+        int connRc = ::connect(sock, address->ai_addr, address->ai_addrlen);
+        if (connRc < 0 && errno != EINPROGRESS && errno != EINTR) {
             error = std::string("connect: ") + std::strerror(errno);
             ::close(sock);
+            continue;
         }
+        if (connRc < 0) {
+            // Split remaining budget across dual-stack candidates so one blackholed family
+            // does not consume the whole connect timeout before trying the next address.
+            const int perAddrMs = address->ai_next
+                ? static_cast<int>(std::max<long long>(500, remainingMs / 2))
+                : static_cast<int>(remainingMs);
+            std::string waitErr;
+            if (!WaitSocket(sock, POLLOUT, perAddrMs, waitErr)) {
+                error = waitErr == "cancelled" ? waitErr : ("connect: " + waitErr);
+                ::close(sock);
+                if (waitErr == "cancelled") break;
+                continue;
+            }
+            int soErr = 0;
+            socklen_t soLen = sizeof(soErr);
+            if (::getsockopt(sock, SOL_SOCKET, SO_ERROR, &soErr, &soLen) < 0 || soErr != 0) {
+                error = std::string("connect: ") + std::strerror(soErr != 0 ? soErr : errno);
+                ::close(sock);
+                continue;
+            }
+        }
+        ::fcntl(sock, F_SETFL, flags);
+        timeval timeout{kSocketTimeoutMs / 1000, (kSocketTimeoutMs % 1000) * 1000};
+        ::setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+        ::setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+        fd = sock;
     }
     ::freeaddrinfo(results);
     return fd >= 0;
+}
+
+bool ParseChunkSizeLine(const std::string& line, unsigned long long& sizeOut) {
+    if (line.empty() || !std::isxdigit(static_cast<unsigned char>(line[0]))) return false;
+    errno = 0;
+    char* end = nullptr;
+    const unsigned long long val = std::strtoull(line.c_str(), &end, 16);
+    if (errno == ERANGE || end == line.c_str()) return false;
+    while (*end == ' ' || *end == '\t') ++end;
+    if (*end != '\0' && *end != ';') return false;
+    sizeOut = val;
+    return true;
+}
+
+bool ParseFullUrl(const std::string& url, HttpTarget& target, std::string& requestPath, std::string& error) {
+    const size_t schemeEnd = url.find("://");
+    if (schemeEnd == std::string::npos) {
+        error = "invalid redirect URL";
+        return false;
+    }
+    const size_t pathStart = url.find('/', schemeEnd + 3);
+    const std::string origin = pathStart == std::string::npos ? url : url.substr(0, pathStart);
+    requestPath = pathStart == std::string::npos ? "/" : url.substr(pathStart);
+    return ParseBaseUrl(origin, target, error);
 }
 
 // A worker owns at most one idle connection to a resource origin.
@@ -368,210 +519,399 @@ struct ResourceConnection {
     std::unique_ptr<HttpConnection> idle;
 };
 
-bool FetchToFile(ResourceConnection& pool, const HttpTarget& target, const std::string& requestPath,
-                 const std::string& path, FileHasher& hasher, int& status, std::string& error) {
+bool FetchToFile(ResourceConnection& pool, const HttpTarget& initialTarget, const std::string& initialRequestPath,
+                 const std::string& path, uint64_t expectedSize, int connectTimeoutMs, FileHasher& hasher, int& status,
+                 bool& sizeMismatchOut, std::string& error) {
     status = 0;
-    if (target.https) {
-        const std::string fullUrl = FormatOrigin(target) + requestPath;
-        if (!PlatformHttpDownloadToFile(fullUrl, path, kSocketTimeoutSec * 1000, status, error)) {
-            return false;
-        }
-        if (!HashExistingFile(path, hasher)) {
-            error = "hash read failed";
-            return false;
-        }
-        return true;
-    }
-    const std::string request = "GET " + requestPath + " HTTP/1.1\r\nHost: " + target.host + ":" + target.port +
-                                "\r\nUser-Agent: MTAMobile/1.0\r\nAccept: */*\r\n\r\n";
-    std::unique_ptr<HttpConnection> socket = std::move(pool.idle);
-    std::string line;
-    // An idle connection may have expired. Retry this GET once on a fresh socket
-    // only if no response line was available. No file data has been accepted yet.
-    if (!socket || pool.host != target.host || pool.port != target.port ||
-        !socket->Send(request, error) || !socket->ReadLine(line, error)) {
-        socket.reset();
-        error.clear();
-        int fd = -1;
-        if (!ConnectTo(target, fd, error)) return false;
-        socket = std::make_unique<HttpConnection>(fd);
-        if (!socket->Send(request, error) || !socket->ReadLine(line, error)) return false;
-    }
-    HttpConnection& conn = *socket;
-    bool reusable = line.rfind("HTTP/1.1 ", 0) == 0;
-    if (line.rfind("HTTP/", 0) != 0) { error = "bad status line"; return false; }
-    const size_t space = line.find(' ');
-    if (space == std::string::npos) {
-        error = "bad status line";
-        return false;
-    }
-    status = std::atoi(line.c_str() + space + 1);
+    sizeMismatchOut = false;
+    HttpTarget target = initialTarget;
+    std::string requestPath = initialRequestPath;
 
-    long long contentLength = -1;
-    bool chunked = false;
-    std::string location;
-    for (size_t lines = 0;; ++lines) {
-        if (lines > kMaxHeaderLines || !conn.ReadLine(line, error)) {
-            if (error.empty()) error = "too many header lines";
+    for (int hop = 0; hop <= kMaxRedirects; ++hop) {
+        if (GetState().stopping.load(std::memory_order_acquire)) {
+            error = "cancelled";
             return false;
         }
-        if (line.empty()) break;
-        const size_t colon = line.find(':');
-        if (colon == std::string::npos) continue;
-        std::string name = line.substr(0, colon);
-        for (char& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        std::string value = line.substr(colon + 1);
-        const size_t first = value.find_first_not_of(" \t");
-        value = first == std::string::npos ? std::string() : value.substr(first);
-        if (name == "content-length") {
-            long long parsedLength = -1;
-            const auto end = value.data() + value.size();
-            const auto parsed = std::from_chars(value.data(), end, parsedLength);
-            if (parsed.ec != std::errc{} || parsed.ptr != end || parsedLength < 0 ||
-                (contentLength >= 0 && parsedLength != contentLength)) {
-                error = "invalid Content-Length";
+        status = 0;
+        if (target.https) {
+            const std::string fullUrl = FormatOrigin(target) + requestPath;
+            if (!PlatformHttpDownloadToFile(fullUrl, path, kSocketTimeoutMs, status, error)) {
                 return false;
             }
-            contentLength = parsedLength;
-        } else if (name == "connection") {
-            for (char& c : value) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            if (value.find("close") != std::string::npos) reusable = false;
-        } else if (name == "transfer-encoding") {
-            reusable = false;
-            std::string lower = value;
-            for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            chunked = lower.find("chunked") != std::string::npos;
-        } else if (name == "location") {
-            location = value;
-        }
-    }
-    if (status != 200) {
-        const bool isRedirect = (status == 301 || status == 302 || status == 303 || status == 307 || status == 308);
-        if (isRedirect && !location.empty()) {
-            std::string locationLower = location.substr(0, std::min<size_t>(location.size(), 8));
-            for (char& c : locationLower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            std::string redirectUrl;
-            if (locationLower.rfind("http://", 0) == 0 || locationLower.rfind("https://", 0) == 0) {
-                redirectUrl = location;
-            } else if (location.rfind("//", 0) == 0) {
-                redirectUrl = "http:" + location;
-            } else if (location[0] == '/') {
-                redirectUrl = FormatOrigin(target) + location;
-            } else {
-                const size_t slash = requestPath.rfind('/');
-                const std::string dir = slash == std::string::npos ? "/" : requestPath.substr(0, slash + 1);
-                redirectUrl = FormatOrigin(target) + dir + location;
+            if (!HashExistingFile(path, hasher)) {
+                error = "hash read failed";
+                return false;
             }
-            int redirectStatus = 0;
-            std::string redirectError;
-            if (PlatformHttpDownloadToFile(redirectUrl, path, kSocketTimeoutSec * 1000, redirectStatus, redirectError)) {
-                status = redirectStatus;
-                if (!HashExistingFile(path, hasher)) {
-                    error = "hash read failed";
+            return true;
+        }
+        const std::string request = "GET " + requestPath + " HTTP/1.1\r\nHost: " + FormatHostHeader(target) +
+                                    "\r\nUser-Agent: MTAMobile/1.0\r\nAccept: */*\r\nAccept-Encoding: identity\r\n\r\n";
+        std::unique_ptr<HttpConnection> socket = std::move(pool.idle);
+        std::string line;
+        // An idle connection may have expired. Retry this GET once on a fresh socket
+        // only if no response line was available. No file data has been accepted yet.
+        if (!socket || pool.host != target.host || pool.port != target.port ||
+            !socket->Send(request, error) || !socket->ReadLine(line, error)) {
+            socket.reset();
+            error.clear();
+            int fd = -1;
+            if (!ConnectTo(target, connectTimeoutMs, fd, error)) return false;
+            socket = std::make_unique<HttpConnection>(fd);
+            if (!socket->Send(request, error) || !socket->ReadLine(line, error)) return false;
+        }
+        HttpConnection& conn = *socket;
+        bool reusable = line.rfind("HTTP/1.1 ", 0) == 0;
+        if (line.rfind("HTTP/", 0) != 0) {
+            error = "bad status line";
+            return false;
+        }
+        const size_t space = line.find(' ');
+        if (space == std::string::npos) {
+            error = "bad status line";
+            return false;
+        }
+        status = std::atoi(line.c_str() + space + 1);
+
+        long long contentLength = -1;
+        bool chunked = false;
+        std::string location;
+        for (size_t lines = 0;; ++lines) {
+            if (lines > kMaxHeaderLines || !conn.ReadLine(line, error)) {
+                if (error.empty()) error = "too many header lines";
+                return false;
+            }
+            if (line.empty()) break;
+            const size_t colon = line.find(':');
+            if (colon == std::string::npos) continue;
+            std::string name = line.substr(0, colon);
+            for (char& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            std::string value = line.substr(colon + 1);
+            const size_t first = value.find_first_not_of(" \t");
+            value = first == std::string::npos ? std::string() : value.substr(first);
+            if (name == "content-length") {
+                long long parsedLength = -1;
+                const auto end = value.data() + value.size();
+                const auto parsed = std::from_chars(value.data(), end, parsedLength);
+                if (parsed.ec != std::errc{} || parsed.ptr != end || parsedLength < 0 ||
+                    (contentLength >= 0 && parsedLength != contentLength)) {
+                    error = "invalid Content-Length";
                     return false;
                 }
-                return true;
-            }
-            if (redirectError != "https not supported") {
-                status = redirectStatus;
-                error = redirectError.empty() ? ("HTTP " + std::to_string(redirectStatus)) : redirectError;
-                return false;
+                contentLength = parsedLength;
+            } else if (name == "connection") {
+                for (char& c : value) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (value.find("close") != std::string::npos) reusable = false;
+            } else if (name == "transfer-encoding") {
+                reusable = false;
+                std::string lower = value;
+                for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                chunked = lower.find("chunked") != std::string::npos;
+            } else if (name == "location") {
+                location = value;
             }
         }
-        error = "HTTP " + std::to_string(status) + (location.empty() ? std::string() : " (Location: " + location + ")");
-        return false;
-    }
-
-    std::FILE* out = std::fopen(path.c_str(), "wb");
-    if (!out) {
-        error = std::string("open ") + std::strerror(errno);
-        return false;
-    }
-    bool ok = true;
-    const auto sink = [&](const uint8_t* data, size_t length) -> bool {
-        if (std::fwrite(data, 1, length, out) != length) {
-            error = "write failed";
+        if (status != 200) {
+            const bool isRedirect = (status == 301 || status == 302 || status == 303 || status == 307 || status == 308);
+            if (isRedirect && !location.empty()) {
+                if (hop == kMaxRedirects) {
+                    error = "too many redirects";
+                    return false;
+                }
+                std::string locationLower = location.substr(0, std::min<size_t>(location.size(), 8));
+                for (char& c : locationLower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                std::string redirectUrl;
+                if (locationLower.rfind("http://", 0) == 0 || locationLower.rfind("https://", 0) == 0) {
+                    redirectUrl = location;
+                } else if (location.rfind("//", 0) == 0) {
+                    redirectUrl = "http:" + location;
+                } else if (location[0] == '/') {
+                    redirectUrl = FormatOrigin(target) + location;
+                } else {
+                    const size_t slash = requestPath.rfind('/');
+                    const std::string dir = slash == std::string::npos ? "/" : requestPath.substr(0, slash + 1);
+                    redirectUrl = FormatOrigin(target) + dir + location;
+                }
+                HttpTarget nextTarget;
+                std::string nextPath;
+                if (!ParseFullUrl(redirectUrl, nextTarget, nextPath, error)) {
+                    return false;
+                }
+                if (nextTarget.https) {
+                    int redirectStatus = 0;
+                    std::string redirectError;
+                    if (PlatformHttpDownloadToFile(redirectUrl, path, kSocketTimeoutMs, redirectStatus, redirectError)) {
+                        status = redirectStatus;
+                        if (!HashExistingFile(path, hasher)) {
+                            error = "hash read failed";
+                            return false;
+                        }
+                        return true;
+                    }
+                    if (redirectError != "https not supported") {
+                        status = redirectStatus;
+                        error = redirectError.empty() ? ("HTTP " + std::to_string(redirectStatus)) : redirectError;
+                        return false;
+                    }
+                } else {
+                    target = std::move(nextTarget);
+                    requestPath = std::move(nextPath);
+                    continue;
+                }
+            }
+            error = "HTTP " + std::to_string(status) + (location.empty() ? std::string() : " (Location: " + location + ")");
             return false;
         }
-        hasher.Update(data, length);
-        g_transferDone += length;
-        t_transferReceived += length;
-        return true;
-    };
-    const auto copyBytes = [&](unsigned long long count) -> bool {
-        uint8_t buffer[16384];
-        while (count > 0) {
-            const size_t want = static_cast<size_t>(std::min<unsigned long long>(count, sizeof(buffer)));
-            const ssize_t got = conn.ReadSome(buffer, want, error);
-            if (got < 0) return false;
-            if (got == 0) {
-                error = "short body";
+
+        // Reject declared length mismatches before streaming the body.
+        if (!chunked && contentLength >= 0 && static_cast<uint64_t>(contentLength) != expectedSize) {
+            sizeMismatchOut = true;
+            error = "size " + std::to_string(contentLength) + " != declared " + std::to_string(expectedSize);
+            return false;
+        }
+
+        std::FILE* out = std::fopen(path.c_str(), "wb");
+        if (!out) {
+            error = std::string("open ") + std::strerror(errno);
+            return false;
+        }
+        bool ok = true;
+        const auto sink = [&](const uint8_t* data, size_t length) -> bool {
+            if (length > expectedSize || hasher.Size() > expectedSize - length) {
+                sizeMismatchOut = true;
+                error = "size exceeds declared " + std::to_string(expectedSize);
                 return false;
             }
-            if (!sink(buffer, static_cast<size_t>(got))) return false;
-            count -= static_cast<unsigned long long>(got);
-        }
-        return true;
-    };
+            if (std::fwrite(data, 1, length, out) != length) {
+                error = "write failed";
+                return false;
+            }
+            hasher.Update(data, length);
+            g_transferDone += length;
+            t_transferReceived += length;
+            return true;
+        };
+        const auto copyBytes = [&](unsigned long long count) -> bool {
+            uint8_t buffer[16384];
+            while (count > 0) {
+                const size_t want = static_cast<size_t>(std::min<unsigned long long>(count, sizeof(buffer)));
+                const ssize_t got = conn.ReadSome(buffer, want, error);
+                if (got < 0) return false;
+                if (got == 0) {
+                    error = "short body";
+                    return false;
+                }
+                if (!sink(buffer, static_cast<size_t>(got))) return false;
+                count -= static_cast<unsigned long long>(got);
+            }
+            return true;
+        };
 
-    if (chunked) {
-        while (ok) {
-            if (!conn.ReadLine(line, error)) {
-                ok = false;
-                break;
+        if (chunked) {
+            while (ok) {
+                if (!conn.ReadLine(line, error)) {
+                    ok = false;
+                    break;
+                }
+                unsigned long long size = 0;
+                if (!ParseChunkSizeLine(line, size)) {
+                    error = "bad chunk size";
+                    ok = false;
+                    break;
+                }
+                if (size == 0) {
+                    // Trailers end with an empty line.
+                    do {
+                        if (!conn.ReadLine(line, error)) {
+                            ok = false;
+                            break;
+                        }
+                    } while (!line.empty());
+                    break;
+                }
+                if (!copyBytes(size)) {
+                    ok = false;
+                    break;
+                }
+                if (!conn.ReadLine(line, error) || !line.empty()) {
+                    if (error.empty()) error = "bad chunk terminator";
+                    ok = false;
+                    break;
+                }
             }
-            if (line.empty() || !std::isxdigit(static_cast<unsigned char>(line[0]))) {
-                error = "bad chunk size";
-                ok = false;
-                break;
+        } else if (contentLength >= 0) {
+            ok = copyBytes(static_cast<unsigned long long>(contentLength));
+        } else {
+            // No length: HTTP/1.0 close-delimited body.
+            uint8_t buffer[16384];
+            while (ok) {
+                const ssize_t got = conn.ReadSome(buffer, sizeof(buffer), error);
+                if (got < 0) {
+                    ok = false;
+                } else if (got == 0) {
+                    break;
+                } else {
+                    ok = sink(buffer, static_cast<size_t>(got));
+                }
             }
-            const unsigned long long size = std::strtoull(line.c_str(), nullptr, 16);
-            if (size == 0) {
-                // Trailers end with an empty line.
-                do {
-                    if (!conn.ReadLine(line, error)) {
-                        ok = false;
-                        break;
+        }
+        if (ok) {
+            if (std::fflush(out) != 0 || std::ferror(out) != 0) {
+                error = "flush failed";
+                ok = false;
+            } else if (::fsync(::fileno(out)) != 0 && errno != EINVAL && errno != EROFS) {
+                error = "fsync failed";
+                ok = false;
+            }
+        }
+        if (std::fclose(out) != 0 && ok) {
+            error = "close failed";
+            ok = false;
+        }
+        if (ok && reusable && contentLength >= 0 && conn.FullyConsumed()) {
+            pool.host = target.host;
+            pool.port = target.port;
+            pool.idle = std::move(socket);
+        }
+        return ok;
+    }
+    error = "too many redirects";
+    return false;
+}
+
+bool IsRetryableHttpStatus(int status) {
+    return status == 408 || status == 429 || status == 500 || status == 502 || status == 503 || status == 504;
+}
+
+bool IsRetryableFailure(int status, const std::string& error) {
+    if (GetState().stopping.load(std::memory_order_acquire) || error == "cancelled") return false;
+    if (IsRetryableHttpStatus(status)) return true;
+    // Never retry local I/O errors or permanent client/protocol errors.
+    if (error.rfind("open ", 0) == 0 || error == "write failed" || error == "flush failed" ||
+        error == "fsync failed" || error == "close failed" || error == "hash read failed" ||
+        error == "too many redirects" || error == "unsupported redirect scheme" ||
+        error == "insecure redirect" || error == "bad redirect URL" || error == "https not supported" ||
+        error == "https bridge unavailable") {
+        return false;
+    }
+    if (status == 200) {
+        return error == "short body" || error == "timeout" || error.rfind("recv: ", 0) == 0 ||
+               error == "connection closed inside headers" || error == "bad chunk terminator";
+    }
+    if (status == 0) {
+        return error == "timeout" || error == "short body" || error == "connection closed inside headers" ||
+               error.rfind("connect: ", 0) == 0 || error.rfind("resolve: ", 0) == 0 ||
+               error.rfind("send: ", 0) == 0 || error.rfind("recv: ", 0) == 0;
+    }
+    return false;
+}
+
+Outcome FetchAndVerifyFromServer(ResourceConnection& pool, const std::string& serverBase, int connectTimeoutMs,
+                                 const Request& req, const std::string& finalPath, const std::string& partPath) {
+    Outcome out;
+    const std::string label = req.resource + "/" + req.file;
+
+    HttpTarget target;
+    std::string error;
+    if (!ParseBaseUrl(serverBase, target, error)) {
+        out.note = label + ": " + error;
+        return out;
+    }
+    const std::string requestPath = target.pathPrefix + "/" + EncodePath(req.resource) + "/" + EncodePath(req.file);
+
+    constexpr int kTransportAttempts = 3;
+    constexpr int kMismatchRetries = 1;
+    int transportAttempts = 0;
+    int mismatchAttempts = 0;
+
+    while (true) {
+        FileHasher hasher;
+        int status = 0;
+        bool sizeMismatch = false;
+        error.clear();
+        const bool fetched = FetchToFile(pool, target, requestPath, partPath, req.size, connectTimeoutMs,
+                                         hasher, status, sizeMismatch, error);
+        if (!fetched) {
+            std::remove(partPath.c_str());
+            if (sizeMismatch) {
+                if (mismatchAttempts < kMismatchRetries && !GetState().stopping.load(std::memory_order_acquire)) {
+                    ++mismatchAttempts;
+                    HTTP_LOGI("HTTP: retrying %s/%s after size mismatch (%s)", req.resource.c_str(), req.file.c_str(),
+                              error.c_str());
+                    TransferSubtract(g_transferDone, t_transferReceived);
+                    t_transferReceived = 0;
+                    pool.idle.reset();
+                    if (!SleepInterruptible(250)) {
+                        out.note = label + ": cancelled";
+                        return out;
                     }
-                } while (!line.empty());
-                break;
+                    continue;
+                }
+                out.kind = Outcome::Kind::Mismatch;
+                out.note = label + ": " + error;
+                return out;
             }
-            if (!copyBytes(size)) {
-                ok = false;
-                break;
+            ++transportAttempts;
+            if (!IsRetryableFailure(status, error) || transportAttempts >= kTransportAttempts) {
+                out.note = label + ": " + error;
+                return out;  // Kind::Failed
             }
-            if (!conn.ReadLine(line, error) || !line.empty()) {
-                if (error.empty()) error = "bad chunk terminator";
-                ok = false;
-                break;
+            HTTP_LOGI("HTTP: retrying %s/%s (%s)", req.resource.c_str(), req.file.c_str(), error.c_str());
+            TransferSubtract(g_transferDone, t_transferReceived);  // the partial body does not count
+            t_transferReceived = 0;
+            pool.idle.reset();
+            if (!SleepInterruptible(250 * transportAttempts)) {
+                out.note = label + ": cancelled";
+                return out;
             }
+            continue;
         }
-    } else if (contentLength >= 0) {
-        ok = copyBytes(static_cast<unsigned long long>(contentLength));
-    } else {
-        // No length: HTTP/1.0 close-delimited body.
-        uint8_t buffer[16384];
-        while (ok) {
-            const ssize_t got = conn.ReadSome(buffer, sizeof(buffer), error);
-            if (got < 0) {
-                ok = false;
-            } else if (got == 0) {
-                break;
-            } else {
-                ok = sink(buffer, static_cast<size_t>(got));
-            }
+
+        uint8_t digest[16];
+        hasher.Md5Digest(digest);
+        std::string reason;
+        if (hasher.Size() != req.size) {
+            reason = "size " + std::to_string(hasher.Size()) + " != declared " + std::to_string(req.size);
+        } else if (hasher.Crc() != req.crc) {
+            reason = "CRC-32 mismatch";
+        } else if (req.hasMd5 && std::memcmp(digest, req.md5, sizeof(digest)) != 0) {
+            reason = "MD5 mismatch";
         }
+        if (!reason.empty()) {
+            std::remove(partPath.c_str());
+            if (mismatchAttempts < kMismatchRetries && !GetState().stopping.load(std::memory_order_acquire)) {
+                ++mismatchAttempts;
+                HTTP_LOGI("HTTP: retrying %s/%s after integrity failure (%s)", req.resource.c_str(), req.file.c_str(),
+                          reason.c_str());
+                TransferSubtract(g_transferDone, t_transferReceived);
+                t_transferReceived = 0;
+                pool.idle.reset();
+                if (!SleepInterruptible(250)) {
+                    out.note = label + ": cancelled";
+                    return out;
+                }
+                continue;
+            }
+            out.kind = Outcome::Kind::Mismatch;
+            out.note = label + ": " + reason;
+            return out;
+        }
+        if (std::rename(partPath.c_str(), finalPath.c_str()) != 0) {
+            std::remove(partPath.c_str());
+            out.note = label + ": rename failed";
+            return out;
+        }
+
+        out.kind = Outcome::Kind::Downloaded;
+        out.bytes = hasher.Size();
+        out.sample.path = finalPath;
+        out.sample.size = hasher.Size();
+        out.sample.crc = hasher.Crc();
+        out.sample.md5Hex = ToHex(digest, sizeof(digest));
+        out.sample.packetHadMd5 = req.hasMd5;
+        out.sample.packetMd5Hex = req.hasMd5 ? ToHex(req.md5, sizeof(req.md5)) : std::string();
+        out.sample.packetCrc = req.crc;
+        return out;
     }
-    if (std::fclose(out) != 0 && ok) {
-        error = "close failed";
-        ok = false;
-    }
-    if (ok && reusable && contentLength >= 0 && conn.FullyConsumed()) {
-        pool.host = target.host;
-        pool.port = target.port;
-        pool.idle = std::move(socket);
-    }
-    return ok;
 }
 
 Outcome ProcessRequest(ResourceConnection& pool, const Request& req) {
@@ -580,11 +920,11 @@ Outcome ProcessRequest(ResourceConnection& pool, const Request& req) {
     const std::string& finalPath = req.cachePath;
     const std::string partPath = finalPath + ".part";
 
-    // Cache: reuse the local copy when size, CRC-32 and (if sent) MD5 all match.
+    // Cache: reuse the local copy when it is a regular file whose size, CRC-32 and (if sent) MD5 all match.
     struct stat st{};
-    if (::stat(finalPath.c_str(), &st) == 0 && static_cast<uint64_t>(st.st_size) == req.size) {
+    if (::stat(finalPath.c_str(), &st) == 0 && S_ISREG(st.st_mode) && static_cast<uint64_t>(st.st_size) == req.size) {
         FileHasher local;
-        if (HashExistingFile(finalPath, local)) {
+        if (HashExistingFile(finalPath, local) && local.Size() == req.size) {
             uint8_t digest[16];
             local.Md5Digest(digest);
             if (local.Crc() == req.crc && (!req.hasMd5 || std::memcmp(digest, req.md5, sizeof(digest)) == 0)) {
@@ -599,72 +939,21 @@ Outcome ProcessRequest(ResourceConnection& pool, const Request& req) {
         return out;
     }
 
-    HttpTarget target;
-    std::string error;
-    if (!ParseBaseUrl(req.serverBase, target, error)) {
-        out.note = label + ": " + error;
-        return out;
-    }
-    const std::string requestPath = target.pathPrefix + "/" + EncodePath(req.resource) + "/" + EncodePath(req.file);
-
-    // A server that closes the connection mid-file (seen as "short body" on
-    // large resources) fails one file and with it the whole resource. Only a
-    // body cut off after a 200 is retried, on a fresh connection and after a
-    // short pause; local errors (disk, .part file) and refusals are not.
-    constexpr int kAttempts = 3;
-    FileHasher hasher;
-    int status = 0;
-    for (int attempt = 1;; ++attempt) {
-        if (FetchToFile(pool, target, requestPath, partPath, hasher, status, error)) break;
-        std::remove(partPath.c_str());
-        // Chunked bodies cut between chunks fail while reading the next size line.
-        const bool cutOff = status == 200 && (error == "short body" || error.rfind("recv: ", 0) == 0 ||
-                                              error == "connection closed inside headers" || error == "bad chunk terminator");
-        if (!cutOff || attempt == kAttempts) {
-            out.note = label + ": " + error;
-            return out;  // Kind::Failed (default)
-        }
-        HTTP_LOGI("HTTP: retrying %s/%s (%s)", req.resource.c_str(), req.file.c_str(), error.c_str());
-        std::this_thread::sleep_for(std::chrono::milliseconds(250 * attempt));
-        TransferSubtract(g_transferDone, t_transferReceived);  // the partial body does not count
-        t_transferReceived = 0;
-        pool.idle.reset();
-        hasher = FileHasher{};
-        error.clear();
-    }
-
-    uint8_t digest[16];
-    hasher.Md5Digest(digest);
-    std::string reason;
-    if (hasher.Size() != req.size) {
-        reason = "size " + std::to_string(hasher.Size()) + " != declared " + std::to_string(req.size);
-    } else if (hasher.Crc() != req.crc) {
-        reason = "CRC-32 mismatch";
-    } else if (req.hasMd5 && std::memcmp(digest, req.md5, sizeof(digest)) != 0) {
-        reason = "MD5 mismatch";
-    }
-    if (!reason.empty()) {
-        std::remove(partPath.c_str());
-        out.kind = Outcome::Kind::Mismatch;
-        out.note = label + ": " + reason;
-        return out;
-    }
-    if (std::rename(partPath.c_str(), finalPath.c_str()) != 0) {
-        std::remove(partPath.c_str());
-        out.note = label + ": rename failed";
+    const bool hasFallback = !req.fallbackServerBase.empty() && req.fallbackServerBase != req.serverBase;
+    const int primaryConnectTimeoutMs = hasFallback ? kExternalConnectTimeoutMs : kInternalConnectTimeoutMs;
+    out = FetchAndVerifyFromServer(pool, req.serverBase, primaryConnectTimeoutMs, req, finalPath, partPath);
+    if (out.kind == Outcome::Kind::Downloaded || !hasFallback || GetState().stopping.load(std::memory_order_acquire)) {
         return out;
     }
 
-    out.kind = Outcome::Kind::Downloaded;
-    out.bytes = hasher.Size();
-    out.sample.path = finalPath;
-    out.sample.size = hasher.Size();
-    out.sample.crc = hasher.Crc();
-    out.sample.md5Hex = ToHex(digest, sizeof(digest));
-    out.sample.packetHadMd5 = req.hasMd5;
-    out.sample.packetMd5Hex = req.hasMd5 ? ToHex(req.md5, sizeof(req.md5)) : std::string();
-    out.sample.packetCrc = req.crc;
-    return out;
+    // Desktop CResourceFileDownloadManager::DownloadFinished: fall back from external CDN
+    // to the internal game-server HTTP port on either transfer failure or checksum mismatch.
+    HTTP_LOGI("HTTP: external CDN failed for %s (%s); falling back to internal server", label.c_str(),
+              out.note.c_str());
+    TransferSubtract(g_transferDone, t_transferReceived);
+    t_transferReceived = 0;
+    pool.idle.reset();
+    return FetchAndVerifyFromServer(pool, req.fallbackServerBase, kInternalConnectTimeoutMs, req, finalPath, partPath);
 }
 
 void ApplyOutcome(Stats& stats, Outcome& outcome, const Request& req) {
@@ -781,14 +1070,39 @@ void SetServerBase(const std::string& baseUrl) {
     State& state = GetState();
     std::lock_guard<std::mutex> lock(state.mutex);
     state.serverBase = TrimTrailingSlashes(baseUrl);
+    state.fallbackServerBase.clear();
     state.baseWarned = false;
 }
 
+void SetFallbackServerBase(const std::string& baseUrl) {
+    State& state = GetState();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    state.fallbackServerBase = TrimTrailingSlashes(baseUrl);
+}
+
+namespace {
+
+std::string FormatHostForUrl(const std::string& host) {
+    if (host.find(':') != std::string::npos && !host.empty() && host.front() != '[') {
+        return "[" + host + "]";
+    }
+    return host;
+}
+
+} // namespace
+
 std::string BuildServerBase(const NeonJoinInfo& info, const std::string& host) {
     if (info.httpDownloadType == 1 && info.httpPort != 0 && !host.empty()) {
-        return "http://" + host + ":" + std::to_string(info.httpPort);
+        return "http://" + FormatHostForUrl(host) + ":" + std::to_string(info.httpPort);
     }
     if (info.httpDownloadType == 2 && !info.httpUrl.empty()) return TrimTrailingSlashes(info.httpUrl);
+    return std::string();
+}
+
+std::string BuildFallbackServerBase(const NeonJoinInfo& info, const std::string& host) {
+    if (info.httpDownloadType == 2 && info.httpPort != 0 && !host.empty()) {
+        return "http://" + FormatHostForUrl(host) + ":" + std::to_string(info.httpPort);
+    }
     return std::string();
 }
 
@@ -810,6 +1124,13 @@ EnqueueResult Enqueue(const std::string& resourceName, const ResourceFile& file,
         }
         return EnqueueResult::Disabled;
     }
+    if (!IsSafeRelativeSegmentPath(resourceName, false) || !IsSafeRelativeSegmentPath(file.name, true)) {
+        HTTP_LOGI("HTTP: rejected unsafe cache path %s/%s", resourceName.c_str(), file.name.c_str());
+        ++state.stats.failed;
+        state.completions.push_back({resourceName, file.name, generation, false,
+                                     resourceName + "/" + file.name + ": unsafe path"});
+        return EnqueueResult::Queued;
+    }
     const std::string cachePath = state.cacheRoot + "/" + resourceName + "/" + file.name;
     auto [latest, inserted] = state.latestQueued.try_emplace(cachePath, generation);
     if (!inserted && latest->second == generation) {
@@ -821,6 +1142,7 @@ EnqueueResult Enqueue(const std::string& resourceName, const ResourceFile& file,
     Request req;
     req.cachePath = cachePath;
     req.serverBase = state.serverBase;
+    req.fallbackServerBase = state.fallbackServerBase;
     req.resource = resourceName;
     req.file = file.name;
     req.generation = generation;

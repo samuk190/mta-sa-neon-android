@@ -708,10 +708,14 @@ Java_com_saonline_neonlauncher_game_GameActivity_nativeInit(JNIEnv* env, jobject
         }
         if (state == JoinState::Complete) {
             PostConnectionState(true, "Neon join complete");
-            // Desktop Packet_ServerJoined: client files come from the server's HTTP service.
+            // Desktop Packet_ServerJoined: client files come from the server's HTTP service,
+            // with internal HTTP port fallback when an external CDN URL is configured.
             if (g_state && g_state->join) {
+                const auto& info = g_state->join->Info();
                 WorldRPG::Net::HttpDownloader::SetServerBase(
-                    WorldRPG::Net::HttpDownloader::BuildServerBase(g_state->join->Info(), g_serverHost));
+                    WorldRPG::Net::HttpDownloader::BuildServerBase(info, g_serverHost));
+                WorldRPG::Net::HttpDownloader::SetFallbackServerBase(
+                    WorldRPG::Net::HttpDownloader::BuildFallbackServerBase(info, g_serverHost));
             }
         } else if (state == JoinState::Failed) {
             // Desktop ~CClientGame / CCore::RemoveMessageBox path: never leave the screen over an error.

@@ -315,7 +315,9 @@ int main(int argc, char** argv) {
                         info.localPlayerId, info.rootElementId);
             WorldRPG::Headless::MarkJoined();
             const std::string httpBase = WorldRPG::Net::HttpDownloader::BuildServerBase(info, opt.host);
+            const std::string httpFallback = WorldRPG::Net::HttpDownloader::BuildFallbackServerBase(info, opt.host);
             WorldRPG::Net::HttpDownloader::SetServerBase(httpBase);
+            if (!httpFallback.empty()) WorldRPG::Net::HttpDownloader::SetFallbackServerBase(httpFallback);
             std::printf("[%7.3fs] HTTP download service: %s (type=%u)\n", WorldRPG::Headless::ElapsedSeconds(),
                         httpBase.empty() ? "none" : httpBase.c_str(), static_cast<unsigned>(info.httpDownloadType));
         }
