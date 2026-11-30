@@ -17,6 +17,7 @@
 #include "../gtasa/GameEngine.h"
 #include "../gtasa/ProjectileEngine.h"
 #include "../gtasa/RemoteVehicle.h"
+#include "../net/DisconnectMessages.h"
 #include "../net/NeonJoinProtocol.h"
 #include "../net/raknet/RakNetWrapper.h"
 
@@ -331,10 +332,20 @@ bool HandleLightSync(const uint8_t* body, size_t length, size_t bits) {
             uint32_t vehicleId = 0;
             uint8_t seat = 0;
             if (RemoteVehicle::FindOccupant(playerId, vehicleId, seat)) {
-                if (seat == 0) {
+                uint32_t driverId = 0;
+                const bool localDrives =
+                    RemoteVehicle::FindSeatOccupant(vehicleId, 0, driverId) && driverId == ServerWorld::LocalPlayer();
+                if (!localDrives) {
+                    // CNetAPI::ReadLightweightSync (CNetAPI.cpp:2215-2238): update vehicle pose,
+                    // every other occupant's position, and optional vehicle health.
                     ServerWorld::NoteVehiclePose(vehicleId, true, pos, false, nullptr, readVehicleHealth, vehicleHealth);
                     Game::RpcSetVehiclePosition(vehicleId, pos[0], pos[1], pos[2]);
                     if (readVehicleHealth) Game::RpcSetVehicleHealth(vehicleId, vehicleHealth);
+                    for (uint32_t occId : RemoteVehicle::OccupantsOf(vehicleId)) {
+                        if (occId != playerId && occId != ServerWorld::LocalPlayer()) {
+                            ServerWorld::NoteElementPosition(occId, pos[0], pos[1], pos[2]);
+                        }
+                    }
                 }
             } else {
                 Game::RpcSetPosition(playerId, pos[0], pos[1], pos[2]);
@@ -757,20 +768,13 @@ bool HandleVehicleDamageSync(const uint8_t* body, size_t length, size_t bits) {
         std::memcpy(payload.panels, panels, sizeof(panels));
         std::memcpy(payload.lightChanged, lightChanged, sizeof(lightChanged));
         std::memcpy(payload.lights, lights, sizeof(lights));
+        // Desktop CPacketHandler::Packet_VehicleDamageSync (CPacketHandler.cpp:1760-1803) applies
+        // door/wheel/panel/light states and resets damage sync tracking; it does not fire
+        // onClientVehicleDamage.
         ServerRpc::Enqueue([vehicleId, payload] {
             Script::VehicleApplyDamageNative(vehicleId, payload.doorChanged, payload.doors, payload.wheelChanged,
                                              payload.wheels, payload.panelChanged, payload.panels,
                                              payload.lightChanged, payload.lights);
-            lua_State* L = Script::ActiveVmState();
-            if (!L) return;
-            lua_pushnil(L);      // attacker
-            lua_pushnil(L);      // weapon
-            lua_pushnumber(L, 0.0);  // loss
-            lua_pushnumber(L, 0.0);
-            lua_pushnumber(L, 0.0);
-            lua_pushnumber(L, 0.0);
-            lua_pushinteger(L, 0);
-            Script::ActiveVmFireElementEvent(L, "onClientVehicleDamage", vehicleId, 7);
         });
     }
     static bool logged = false;
@@ -1374,14 +1378,15 @@ bool HandleServerDisconnected(const uint8_t* body, size_t length, size_t bits) {
     const uint8_t type = static_cast<uint8_t>(rawType & 0x1Fu);
 
     std::string durationStr;
-    // BANNED_SERIAL (2), BANNED_IP (3), BAN (18) read a duration string before message + trouble link.
-    if (type == 2 || type == 3 || type == 18) {
+    // BANNED_SERIAL (3), BANNED_IP (4), BAN (18) read a duration string before message + trouble link
+    // (CPacketHandler.cpp:545-580, ePlayerDisconnectType in DisconnectMessages.h).
+    if (Net::DisconnectMessages::HasDuration(type)) {
         (void)ReadUsString(reader, durationStr, 512);
     }
 
     std::string message;
     std::string troubleLink;
-    if (type != 16) {  // INVALID_PASSWORD (16) skips message box strings on desktop.
+    if (type != Net::DisconnectMessages::INVALID_PASSWORD) {
         (void)ReadUsString(reader, message, 2048);
         (void)ReadUsString(reader, troubleLink, 512);
     }
@@ -1391,28 +1396,14 @@ bool HandleServerDisconnected(const uint8_t* body, size_t length, size_t bits) {
         durationSec = static_cast<uint32_t>(std::strtoul(durationStr.c_str(), nullptr, 10));
     }
 
-    std::string displayReason = message;
-    if (displayReason.empty()) {
-        switch (type) {
-            case 0: displayReason = "Disconnected: Invalid nickname"; break;
-            case 1: displayReason = "Disconnected from server"; break;
-            case 5: displayReason = "Disconnected: Version mismatch"; break;
-            case 6: displayReason = "Disconnected: Join flood"; break;
-            case 11: displayReason = "Disconnected: Nick already in use"; break;
-            case 12: displayReason = "Disconnected: Player element could not be created"; break;
-            case 14: displayReason = "Disconnected: Serial verification failed"; break;
-            case 15: displayReason = "Disconnected: Connection desync"; break;
-            case 16: displayReason = "Disconnected: Invalid password"; break;
-            case 20: displayReason = "Disconnected: Server shutdown or restarting"; break;
-            default: displayReason = "Disconnected by server"; break;
-        }
-    }
+    const Net::DisconnectMessages::Box box = Net::DisconnectMessages::ServerDisconnected(type, message, durationStr);
+    const std::string recordedReason = !message.empty() ? message : box.text;
 
     {
         std::lock_guard<std::mutex> lock(g_extraStateMutex);
-        g_lastDisconnect = DisconnectRecord{true, type, durationSec, displayReason};
+        g_lastDisconnect = DisconnectRecord{true, type, durationSec, recordedReason};
     }
-    JniBridge::PostGameLine(0, displayReason.c_str());
+    JniBridge::PostGameLine(0, box.text.c_str());
     return true;
 }
 
@@ -1487,22 +1478,22 @@ bool HandleMapInfo(const uint8_t* body, size_t length, size_t bits) {
     const bool cloudsEnabled = (mapFlagsRaw & 0x04u) != 0;
 
     float gravity = 0.008f;
-    if (!reader.Read(gravity)) return false;
+    if (!reader.Read(gravity) || !std::isfinite(gravity)) return false;
 
     bool defaultGameSpeed = true;
     float gameSpeed = 1.0f;
     if (!ReadFlag(reader, defaultGameSpeed)) return false;
-    if (!defaultGameSpeed && !reader.Read(gameSpeed)) return false;
+    if (!defaultGameSpeed && (!reader.Read(gameSpeed) || !std::isfinite(gameSpeed))) return false;
 
     float waveHeight = 0.0f;
-    if (!reader.Read(waveHeight)) return false;
+    if (!reader.Read(waveHeight) || !std::isfinite(waveHeight)) return false;
 
     float seaLevel = 0.0f, nonSeaLevel = 0.0f, outsideLevel = 0.0f;
     bool hasNonSea = false, hasOutside = false;
-    if (!reader.Read(seaLevel) || !ReadFlag(reader, hasNonSea)) return false;
-    if (hasNonSea && !reader.Read(nonSeaLevel)) return false;
+    if (!reader.Read(seaLevel) || !std::isfinite(seaLevel) || !ReadFlag(reader, hasNonSea)) return false;
+    if (hasNonSea && (!reader.Read(nonSeaLevel) || !std::isfinite(nonSeaLevel))) return false;
     if (!ReadFlag(reader, hasOutside)) return false;
-    if (hasOutside && !reader.Read(outsideLevel)) return false;
+    if (hasOutside && (!reader.Read(outsideLevel) || !std::isfinite(outsideLevel))) return false;
 
     uint32_t fpsLimit32 = 36;
     if (!ReadCompressed(reader, 2, fpsLimit32)) return false;
@@ -1525,7 +1516,7 @@ bool HandleMapInfo(const uint8_t* body, size_t length, size_t bits) {
                             (static_cast<uint32_t>(wsRaw[2] & 0x0Fu) << 16);
 
     float jetpackMaxHeight = 100.0f;
-    if (!reader.Read(jetpackMaxHeight)) return false;
+    if (!reader.Read(jetpackMaxHeight) || !std::isfinite(jetpackMaxHeight)) return false;
 
     bool overrideWaterColor = false;
     uint8_t wcR = 0, wcG = 0, wcB = 0, wcA = 0;
@@ -1540,7 +1531,7 @@ bool HandleMapInfo(const uint8_t* body, size_t length, size_t bits) {
     bool overrideRain = false;
     float rainLevel = 0.0f;
     if (!ReadFlag(reader, overrideRain)) return false;
-    if (overrideRain && !reader.Read(rainLevel)) return false;
+    if (overrideRain && (!reader.Read(rainLevel) || !std::isfinite(rainLevel))) return false;
 
     bool overrideMoon = false;
     int32_t moonSize = 3;
@@ -1550,7 +1541,7 @@ bool HandleMapInfo(const uint8_t* body, size_t length, size_t bits) {
     bool overrideSunSize = false;
     float sunSize = 1.0f;
     if (!ReadFlag(reader, overrideSunSize)) return false;
-    if (overrideSunSize && !reader.Read(sunSize)) return false;
+    if (overrideSunSize && (!reader.Read(sunSize) || !std::isfinite(sunSize))) return false;
 
     bool overrideSunColor = false;
     uint8_t scR = 0, scG = 0, scB = 0, soR = 0, soG = 0, soB = 0;
@@ -1563,21 +1554,23 @@ bool HandleMapInfo(const uint8_t* body, size_t length, size_t bits) {
     bool overrideWind = false;
     float windX = 0.0f, windY = 0.0f, windZ = 0.0f;
     if (!ReadFlag(reader, overrideWind)) return false;
-    if (overrideWind && (!reader.Read(windX) || !reader.Read(windY) || !reader.Read(windZ))) return false;
+    if (overrideWind && (!reader.Read(windX) || !reader.Read(windY) || !reader.Read(windZ) ||
+                         !std::isfinite(windX) || !std::isfinite(windY) || !std::isfinite(windZ))) return false;
 
     bool overrideFarClip = false;
     float farClip = 0.0f;
     if (!ReadFlag(reader, overrideFarClip)) return false;
-    if (overrideFarClip && !reader.Read(farClip)) return false;
+    if (overrideFarClip && (!reader.Read(farClip) || !std::isfinite(farClip))) return false;
 
     bool overrideFog = false;
     float fogDist = 0.0f;
     if (!ReadFlag(reader, overrideFog)) return false;
-    if (overrideFog && !reader.Read(fogDist)) return false;
+    if (overrideFog && (!reader.Read(fogDist) || !std::isfinite(fogDist))) return false;
 
     float aircraftMaxHeight = 800.0f;
     float aircraftMaxVelocity = 1.5f;
-    if (!reader.Read(aircraftMaxHeight) || !reader.Read(aircraftMaxVelocity)) return false;
+    if (!reader.Read(aircraftMaxHeight) || !reader.Read(aircraftMaxVelocity) ||
+        !std::isfinite(aircraftMaxHeight) || !std::isfinite(aircraftMaxVelocity)) return false;
 
     ServerRpc::Enqueue([=]() {
         if (blendedHour != 0xFF) {
@@ -1887,9 +1880,15 @@ bool SendProjectileSync(uint8_t weaponType, uint16_t model, float ox, float oy, 
     // CClientGame::ProjectileCreationHandler (CClientGame.cpp:6335-6418):
     // [bit hasOrigin] [opt ElementID origin] [SPositionSync(false) originPos]
     // [SWeaponTypeSync (6 bits)] [uint16 model] [type-specific payload].
+    if (!std::isfinite(ox) || !std::isfinite(oy) || !std::isfinite(oz) ||
+        !std::isfinite(vx) || !std::isfinite(vy) || !std::isfinite(vz) ||
+        !std::isfinite(rx) || !std::isfinite(ry) || !std::isfinite(rz) || !std::isfinite(force)) {
+        return false;
+    }
+    auto isValidElementId = [](uint32_t id) { return id != 0 && id != 0x1FFFFu && id != 0xFFFFFFFFu; };
     BitStreamWriter w;
     w.Write(MtaIds::Packet::Projectile);
-    const bool hasOrigin = originSourceId != 0 && originSourceId != 0x1FFFFu;
+    const bool hasOrigin = isValidElementId(originSourceId);
     WriteFlag(w, hasOrigin);
     if (hasOrigin) WriteElementId(w, originSourceId);
     WritePosition(w, ox, oy, oz);
@@ -1906,17 +1905,6 @@ bool SendProjectileSync(uint8_t weaponType, uint16_t model, float ox, float oy, 
             w.WriteNormVector(vx / mag, vy / mag, vz / mag);
         }
     };
-    auto writeRot = [&]() {
-        constexpr float kTwoPi = 6.283185307f;
-        auto packRad = [](float rad) -> uint16_t {
-            float m = std::fmod(rad, kTwoPi);
-            if (m < 0.0f) m += kTwoPi;
-            return static_cast<uint16_t>(std::lround(m * (65536.0f / kTwoPi)) & 0xFFFF);
-        };
-        w.Write(packRad(rx));
-        w.Write(packRad(ry));
-        w.Write(packRad(rz));
-    };
 
     switch (weaponType) {
         case 16:  // GRENADE
@@ -1925,7 +1913,8 @@ bool SendProjectileSync(uint8_t weaponType, uint16_t model, float ox, float oy, 
         case 39:  // REMOTE_SATCHEL_CHARGE
         {
             // SFloatSync<7, 17>: signed 24-bit fixed point (7 integer + 17 frac bits).
-            const int32_t fixed = static_cast<int32_t>(std::lround(force * 131072.0f));
+            const long rounded = std::lround(static_cast<double>(force) * 131072.0);
+            const int32_t fixed = static_cast<int32_t>(std::clamp(rounded, -8388608L, 8388607L));
             WriteBitsValue(w, static_cast<uint32_t>(fixed) & 0xFFFFFFu, 24);
             writeVelocity();
             break;
@@ -1933,11 +1922,14 @@ bool SendProjectileSync(uint8_t weaponType, uint16_t model, float ox, float oy, 
         case 19:  // ROCKET
         case 20:  // ROCKET_HS
         {
-            const bool hasTarget = targetId != 0 && targetId != 0x1FFFFu;
+            const bool hasTarget = isValidElementId(targetId);
             WriteFlag(w, hasTarget);
             if (hasTarget) WriteElementId(w, targetId);
             writeVelocity();
-            writeRot();
+            // Desktop CClientGame.cpp:6403-6405: SRotationRadiansSync(true) writes 3 raw floats.
+            w.Write(rx);
+            w.Write(ry);
+            w.Write(rz);
             break;
         }
         default:

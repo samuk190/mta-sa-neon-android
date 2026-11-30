@@ -4,6 +4,7 @@
 #include "../shared/LuaApiExtra.h"
 #include "../shared/ServerWorld.h"
 
+#include <cmath>
 #include <cstring>
 #include <mutex>
 #include <unordered_map>
@@ -84,11 +85,25 @@ bool FindSeatOccupant(uint32_t vehicleId, uint8_t seat, uint32_t& playerId) {
     return false;
 }
 
+std::vector<uint32_t> OccupantsOf(uint32_t vehicleId) {
+    std::vector<uint32_t> result;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    for (const auto& [id, occupant] : g_occupants) {
+        if (occupant.vehicleId == vehicleId) result.push_back(id);
+    }
+    return result;
+}
+
 // CUnoccupiedVehicleSync.cpp:178-208. Read the whole packet entry before checking
 // whether this vehicle or its sync time context is still current.
 void ApplyUnoccupied(const VehicleSync::UnoccupiedUpdate& update) {
     if (std::strcmp(ServerWorld::ElementKindName(update.vehicleId), "vehicle") != 0) return;
     if (!ServerWorld::CanUpdateSync(update.vehicleId, update.timeContext)) return;
+    if (update.syncPosition && (!std::isfinite(update.position.x) || !std::isfinite(update.position.y) ||
+                                !std::isfinite(update.position.z))) return;
+    if (update.syncRotation && (!std::isfinite(update.rotation.x) || !std::isfinite(update.rotation.y) ||
+                                !std::isfinite(update.rotation.z))) return;
+    if (update.syncHealth && !std::isfinite(update.health)) return;
     const float pos[3] = {update.position.x, update.position.y, update.position.z};
     const float rot[3] = {update.rotation.x, update.rotation.y, update.rotation.z};
     ServerWorld::NoteVehiclePose(update.vehicleId, update.syncPosition, pos,
@@ -118,13 +133,23 @@ void ApplyOccupied(uint32_t playerId, uint32_t vehicleId, uint8_t seat, const Ve
     // whenever another player is the driver; only skip if the local player is the driver.
     if (playerId == ServerWorld::LocalPlayer()) return;
 
-    const bool applyPose = !(s.trainBlock && !s.flags.derailed);
+    const bool poseFinite = std::isfinite(s.position.x) && std::isfinite(s.position.y) && std::isfinite(s.position.z) &&
+                            std::isfinite(s.rotation.x) && std::isfinite(s.rotation.y) && std::isfinite(s.rotation.z);
+    const bool applyPose = poseFinite && !(s.trainBlock && !s.flags.derailed);
     const float pos[3] = {s.position.x, s.position.y, s.position.z};
     const float rot[3] = {s.rotation.x, s.rotation.y, s.rotation.z};
     if (applyPose) {
         ServerWorld::NoteElementPosition(playerId, pos[0], pos[1], pos[2]);
+        // Desktop CNetAPI::ReadVehiclePuresync (CNetAPI.cpp:1408-1418): UpdatePedPositions moves
+        // every other occupant with the driven vehicle so passenger positions stay current.
+        for (uint32_t occId : OccupantsOf(vehicleId)) {
+            if (occId != playerId && occId != ServerWorld::LocalPlayer()) {
+                ServerWorld::NoteElementPosition(occId, pos[0], pos[1], pos[2]);
+            }
+        }
     }
-    ServerWorld::NoteVehiclePose(vehicleId, applyPose, pos, applyPose, rot, true, s.vehicleHealth);
+    const bool healthFinite = std::isfinite(s.vehicleHealth);
+    ServerWorld::NoteVehiclePose(vehicleId, applyPose, pos, applyPose, rot, healthFinite, s.vehicleHealth);
     Script::VehicleApplyOccupiedSync(vehicleId, s);
 
     if (!applyPose) {

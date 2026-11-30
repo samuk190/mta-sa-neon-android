@@ -8,6 +8,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed — Multiplayer sync wire parity, occupant propagation, disconnect decoding & UI polish (2026-11-30)
+
+- **Projectile, disconnect, damage, lightsync & vehicle sync parity (`shared/CorePackets.cpp`, `shared/PacketHandler.cpp`, `gtasa/RemoteVehicle.{h,cpp}`, `net/NeonJoinProtocol.cpp`, `shared/VehicleSync.cpp`)**:
+  - Fixed `CorePackets::SendProjectileSync` rocket/HS-rocket rotation encoding (`CClientGame.cpp:6335-6418`, `SyncStructures.h:471-505`) to write `SRotationRadiansSync(true)` as 3 raw floats (matching desktop and `HandleProjectile`), clamped `SFloatSync<7, 17>` grenade/satchel force, rejected non-finite inputs, and treated `0xFFFFFFFFu` as invalid element ID.
+  - Fixed `CorePackets::HandleServerDisconnected` (`CPacketHandler.cpp:545-750`) off-by-one `ePlayerDisconnectType` enum mapping by delegating duration detection, `INVALID_PASSWORD` skipping, and desktop message formatting to `Net::DisconnectMessages`.
+  - Removed the non-desktop `onClientVehicleDamage` event fire from `CorePackets::HandleVehicleDamageSync` (`CPacketHandler.cpp:1760-1803`).
+  - Propagated vehicle positions to all seated passengers in `CorePackets::HandleLightSync` (`CNetAPI.cpp:2215-2238`) and `RemoteVehicle::ApplyOccupied` (`CNetAPI.cpp:1408-1418`) via `RemoteVehicle::OccupantsOf`.
+  - Sanitized fire/crouch controller bits in `HandlePlayerPureSync` (`CNetAPI.cpp:924-926, 987`) and `HandlePlayerVehiclePureSync` (`CNetAPI.cpp:1522-1524`) for goggles/detonator slots (11/12), Rhino (432), and `ShockButtonL`.
+  - Added `std::isfinite` guards on wire floats in `HandleMapInfo`, `ReadMtaVelocity`, `HandlePlayerPureSync`, `HandlePedSync`, `HandlePedStartSync`, `HandleVehicleStartSync`, `RemoteVehicle::ApplyOccupied`/`ApplyUnoccupied`, and outbound `SendPureSync`/`SendKeySync`/`SendWasted`.
+  - Replaced unbounded angle wrap `while` loops with O(1) NaN-safe `std::remainder` in `SendPureSync`, `SendKeySync`, and `VehicleSync::WriteDriverKeysync`; wrapped `foot.camera` before encoding; preserved `SPlayerArmorSync` `preserveGreaterThanMin` (`SyncStructures.h:195-200`); and included `choking` in `SendKeySync` flags (`CNetAPI.cpp:747`).
+- **Android game UI & CDN sync polish (`game/MtaChatView.java`, `game/DisconnectDialog.java`, `utils/NativeAssetBridge.kt`)**:
+  - Synchronized all `MtaChatView.scrollOffset` accesses under `synchronized (lines)` to fix UI/network thread races and faded the chat backdrop alpha smoothly with the fading lines.
+  - Built the custom font URI in `DisconnectDialog` with `Uri.fromFile(font).toString()` to safely escape spaces and special characters.
+  - Prevented signed `Long` overflow on large `Retry-After` headers and stopped retrying permanent redirect/scheme/HTTPS-downgrade failures in `NativeAssetBridge.open`.
+- Added host regression coverage in `tools/headless/core_packets_tests.cpp` (`TestProjectileOccupantsDisconnectAndNanGuards`).
+
 ### Fixed — CDN resource & asset download pipeline hardening (retry, timeouts, integrity & fallback) (2026-11-30)
 
 - **MTA server resource CDN downloader (`net/HttpDownloader.{h,cpp}`, `jni/JNI_OnLoad.cpp`, `network/NativeHttpBridge.java`, `tools/headless/main.cpp`)**:

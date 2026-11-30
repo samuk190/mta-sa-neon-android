@@ -631,8 +631,10 @@ class NativeAssetBridge(private val context: Context) {
         }
     }
 
+    private class PermanentCdnException(message: String) : IOException(message)
+
     private fun isRetryableCdnError(error: IOException): Boolean = when (error) {
-        is InvalidGameFolder -> false
+        is InvalidGameFolder, is PermanentCdnException -> false
         is SyncException -> error.reason == SyncFailure.HTTP_ERROR &&
             error.detail?.toIntOrNull() in RETRYABLE_HTTP_STATUSES
         else -> true
@@ -668,7 +670,7 @@ class NativeAssetBridge(private val context: Context) {
         repeat(6) {
             currentCoroutineContext().ensureActive()
             if (endpoint.protocol != "https" && endpoint.protocol != "http") {
-                throw IOException("Game asset URLs must use HTTP or HTTPS.")
+                throw PermanentCdnException("Game asset URLs must use HTTP or HTTPS.")
             }
             val connection = (endpoint.openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
@@ -686,7 +688,8 @@ class NativeAssetBridge(private val context: Context) {
                 }
                 if (status !in REDIRECTS) {
                     val retryAfterSec = connection.getHeaderField("Retry-After")?.trim()?.toLongOrNull()
-                    val retryAfterMs = retryAfterSec?.takeIf { it > 0L }?.let { it * 1_000L }
+                    val retryAfterMs = retryAfterSec?.takeIf { it > 0L }
+                        ?.let { it.coerceAtMost(MAX_RETRY_AFTER_MS / 1_000L) * 1_000L }
                     throw SyncException(
                         SyncFailure.HTTP_ERROR,
                         "Game assets CDN returned HTTP $status.",
@@ -695,17 +698,17 @@ class NativeAssetBridge(private val context: Context) {
                     )
                 }
                 val location = connection.getHeaderField("Location")
-                    ?: throw IOException("Missing game asset redirect.")
+                    ?: throw PermanentCdnException("Missing game asset redirect.")
                 val next = URL(endpoint, location)
                 if (endpoint.protocol == "https" && next.protocol != "https") {
-                    throw IOException("Game assets CDN redirected HTTPS to an insecure URL.")
+                    throw PermanentCdnException("Game assets CDN redirected HTTPS to an insecure URL.")
                 }
                 endpoint = next
             } finally {
                 if (!keepOpen) connection.disconnect()
             }
         }
-        throw IOException("Too many game asset redirects.")
+        throw PermanentCdnException("Too many game asset redirects.")
     }
 
     private companion object {

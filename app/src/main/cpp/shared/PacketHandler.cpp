@@ -1021,11 +1021,11 @@ bool ReadMtaVelocity(WorldRPG::Net::BitStreamReader& reader, float& x, float& y,
         return true;
     }
     float modulus = 0;
-    if (!reader.Read(modulus) || !ReadMtaNorm(reader, x, y, z)) return false;
+    if (!reader.Read(modulus) || !std::isfinite(modulus) || !ReadMtaNorm(reader, x, y, z)) return false;
     x *= modulus;
     y *= modulus;
     z *= modulus;
-    return true;
+    return std::isfinite(x) && std::isfinite(y) && std::isfinite(z);
 }
 
 bool ReadCompressedU16(WorldRPG::Net::BitStreamReader& reader, uint16_t& out) {
@@ -1088,7 +1088,7 @@ bool HandlePlayerPureSync(const uint8_t* body, size_t length, size_t bits) {
         if (!ReadElementId(reader, contact)) return false;
     }
     float x = 0, y = 0, z = 0;
-    if (!ReadFixed24(reader, x) || !ReadFixed24(reader, y) || !reader.Read(z)) return false;
+    if (!ReadFixed24(reader, x) || !ReadFixed24(reader, y) || !reader.Read(z) || !std::isfinite(z)) return false;
     // CNetAPI::ReadPlayerPuresync (CNetAPI.cpp:866-885): when bHasContact is set, the wire
     // position is relative to the contact element's world origin.
     if (hasContact && contact != 0 && contact != 0xFFFFFFFFu) {
@@ -1099,6 +1099,7 @@ bool HandlePlayerPureSync(const uint8_t* body, size_t length, size_t bits) {
             z += cz;
         }
     }
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return false;
     float heading = 0;
     uint8_t raw[2] = {};
     if (!reader.ReadBits(raw, 16)) return false;
@@ -1128,6 +1129,13 @@ bool HandlePlayerPureSync(const uint8_t* body, size_t length, size_t bits) {
     weapon.aim.yaw = heading;
     weapon.aim.akimboUp = (flagBytes[0] & 0x80u) != 0;
 
+    // Desktop CNetAPI::ReadPlayerPuresync (CNetAPI.cpp:924-926, 987): goggles/detonator slots ignore
+    // fire, and crouch is synced via bIsDucked rather than ShockButtonL.
+    uint8_t sanitizedButtons = static_cast<uint8_t>(buttonBits & ~0x40u);
+    if (hasWeapon && (weapon.slot == 11 || weapon.slot == 12)) {
+        sanitizedButtons &= static_cast<uint8_t>(~0x10u);
+    }
+
     WorldRPG::Combat::RegisterVictimHealth(id, healthRaw, WorldRPG::ServerWorld::LocalPlayer());
     // SFullKeysyncSync stores the stick as short(char * 128/127) (SyncStructures.h 972-973).
     const int sx = static_cast<int>(static_cast<int8_t>(stickX)) * 128 / 127;
@@ -1144,7 +1152,7 @@ bool HandlePlayerPureSync(const uint8_t* body, size_t length, size_t bits) {
         if (weapon.aim.full)
             WorldRPG::PedQueries::Aim(id, weapon.aim.origin.x, weapon.aim.origin.y, weapon.aim.origin.z);
         WorldRPG::Game::NoteRemotePlayerSync(id, x, y, z, heading, vx, vy, vz, hasVelocity,
-            sx, sy, camera, buttonBits, ducked, weapon, true, health, true, armor);
+            sx, sy, camera, sanitizedButtons, ducked, weapon, true, health, true, armor);
         WorldRPG::Game::LockPedHealth(id, health);
         WorldRPG::Game::LockPedArmor(id, armor);
         WorldRPG::Game::SetPedCameraRotation(id, camera);
@@ -1236,7 +1244,7 @@ bool HandlePedSync(const uint8_t* body, size_t length, size_t bits) {
         float x = 0, y = 0, z = 0, heading = 0;
         bool hasPosition = false;
         if (ucFlags & 0x01) {
-            if (!ReadFixed24(reader, x) || !ReadFixed24(reader, y) || !reader.Read(z)) {
+            if (!ReadFixed24(reader, x) || !ReadFixed24(reader, y) || !reader.Read(z) || !std::isfinite(z)) {
                 PKT_LOGI("DIAG PED_SYNC id=%u bad position bit=%zu", id, reader.GetReadOffsetBits());
                 break;
             }
@@ -1257,8 +1265,8 @@ bool HandlePedSync(const uint8_t* body, size_t length, size_t bits) {
             }
         }
         float fHealth = 0, fArmor = 0;
-        if (ucFlags & 0x08) { if (!reader.Read(fHealth)) break; }
-        if (ucFlags & 0x10) { if (!reader.Read(fArmor)) break; }
+        if (ucFlags & 0x08) { if (!reader.Read(fHealth) || !std::isfinite(fHealth)) break; }
+        if (ucFlags & 0x10) { if (!reader.Read(fArmor) || !std::isfinite(fArmor)) break; }
 
         // Camera rotation - SPedRotationSync uses 12-bit FloatAsBits(-PI, PI)
         float cameraRotation = 0;
@@ -1493,28 +1501,30 @@ bool HandlePedStartSync(const uint8_t* body, size_t length, size_t bits) {
 
     // Position (raw floats per mta_neon Packet_PedStartSync)
     float x = 0, y = 0, z = 0;
-    if (!reader.Read(x) || !reader.Read(y) || !reader.Read(z)) {
+    if (!reader.Read(x) || !reader.Read(y) || !reader.Read(z) ||
+        !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) {
         PKT_LOGI("DIAG PED_STARTSYNC id=%u bad position bit=%zu", id, reader.GetReadOffsetBits());
         return false;
     }
 
     // Rotation (raw float)
     float fRotation = 0;
-    if (!reader.Read(fRotation)) {
+    if (!reader.Read(fRotation) || !std::isfinite(fRotation)) {
         PKT_LOGI("DIAG PED_STARTSYNC id=%u bad rotation bit=%zu", id, reader.GetReadOffsetBits());
         return false;
     }
 
     // Velocity (raw floats)
     float vx = 0, vy = 0, vz = 0;
-    if (!reader.Read(vx) || !reader.Read(vy) || !reader.Read(vz)) {
+    if (!reader.Read(vx) || !reader.Read(vy) || !reader.Read(vz) ||
+        !std::isfinite(vx) || !std::isfinite(vy) || !std::isfinite(vz)) {
         PKT_LOGI("DIAG PED_STARTSYNC id=%u bad velocity bit=%zu", id, reader.GetReadOffsetBits());
         return false;
     }
 
     // Health and armor (raw floats)
     float fHealth = 0, fArmor = 0;
-    if (!reader.Read(fHealth) || !reader.Read(fArmor)) {
+    if (!reader.Read(fHealth) || !reader.Read(fArmor) || !std::isfinite(fHealth) || !std::isfinite(fArmor)) {
         PKT_LOGI("DIAG PED_STARTSYNC id=%u bad health/armor bit=%zu", id, reader.GetReadOffsetBits());
         return false;
     }
@@ -1524,7 +1534,7 @@ bool HandlePedStartSync(const uint8_t* body, size_t length, size_t bits) {
     float cameraRotation = 0;
     SNativeTaskAnimationPresentationSync nativeTaskPhysicalTakeover;
     if (kEffectivePedSyncBitStream >= 0x0031) {
-        if (!reader.Read(cameraRotation)) {
+        if (!reader.Read(cameraRotation) || !std::isfinite(cameraRotation)) {
             PKT_LOGI("DIAG PED_STARTSYNC id=%u bad camera bit=%zu", id, reader.GetReadOffsetBits());
             return false;
         }
@@ -1592,6 +1602,12 @@ bool HandleVehicleStartSync(const uint8_t* body, size_t length, size_t bits) {
     if (!reader.Read(rx) || !reader.Read(ry) || !reader.Read(rz)) return false;
     if (!reader.Read(vx) || !reader.Read(vy) || !reader.Read(vz)) return false;
     if (!reader.Read(tx) || !reader.Read(ty) || !reader.Read(tz) || !reader.Read(health)) return false;
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) ||
+        !std::isfinite(rx) || !std::isfinite(ry) || !std::isfinite(rz) ||
+        !std::isfinite(vx) || !std::isfinite(vy) || !std::isfinite(vz) ||
+        !std::isfinite(tx) || !std::isfinite(ty) || !std::isfinite(tz) || !std::isfinite(health)) {
+        return false;
+    }
     // Desktop CUnoccupiedVehicleSync::Packet_UnoccupiedVehicleStartSync (CUnoccupiedVehicleSync.cpp 104-158):
     // SetTargetPosition, SetTargetRotation, SetMoveSpeed, SetTurnSpeed, SetHealth, then AddVehicle. The values reach
     // the body in GameEngine.cpp ApplyCarSeed. They used to be dropped, so the first packet 56 for this car reported
@@ -1883,7 +1899,11 @@ bool HandlePlayerVehiclePureSync(const uint8_t* body, size_t length, size_t bits
     }
     weapon.aim.inVehicle = true;
     weapon.aim.drivebyDirection = sync.weapon.drivebyDirection;
-    const uint8_t buttons = (sync.keys.buttonCircle ? WorldRPG::PlayerWeaponSync::kFire : 0)
+    // Desktop CNetAPI::ReadVehiclePuresync (CNetAPI.cpp:1522-1524): goggles/detonator slots and Rhino
+    // ignore fire button in vehicle pure sync.
+    const bool suppressFire = (sync.hasWeapon && (sync.weapon.slot == 11 || sync.weapon.slot == 12)) ||
+                              sync.remoteModel == 432;
+    const uint8_t buttons = ((sync.keys.buttonCircle && !suppressFire) ? WorldRPG::PlayerWeaponSync::kFire : 0)
                           | (sync.keys.rightShoulder1 ? WorldRPG::PlayerWeaponSync::kAim : 0);
     if (playerId != WorldRPG::ServerWorld::LocalPlayer()) {
         WorldRPG::ServerWorld::NotePlayerSeen(playerId);

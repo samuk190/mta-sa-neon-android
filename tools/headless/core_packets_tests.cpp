@@ -3207,6 +3207,206 @@ void TestCdnDownloadPipelineFixes() {
     std::filesystem::remove_all(cacheRoot, ec);
 }
 
+void TestProjectileOccupantsDisconnectAndNanGuards() {
+    // 1. SendProjectileSync: rocket/HS-rocket writes 3 raw floats (SRotationRadiansSync(true)) and
+    //    round-trips cleanly through HandleProjectile; rejects NaN; treats 0xFFFFFFFF as invalid id.
+    {
+        Fixture f;
+        ServerWorld::SetLocalPlayer(10);
+        ServerWorld::NotePlayerSkin(701, 7);
+        ServerWorld::NoteVehicle(900, 411);
+        f.Lua("projEvents = {}\n"
+              "addEventHandler('onClientProjectileCreation', root, function(creator)\n"
+              "  projEvents[#projEvents + 1] = creator and creator.id or 0\n"
+              "end)");
+
+        struct Captured { uint8_t id; std::vector<uint8_t> bytes; size_t bits; };
+        std::vector<Captured> sent;
+        CorePackets::SetOutboundPacketSink([&](uint8_t id, const uint8_t* data, size_t len, size_t bits, bool, bool) {
+            sent.push_back({id, std::vector<uint8_t>(data, data + len), bits});
+            return true;
+        });
+
+        Check(!CorePackets::SendProjectileSync(20, 345, std::numeric_limits<float>::quiet_NaN(), 0.f, 0.f, 701, 900,
+                                               0.f, 1.f, 0.f, 0.f, 0.1f, 0.2f, 0.3f),
+              "SendProjectileSync rejects NaN origin");
+        Check(!CorePackets::SendProjectileSync(16, 342, 1.f, 2.f, 3.f, 701, 0,
+                                               std::numeric_limits<float>::infinity(), 0.5f, 0.5f, 0.2f),
+              "SendProjectileSync rejects Inf force");
+        Check(CorePackets::SendProjectileSync(16, 342, 1.f, 2.f, 3.f, 0xFFFFFFFFu, 0xFFFFFFFFu, 200.f,
+                                              0.5f, 0.5f, 0.2f),
+              "SendProjectileSync clamps force and accepts 0xFFFFFFFFu as absent");
+        Check(CorePackets::SendProjectileSync(20, 345, 5.f, 6.f, 7.f, 701, 900, 0.f,
+                                              1.f, 0.f, 0.f, 0.125f, -0.25f, 1.5f),
+              "SendProjectileSync rocket_hs ok");
+        CorePackets::SetOutboundPacketSink(nullptr);
+
+        // Verify rocket_hs wire layout matches HandleProjectile (which reads SRotationRadiansSync(true) = 3 floats)
+        // both by exact field readback (including exact 3 raw floats + 0 trailing bits) and by feeding HandleProjectile.
+        Check(sent.size() == 2, "SendProjectileSync captured 2 valid packets");
+        {
+            const auto& pkt = sent.back();
+            Net::BitStreamReader r(pkt.bytes.data() + 1, pkt.bytes.size() - 1, pkt.bits - 8);
+            Net::BitStreamWriter relay;
+            uint8_t one = 1;
+            relay.WriteBits(&one, 1);  // hasCreator = true
+            uint32_t creatorId = 701u;
+            uint8_t idBytes[4] = {};
+            std::memcpy(idBytes, &creatorId, 4);
+            relay.WriteBits(idBytes, 17);
+            relay.WriteCompressed(static_cast<uint32_t>(15u), 2);  // latency
+            const size_t bodyBits = pkt.bits - 8;
+            for (size_t b = 0; b < bodyBits; ++b) {
+                uint8_t bit = 0;
+                Check(r.ReadBits(&bit, 1), "copy rocket bit");
+                relay.WriteBits(&bit, 1);
+            }
+            Check(CorePackets::HandleProjectile(relay.GetData(), relay.GetByteLength(),
+                                                relay.GetBitLength()),
+                  "SendProjectileSync rocket_hs round-trips cleanly through HandleProjectile");
+            ServerRpc::Pump();
+
+            // Independently decode outbound packet body and assert exact 3x32-bit float rotation + zero leftover bits.
+            Net::BitStreamReader vr(pkt.bytes.data() + 1, pkt.bytes.size() - 1, pkt.bits - 8);
+            bool hasOrigin = false, hasTarget = false, hasVel = false;
+            uint32_t originId = 0, targetId = 0;
+            float ox = 0.f, oy = 0.f, oz = 0.f, speed = 0.f, nx = 0.f, ny = 0.f, nz = 0.f;
+            float rx = 0.f, ry = 0.f, rz = 0.f;
+            uint8_t wep = 0;
+            uint16_t mdl = 0;
+            Check(Entity::ReadFlag(vr, hasOrigin) && hasOrigin, "rocket hasOrigin");
+            Check(Entity::ReadElementId(vr, originId) && originId == 701u, "rocket originId");
+            Check(Entity::ReadPosition(vr, ox, oy, oz) && Near(ox, 5.0) && Near(oy, 6.0) && Near(oz, 7.0),
+                  "rocket origin pos");
+            Check(vr.ReadBits(&wep, 6) && (wep & 0x3Fu) == 20u, "rocket weaponType");
+            Check(vr.Read(mdl) && mdl == 345u, "rocket model");
+            Check(Entity::ReadFlag(vr, hasTarget) && hasTarget, "rocket hasTarget");
+            Check(Entity::ReadElementId(vr, targetId) && targetId == 900u, "rocket targetId");
+            Check(Entity::ReadFlag(vr, hasVel) && hasVel && vr.Read(speed) && Near(speed, 1.0, 1e-4) &&
+                      vr.ReadNormVector(nx, ny, nz) && Near(nx, 1.0, 1e-3),
+                  "rocket velocity");
+            Check(vr.Read(rx) && vr.Read(ry) && vr.Read(rz) &&
+                      Near(rx, 0.125, 1e-6) && Near(ry, -0.25, 1e-6) && Near(rz, 1.5, 1e-6),
+                  "rocket SRotationRadiansSync(true) 3x float exact match");
+            Check(vr.GetRemainingBits() == 0, "rocket packet has zero leftover bits");
+        }
+    }
+
+    // 2. HandleVehicleDamageSync must not invent a bogus onClientVehicleDamage event (CPacketHandler.cpp:1760-1803).
+    {
+        Fixture f;
+        ServerWorld::NoteVehicle(405, 411);
+        f.Lua("vehDmgCount = 0\n"
+              "addEventHandler('onClientVehicleDamage', root, function() vehDmgCount = vehDmgCount + 1 end)");
+        Pkt dmg(PktId::VehicleDamageSync);
+        dmg.Id(405);
+        dmg.Bit(true).Bits(3, 3).Bit(false).Bit(false).Bit(false).Bit(false).Bit(false);
+        for (int i = 0; i < 4 + 7 + 4; ++i) dmg.Bit(false);
+        Check(f.Send(dmg), "VEHICLE_DAMAGE_SYNC applied");
+        f.Lua("assert(getVehicleDoorState({id=405, element=true}, 0) == 3)\n"
+              "assert(vehDmgCount == 0, 'VEHICLE_DAMAGE_SYNC must not fire bogus onClientVehicleDamage')");
+    }
+
+    // 3. HandleLightSync and RemoteVehicle::ApplyOccupied propagate vehicle position to passengers too.
+    {
+        Fixture f;
+        ServerWorld::SetLocalPlayer(10);
+        ServerWorld::NotePlayerSkin(21, 9);
+        ServerWorld::NotePlayerSkin(23, 12);
+        ServerWorld::NoteVehicle(301, 411);
+        RemoteVehicle::SetOccupant(21, 301, 0);  // driver
+        RemoteVehicle::SetOccupant(23, 301, 1);  // passenger
+
+        Pkt ls(PktId::Lightsync);
+        ls.Id(21).U8(0).Compressed(15, 2).Bit(false).Bit(true).LowPos(120.f, -80.f, 14.f).Bit(true)
+            .FloatBits(750.f, 8, 0.f, 2040.f);
+        Check(f.Send(ls), "LIGHTSYNC with driver + passenger decoded");
+        float px = 0.f, py = 0.f, pz = 0.f;
+        Check(ServerWorld::ElementPose(23, px, py, pz) && Near(px, 120.0, 1.0) && Near(py, -80.0, 1.0) &&
+                  Near(pz, 14.0, 1.5),
+              "LIGHTSYNC updated vehicle passenger position");
+
+        VehicleSync::OccupiedSync occ{};
+        occ.hasDriverBlock = true;
+        occ.remoteModel = 411;
+        occ.position = {250.f, 300.f, 18.f};
+        occ.rotation = {0.f, 0.f, 90.f};
+        occ.vehicleHealth = 900.f;
+        RemoteVehicle::ApplyOccupied(21, 301, 0, occ);
+        Check(ServerWorld::ElementPose(23, px, py, pz) && Near(px, 250.0, 0.1) && Near(py, 300.0, 0.1) &&
+                  Near(pz, 18.0, 0.1),
+              "ApplyOccupied updated vehicle passenger position");
+    }
+
+    // 4. HandleServerDisconnected uses desktop ePlayerDisconnectType enum (3=BANNED_SERIAL, 4=BANNED_IP,
+    //    18=BAN carry duration; 1=INVALID_PASSWORD skips strings; 2=INVALID_NICKNAME has no duration).
+    {
+        Fixture f;
+        // BANNED_IP (4) with duration "120" and reason "Flood"
+        Pkt banIp(PktId::ServerDisconnected);
+        banIp.Bits(4, 5);
+        const std::string dur = "120";
+        const std::string reason = "Flood";
+        banIp.U16(static_cast<uint16_t>(dur.size())).Bytes(reinterpret_cast<const uint8_t*>(dur.data()), dur.size());
+        banIp.U16(static_cast<uint16_t>(reason.size())).Bytes(reinterpret_cast<const uint8_t*>(reason.data()), reason.size());
+        banIp.U16(0);
+        Check(f.Send(banIp), "SERVER_DISCONNECTED BANNED_IP parsed");
+        auto rec = CorePackets::LastDisconnectRecord();
+        Check(rec.received && rec.type == 4 && rec.durationSeconds == 120 && rec.reason == "Flood",
+              "BANNED_IP reads duration and reason correctly");
+
+        // INVALID_NICKNAME (2) must NOT read a duration string; empty reason gets desktop CD31 text.
+        Pkt badNick(PktId::ServerDisconnected);
+        badNick.Bits(2, 5).U16(0).U16(0);
+        Check(f.Send(badNick), "SERVER_DISCONNECTED INVALID_NICKNAME parsed");
+        rec = CorePackets::LastDisconnectRecord();
+        Check(rec.received && rec.type == 2 && rec.durationSeconds == 0 &&
+                  rec.reason.find("Invalid nickname") != std::string::npos,
+              "INVALID_NICKNAME formats desktop message without misreading duration");
+
+        // INVALID_PASSWORD (1) skips message strings.
+        Pkt badPw(PktId::ServerDisconnected);
+        badPw.Bits(1, 5);
+        Check(f.Send(badPw), "SERVER_DISCONNECTED INVALID_PASSWORD parsed");
+        rec = CorePackets::LastDisconnectRecord();
+        Check(rec.received && rec.type == 1 && rec.reason.find("password") != std::string::npos,
+              "INVALID_PASSWORD skips strings and formats desktop message");
+    }
+
+    // 5. NaN float rejection in MapInfo, PedStartSync, VehicleStartSync, and PlayerPureSync.
+    {
+        Fixture f;
+        const float kNan = std::numeric_limits<float>::quiet_NaN();
+
+        // MAP_INFO with NaN gravity must be rejected.
+        Pkt miNan(PktId::MapInfo);
+        miNan.U8(7).U8(9).U8(0xFF).Bit(false).Bit(false).U8(12).U8(0).Compressed32(1000).Bits(0x07u, 3)
+            .F32(kNan);
+        Check(!f.Send(miNan), "MAP_INFO rejects NaN gravity");
+
+        // PED_STARTSYNC with NaN position must be rejected.
+        Pkt pedNan(PktId::PedStartSync);
+        pedNan.Id(500).F32(1.f).F32(2.f).F32(kNan).F32(0.f).F32(0.f).F32(0.f).F32(0.f).F32(100.f).F32(0.f);
+        Check(!f.Send(pedNan), "PED_STARTSYNC rejects NaN position");
+
+        // UNOCCUPIED_VEHICLE_STARTSYNC (54) with NaN health must be rejected.
+        Pkt vehNan(54);
+        vehNan.Id(501).F32(1.f).F32(2.f).F32(3.f).F32(0.f).F32(0.f).F32(0.f)
+            .F32(0.f).F32(0.f).F32(0.f).F32(0.f).F32(0.f).F32(0.f).F32(kNan);
+        Check(!f.Send(vehNan), "UNOCCUPIED_VEHICLE_STARTSYNC rejects NaN health");
+
+        // PLAYER_PURESYNC with NaN z must be rejected.
+        ServerWorld::SetLocalPlayer(10);
+        ServerWorld::NotePlayerSkin(25, 7);
+        Pkt pureNan(PktId::PlayerPureSync);
+        pureNan.Id(25).U8(0).Compressed16(10)
+            .U8(0).Bit(false).Bit(false).U8(0).U8(0)
+            .Bits(0x0002u, 15)
+            .Pos(10.f, 20.f, kNan);
+        Check(!f.Send(pureNan), "PLAYER_PURESYNC rejects NaN z");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -3235,6 +3435,7 @@ int main() {
     TestConcurrencyAndLeakAuditFixes();
     TestSyncParityAndAttachedRotationFixes();
     TestCdnDownloadPipelineFixes();
+    TestProjectileOccupantsDisconnectAndNanGuards();
     std::printf("core_packets_tests: %u checks passed\n", checks);
     return 0;
 }

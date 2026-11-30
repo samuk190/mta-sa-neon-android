@@ -575,9 +575,7 @@ void WriteDriverKeysync(Writer& w, const DriverKeysyncIn& in) {
     auto wrapPi = [](float value) {
         constexpr float kPi = 3.14159265f;
         if (!std::isfinite(value)) return 0.f;
-        while (value > kPi) value -= 2.f * kPi;
-        while (value < -kPi) value += 2.f * kPi;
-        return value;
+        return std::clamp(std::remainder(value, 2.f * kPi), -kPi, kPi);
     };
     constexpr float kPi = 3.14159265f;
     WriteFloatAsBits(w, 12, -kPi, kPi, wrapPi(in.playerRotation));

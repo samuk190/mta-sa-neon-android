@@ -78,7 +78,9 @@ public final class MtaChatView extends View {
         bottomAnchor = bottom;
         if (chatTouchEnabled && !touchEnabled) {
             isDragging = false;
-            scrollOffset = 0;
+            synchronized (lines) {
+                scrollOffset = 0;
+            }
             removeCallbacks(scrollResetRunnable);
             if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
         }
@@ -138,9 +140,13 @@ public final class MtaChatView extends View {
         @Override
         public void run() {
             int state = visibilityState();
-            if (state > 0 || scrollOffset > 0) {
+            int currentScroll;
+            synchronized (lines) {
+                currentScroll = scrollOffset;
+            }
+            if (state > 0 || currentScroll > 0) {
                 invalidate();
-                postDelayed(this, state == 2 && scrollOffset == 0 ? 50 : 400);
+                postDelayed(this, state == 2 && currentScroll == 0 ? 50 : 400);
             } else if (hasDrawnContent) {
                 invalidate();
             }
@@ -150,8 +156,12 @@ public final class MtaChatView extends View {
     private final Runnable scrollResetRunnable = new Runnable() {
         @Override
         public void run() {
-            if (scrollOffset > 0) {
+            boolean changed;
+            synchronized (lines) {
+                changed = scrollOffset > 0;
                 scrollOffset = 0;
+            }
+            if (changed) {
                 invalidate();
             }
         }
@@ -211,9 +221,16 @@ public final class MtaChatView extends View {
                     int lineDelta = (int) (accumulatedDrag / step);
                     if (lineDelta != 0) {
                         accumulatedDrag -= lineDelta * step;
-                        int nextOffset = Math.max(0, Math.min(maxScroll, scrollOffset + lineDelta));
-                        if (nextOffset != scrollOffset) {
-                            scrollOffset = nextOffset;
+                        boolean changed = false;
+                        synchronized (lines) {
+                            int latestMaxScroll = Math.max(0, lines.size() - VISIBLE_MAX_LINES);
+                            int nextOffset = Math.max(0, Math.min(latestMaxScroll, scrollOffset + lineDelta));
+                            if (nextOffset != scrollOffset) {
+                                scrollOffset = nextOffset;
+                                changed = true;
+                            }
+                        }
+                        if (changed) {
                             invalidate();
                         }
                     }
@@ -226,7 +243,11 @@ public final class MtaChatView extends View {
                 }
                 if (isDragging) {
                     isDragging = false;
-                    if (scrollOffset > 0) {
+                    int currentScroll;
+                    synchronized (lines) {
+                        currentScroll = scrollOffset;
+                    }
+                    if (currentScroll > 0) {
                         removeCallbacks(scrollResetRunnable);
                         postDelayed(scrollResetRunnable, SCROLL_RESET_DELAY_MS);
                     }
@@ -240,7 +261,11 @@ public final class MtaChatView extends View {
                     getParent().requestDisallowInterceptTouchEvent(false);
                 }
                 isDragging = false;
-                if (scrollOffset > 0) {
+                int cancelScroll;
+                synchronized (lines) {
+                    cancelScroll = scrollOffset;
+                }
+                if (cancelScroll > 0) {
                     removeCallbacks(scrollResetRunnable);
                     postDelayed(scrollResetRunnable, SCROLL_RESET_DELAY_MS);
                 }
@@ -373,7 +398,11 @@ public final class MtaChatView extends View {
 
         float totalHeight = totalRows * lineHeight;
         float firstLineY = bottomAnchor ? Math.max(0f, getHeight() - totalHeight) : 0f;
-        bar.setAlpha(160);
+        int maxEntryAlpha = 0;
+        for (RenderedEntry entry : rendered) {
+            if (entry.alpha > maxEntryAlpha) maxEntryAlpha = entry.alpha;
+        }
+        bar.setAlpha(Math.round(160f * maxEntryAlpha / 255f));
         canvas.drawRect(0, firstLineY, width, firstLineY + totalHeight, bar);
 
         float y = firstLineY;

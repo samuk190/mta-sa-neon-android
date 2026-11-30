@@ -391,6 +391,7 @@ struct NeonJoinClient::Impl {
     uint64_t reportedDeathLife = UINT64_MAX;
     // DoWastedCheck and SendPedWastedPacket differ by the ped ID after position.
     bool SendWasted(const WorldRPG::Game::HostedWasted& dead, bool local) {
+        if (!std::isfinite(dead.x) || !std::isfinite(dead.y) || !std::isfinite(dead.z)) return false;
         auto fixed24 = [](float coord) {
             return static_cast<uint32_t>(std::clamp(std::lround(coord * 1024.0), -8388608L, 8388607L)) & 0xFFFFFFu;
         };
@@ -525,13 +526,24 @@ struct NeonJoinClient::Impl {
         }
         float x = 0, y = 0, z = 0, heading = 0, vx = 0, vy = 0, vz = 0, health = 100.f;
         WorldRPG::Game::CopyBody(x, y, z, heading, vx, vy, vz, health);
-        const float pi = 3.14159265f;
-        while (heading < -pi) heading += 2.f * pi;
-        while (heading > pi) heading -= 2.f * pi;
-        const auto rotationBits = static_cast<uint32_t>(std::lround(65535.0 * ((heading + pi) / (2.0 * pi))));
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return;
+        if (!std::isfinite(vx)) vx = 0.f;
+        if (!std::isfinite(vy)) vy = 0.f;
+        if (!std::isfinite(vz)) vz = 0.f;
+        constexpr float pi = 3.14159265f;
+        auto wrapPi = [pi](float angle) -> float {
+            if (!std::isfinite(angle)) return 0.f;
+            float w = std::remainder(angle, 2.f * pi);
+            return std::clamp(w, -pi, pi);
+        };
+        heading = wrapPi(heading);
+        const auto rotationBits = static_cast<uint32_t>(
+            std::clamp(std::lround(65535.0 * ((static_cast<double>(heading) + pi) / (2.0 * pi))), 0L, 65535L));
         WorldRPG::Game::OnFootKeys foot;
         WorldRPG::Game::CopyOnFoot(heading, vx, vy, foot);
-        const auto cameraBits = static_cast<uint32_t>(std::lround(4095.0 * ((foot.camera + pi) / (2.0 * pi)))) & 0xFFFu;
+        const float cameraWrapped = wrapPi(foot.camera);
+        const auto cameraBits = static_cast<uint32_t>(
+            std::clamp(std::lround(4095.0 * ((static_cast<double>(cameraWrapped) + pi) / (2.0 * pi))), 0L, 4095L));
         auto low = [](BitStreamWriter& w, uint32_t value, int bits) {
             uint8_t bytes[4] = {};
             for (int i = 0; i < 4; ++i) bytes[i] = static_cast<uint8_t>((value >> (8 * i)) & 0xFF);
@@ -659,11 +671,20 @@ struct NeonJoinClient::Impl {
             return static_cast<uint8_t>(byte);
         };
         w.Write(playerHealthByte(health));
-        // SPlayerArmorSync scales 0..127.5 to 0..255.
-        const float armor = std::clamp(WorldRPG::Game::CopyLocalArmor(), 0.f, 127.5f);
-        w.Write(static_cast<uint8_t>(std::lround(armor * 2.f)));
+        // SPlayerArmorSync: SFloatAsBitsSync<8>(0, 127.5, preserveGreaterThanMin) (SyncStructures.h 195-200).
+        auto playerArmorByte = [](float value) -> uint8_t {
+            if (!std::isfinite(value) || value <= 0.f) return 0;
+            float alpha = value / 127.5f;
+            if (alpha > 1.f) alpha = 1.f;
+            int byte = static_cast<int>(std::lround(static_cast<double>(alpha) * 255.0));
+            if (byte <= 0) return 1;
+            if (byte > 255) return 255;
+            return static_cast<uint8_t>(byte);
+        };
+        w.Write(playerArmorByte(WorldRPG::Game::CopyLocalArmor()));
         low(w, cameraBits, 12);                     // SCameraRotationSync = GetCameraRotation
-        const auto camZ = static_cast<uint8_t>(std::lround(255.0 * ((foot.camera + pi) / (2.0 * pi))) & 0xFF);
+        const auto camZ = static_cast<uint8_t>(
+            std::clamp(std::lround(255.0 * ((static_cast<double>(cameraWrapped) + pi) / (2.0 * pi))), 0L, 255L));
         w.Write(camZ);
         w.Write(static_cast<uint8_t>(128));         // camera rot X, level
         low(w, 0, 1);                               // camera offset is relative
@@ -727,15 +748,20 @@ struct NeonJoinClient::Impl {
         float x = 0, y = 0, z = 0, heading = 0, vx = 0, vy = 0, vz = 0, health = 100.f;
         WorldRPG::Game::CopyBody(x, y, z, heading, vx, vy, vz, health);
         (void)x; (void)y; (void)z; (void)health;
-        const float pi = 3.14159265f;
-        while (heading < -pi) heading += 2.f * pi;
-        while (heading > pi) heading -= 2.f * pi;
-        float turn = heading - lastKeyHeading;
-        while (turn > pi) turn -= 2.f * pi;
-        while (turn < -pi) turn += 2.f * pi;
+        constexpr float pi = 3.14159265f;
+        auto wrapPi = [pi](float angle) -> float {
+            if (!std::isfinite(angle)) return 0.f;
+            float w = std::remainder(angle, 2.f * pi);
+            return std::clamp(w, -pi, pi);
+        };
+        heading = wrapPi(heading);
+        float turn = wrapPi(heading - lastKeyHeading);
+        if (!std::isfinite(vx)) vx = 0.f;
+        if (!std::isfinite(vy)) vy = 0.f;
         const float speed = std::sqrt(vx * vx + vy * vy);
         WorldRPG::Game::OnFootKeys foot;
         WorldRPG::Game::CopyOnFoot(heading, vx, vy, foot);
+        const float cameraWrapped = wrapPi(foot.camera);
         const bool release = foot.padStickZero && (lastOnFootStickX != 0 || lastOnFootStickY != 0);
         const bool duckChanged = foot.duck != lastOnFootDuck;
         const uint8_t weaponButtons = WeaponButtons(foot, localWeapon);
@@ -751,14 +777,17 @@ struct NeonJoinClient::Impl {
             for (int i = 0; i < 4; ++i) bytes[i] = static_cast<uint8_t>((value >> (8 * i)) & 0xFF);
             w.WriteBits(bytes, static_cast<size_t>(bits));
         };
-        const auto angleBits = static_cast<uint32_t>(std::lround(4095.0 * ((heading + pi) / (2.0 * pi)))) & 0xFFFu;
-        const auto cameraBits = static_cast<uint32_t>(std::lround(4095.0 * ((foot.camera + pi) / (2.0 * pi)))) & 0xFFFu;
+        const auto angleBits = static_cast<uint32_t>(
+            std::clamp(std::lround(4095.0 * ((static_cast<double>(heading) + pi) / (2.0 * pi))), 0L, 4095L));
+        const auto cameraBits = static_cast<uint32_t>(
+            std::clamp(std::lround(4095.0 * ((static_cast<double>(cameraWrapped) + pi) / (2.0 * pi))), 0L, 4095L));
         uint8_t keys = weaponButtons;
         if (foot.duck) keys |= 0x40;
         // SFullKeysyncSync bButtonCross (0x08, sprint) and bButtonSquare (0x04, jump); SyncStructures.h 1004-1012.
         if (foot.sprint) keys |= 0x08;
         if (foot.jump) keys |= 0x04;
         // m_bPedWalk stays clear (see SendPureSync).
+        const auto localPres = WorldRPG::PedQueries::ReadPresentation(ServerWorld::LocalPlayer());
         BitStreamWriter w;
         w.Write(static_cast<uint8_t>(31));
         w.Write(keys);
@@ -768,7 +797,7 @@ struct NeonJoinClient::Impl {
         w.Write(static_cast<uint8_t>(foot.stickY));
         low(w, angleBits, 12);
         low(w, cameraBits, 12);
-        low(w, (foot.duck ? 1u : 0u) | (localWeapon.aim.akimboUp ? 4u : 0u), 4);
+        low(w, (foot.duck ? 1u : 0u) | (localPres.choking ? 2u : 0u) | (localWeapon.aim.akimboUp ? 4u : 0u), 4);
         if (PlayerWeaponSync::HasAimOrFire(keys)) PlayerWeaponSync::WriteKeys(w, localWeapon);
         if (net->SendPacket(static_cast<uint8_t>(PacketID::USER_PACKET_ENUM), w,
                             PacketPriority::MEDIUM, PacketReliability::UNRELIABLE_SEQUENCED)) {

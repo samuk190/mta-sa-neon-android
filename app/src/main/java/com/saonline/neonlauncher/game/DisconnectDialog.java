@@ -137,7 +137,7 @@ final class DisconnectDialog {
                 if (view != web) return;
                 java.io.File font = gameDirectory == null ? null
                         : new java.io.File(gameDirectory, "MTA/cgui/sabankgothic.ttf");
-                String fontUrl = font != null && font.isFile() ? "file://" + font.getAbsolutePath() : "";
+                String fontUrl = font != null && font.isFile() ? android.net.Uri.fromFile(font).toString() : "";
                 String args = quote(title) + "," + quote(message) + "," + quote(fontUrl);
                 if (BUNDLED.equals(url)) {
                     String locale = activity.getResources().getConfiguration().getLocales().get(0).toLanguageTag();

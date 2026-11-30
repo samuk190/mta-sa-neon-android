@@ -4,6 +4,7 @@
 // GTA bodies are updated through GameEngine on the game thread.
 
 #include <cstdint>
+#include <vector>
 
 #include "../shared/VehicleSync.h"
 
@@ -22,6 +23,8 @@ bool FindOccupant(uint32_t playerId, uint32_t& vehicleId, uint8_t& seat);
 void ForgetElement(uint32_t id);
 // The ped stored in this seat of the vehicle (desktop CClientVehicle::GetOccupant). Read only.
 bool FindSeatOccupant(uint32_t vehicleId, uint8_t seat, uint32_t& playerId);
+// All peds currently seated in this vehicle (snapshot, no lock held on return).
+std::vector<uint32_t> OccupantsOf(uint32_t vehicleId);
 
 // Reconnect: drops every stored occupant of the old session.
 void ResetSession();
