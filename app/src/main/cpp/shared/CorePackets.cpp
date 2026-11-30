@@ -1731,9 +1731,10 @@ bool SendExplosionSync(float x, float y, float z, uint8_t explosionType, uint32_
     // CClientGame::SendExplosionSync (CClientGame.cpp:6280-6317):
     // [bit hasOrigin] (if true: [ElementID origin][bit isVehicle][opt bit isBlown])
     // [SPositionSync(false)] [SExplosionTypeSync (4 bits)]
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return false;
     BitStreamWriter w;
     w.Write(MtaIds::Packet::Explosion);
-    const bool hasOrigin = (originId != 0x1FFFFu && originId != 0xFFFFFFFFu);
+    const bool hasOrigin = (originId != 0 && originId != 0x1FFFFu && originId != 0xFFFFFFFFu);
     WriteFlag(w, hasOrigin);
     if (hasOrigin) {
         WriteElementId(w, originId);
@@ -1807,6 +1808,10 @@ bool SendCameraSync(bool fixedMode, float x, float y, float z, float lookX, floa
     // [uint8 timeContext] [bit bFixed]
     //   if fixed: [SPositionSync(false) pos] [SPositionSync(false) lookAt]
     //   else:     [ElementID targetId]
+    if (fixedMode && (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) ||
+                      !std::isfinite(lookX) || !std::isfinite(lookY) || !std::isfinite(lookZ))) {
+        return false;
+    }
     BitStreamWriter w;
     w.Write(MtaIds::Packet::CameraSync);
     w.Write(ServerRpc::CameraSyncTimeContext());
@@ -1825,6 +1830,11 @@ bool SendObjectSync(uint32_t objectId, uint8_t timeContext, bool hasPos, float x
     // CObjectSync::WriteObjectInformation (CObjectSync.cpp:215-275):
     // [ElementID] [uint8 timeContext] [5-bit flags] [opt SPositionSync(false)]
     // [opt SRotationRadiansSync(false)] [opt SObjectHealthSync (11 bits 0..1023.5)]
+    if ((hasPos && (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))) ||
+        (hasRot && (!std::isfinite(rx) || !std::isfinite(ry) || !std::isfinite(rz))) ||
+        (hasHealth && !std::isfinite(health))) {
+        return false;
+    }
     uint8_t flags = 0;
     if (hasPos) flags |= 0x01u;
     if (hasRot) flags |= 0x02u;
@@ -1978,6 +1988,10 @@ bool SendWeaponBulletSync(uint32_t weaponId, float sx, float sy, float sz, float
                           uint8_t orderCounter) {
     // CNetAPI::SendBulletSyncCustomWeaponFire (CNetAPI.cpp:2416-2430):
     // [ElementID weaponId] [CVector start] [CVector end] [uint8 orderCounter].
+    if (!std::isfinite(sx) || !std::isfinite(sy) || !std::isfinite(sz) ||
+        !std::isfinite(ex) || !std::isfinite(ey) || !std::isfinite(ez)) {
+        return false;
+    }
     BitStreamWriter w;
     w.Write(MtaIds::Packet::WeaponBulletSync);
     WriteElementId(w, weaponId);

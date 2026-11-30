@@ -1212,10 +1212,14 @@ void TestParityClientEvents() {
 
     f.vm.pumpDx(true);
 
-    f.Lua("assert(ev.vehDmg >= 1, 'onClientVehicleDamage fired')\n"
-          "assert(math.abs(ev.plrDmg - 25) < 0.01, 'onClientPlayerDamage fired')\n"
-          "assert(math.abs(ev.pedDmg - 40) < 0.01, 'onClientPedDamage fired')\n"
-          "assert(math.abs(ev.objDmg - 100) < 0.01, 'onClientObjectDamage fired')\n"
+    f.Lua("assert(ev.vehDmg == 0, 'SET_ELEMENT_HEALTH must not invent onClientVehicleDamage')\n"
+          "assert(ev.plrDmg == 0, 'SET_ELEMENT_HEALTH must not invent onClientPlayerDamage')\n"
+          "assert(ev.pedDmg == 0, 'SET_ELEMENT_HEALTH must not invent onClientPedDamage')\n"
+          "assert(ev.objDmg == 0, 'SET_ELEMENT_HEALTH must not invent onClientObjectDamage')\n"
+          "assert(math.abs(getElementHealth({id=910, element=true}) - 850) < 0.01, 'vehicle health updated')\n"
+          "assert(math.abs(getElementHealth({id=911, element=true}) - 900) < 0.01, 'object health updated')\n"
+          "assert(math.abs(getElementHealth({id=912, element=true}) - 75) < 0.01, 'player health updated')\n"
+          "assert(math.abs(getElementHealth({id=913, element=true}) - 60) < 0.01, 'ped health updated')\n"
           "assert(ev.objBrk == 1, 'onClientObjectBreak fired')\n"
           "assert(math.abs(ev.wepFire - 42) < 0.01, 'onClientWeaponFire fired')\n"
           "assert(ev.sndMeta == 'Track Name', 'onClientSoundChangedMeta fired')\n"
@@ -2905,12 +2909,12 @@ void TestSyncParityAndAttachedRotationFixes() {
     {
         Fixture f;
         ServerWorld::SetLocalPlayer(10);
-        // Spawn remote player 30 at (10, 20, 3) with heading 90 deg via PLAYER_SPAWN (38).
+        // Spawn remote player 30 at (10, 20, 3) with heading pi/2 rad (90 deg) via PLAYER_SPAWN (26).
         Pkt spawn(PktId::PlayerSpawn);
         spawn.Id(30)
             .U8(0)  // flags
             .F32(10.f).F32(20.f).F32(3.f)
-            .F32(90.f)   // degrees -> converted to pi/2 rad
+            .F32(1.57079632679f)  // pi/2 rad (CPlayerSpawnPacket sends radians)
             .U16(7)      // skin
             .U8(0)       // interior
             .U16(0)      // dimension
@@ -3407,6 +3411,109 @@ void TestProjectileOccupantsDisconnectAndNanGuards() {
     }
 }
 
+void TestHealthSpawnSirenRotorAndNanParity() {
+    // 1. CElementRPCs::SetElementHealth (CElementRPCs.cpp:471-535):
+    //    - Setting unlocked local player health to 0 marks dead on network and fires onClientPlayerWasted once.
+    //    - A subsequent SetElementHealth(0) or PACKET_ID_PLAYER_WASTED does not double-fire.
+    //    - Respawning via PLAYER_SPAWN resets networkDead so a future 0-HP RPC fires again.
+    {
+        Fixture f;
+        ServerWorld::SetLocalPlayer(100);
+        PedQueries::Ensure(100, true);
+        f.Lua("wastedCalls = {}\n"
+              "addEventHandler('onClientPlayerWasted', root, function(k, w, bp, st, ag, ai)\n"
+              "  table.insert(wastedCalls, {k=k, w=w, bp=bp, st=st, ag=ag, ai=ai})\n"
+              "end)");
+
+        Pkt hp0(77);
+        hp0.U8(MtaIds::Rpc::SetElementHealth).Id(100).F32(0.f).U8(2);
+        Check(f.Send(hp0), "SetElementHealth(local, 0) accepted");
+        f.vm.pumpDx(true);
+        f.Lua("assert(#wastedCalls == 1, 'SetElementHealth(0) fires onClientPlayerWasted once')\n"
+              "assert(wastedCalls[1].k == false and wastedCalls[1].w == false and wastedCalls[1].bp == false, 'killer/weapon/bodypart false')\n"
+              "assert(wastedCalls[1].st == false and wastedCalls[1].ag == 0 and wastedCalls[1].ai == 15, 'stealth=false anim=0/15')");
+
+        // Second SetElementHealth(0) must not double-fire.
+        Pkt hp0Again(77);
+        hp0Again.U8(MtaIds::Rpc::SetElementHealth).Id(100).F32(0.f).U8(3);
+        Check(f.Send(hp0Again), "second SetElementHealth(local, 0) accepted");
+        f.vm.pumpDx(true);
+        f.Lua("assert(#wastedCalls == 1, 'second SetElementHealth(0) must not double-fire')");
+
+        // Follow-up PACKET_ID_PLAYER_WASTED (27) for already-dead local player must not double-fire.
+        Pkt wasted(27);
+        wasted.Id(100).Id(0x1FFFFu).Bits(54, 6).Bits(0, 3).Bit(false).U8(4).Compressed32(0).Compressed32(15);
+        Check(f.Send(wasted), "PLAYER_WASTED after SetElementHealth(0) accepted");
+        f.vm.pumpDx(true);
+        f.Lua("assert(#wastedCalls == 1, 'PLAYER_WASTED after SetElementHealth(0) must not double-fire')");
+
+        // 2. HandlePlayerSpawn (CPacketHandler.cpp:1161-1275):
+        //    - Sets LocalDimension alongside NoteElementDimension for local player.
+        //    - Keeps fRotation as radians without any > 6.5f degree heuristic.
+        Pkt spawn(PktId::PlayerSpawn);
+        spawn.Id(100)
+            .U8(0)
+            .F32(10.f).F32(20.f).F32(5.f)
+            .F32(7.0f)  // radians > 6.5: must NOT be multiplied by pi/180
+            .U16(0)     // skin
+            .U8(3)      // interior
+            .U16(42)    // dimension
+            .Id(0xFFFFFFFFu)  // team
+            .U8(5);     // sync time context
+        Check(f.Send(spawn), "PLAYER_SPAWN local with dimension=42 accepted");
+        Check(ServerWorld::LocalDimension() == 42, "HandlePlayerSpawn updates LocalDimension");
+        Check(ServerWorld::DimensionOf(100) == 42, "HandlePlayerSpawn updates player dimension");
+        ServerWorld::ActorSpawn spawnedVis{};
+        Check(ServerWorld::CopyVisual(100, spawnedVis) && std::fabs(spawnedVis.heading - 7.0f) < 0.01f,
+              "HandlePlayerSpawn keeps radian heading directly without >6.5 degree conversion");
+
+        // After respawn, a new SetElementHealth(0) fires onClientPlayerWasted again.
+        Pkt hp0AfterSpawn(77);
+        hp0AfterSpawn.U8(MtaIds::Rpc::SetElementHealth).Id(100).F32(0.f).U8(6);
+        Check(f.Send(hp0AfterSpawn), "SetElementHealth(local, 0) after respawn accepted");
+        f.vm.pumpDx(true);
+        f.Lua("assert(#wastedCalls == 2, 'SetElementHealth(0) fires again after respawn')");
+    }
+
+    // 3. NaN guards in colshape RPCs, VehicleInOut ATTEMPT_FAILED, and outbound CorePackets senders.
+    {
+        Fixture f;
+        const float kNan = std::numeric_limits<float>::quiet_NaN();
+        ServerWorld::SetLocalPlayer(10);
+        ServerWorld::NoteVehicle(200, 411);
+        const float initPos[3] = {100.f, 200.f, 15.f};
+        ServerWorld::NoteVehiclePose(200, true, initPos, false, nullptr, false, 0.f);
+
+        Pkt nanRadius(77);
+        nanRadius.U8(MtaIds::Rpc::SetColshapeRadius).Id(300).F32(kNan);
+        Check(!f.Send(nanRadius), "SetColshapeRadius rejects NaN");
+
+        Pkt nanSize(77);
+        nanSize.U8(MtaIds::Rpc::SetColshapeSize).Id(300).F32(1.f).F32(kNan).F32(1.f);
+        Check(!f.Send(nanSize), "SetColshapeSize rejects NaN");
+
+        Pkt nanPoly(77);
+        nanPoly.U8(MtaIds::Rpc::SetColPolygonHeight).Id(300).F32(0.f).F32(kNan);
+        Check(!f.Send(nanPoly), "SetColPolygonHeight rejects NaN");
+
+        // VEHICLE_INOUT (58) action=9 (ATTEMPT_FAILED), reason=5 with NaN failPos[2] must not overwrite vehicle pose.
+        Pkt failNan(PktId::VehicleInOut);
+        failNan.Id(10).Id(200).Bits(9, 4).Bits(5, 8).Pos(50.f, 60.f, kNan);
+        Check(f.Send(failNan), "VEHICLE_INOUT ATTEMPT_FAILED decoded");
+        float vx = 0.f, vy = 0.f, vz = 0.f;
+        Check(ServerWorld::ElementPose(200, vx, vy, vz) && std::fabs(vz - 15.f) < 0.01f,
+              "VEHICLE_INOUT ATTEMPT_FAILED ignores NaN failPos");
+
+        // Outbound CorePackets senders reject non-finite floats.
+        Check(!CorePackets::SendExplosionSync(kNan, 0.f, 0.f, 0, 0), "SendExplosionSync rejects NaN");
+        Check(!CorePackets::SendCameraSync(true, 0.f, kNan, 0.f, 0.f, 0.f, 0.f, 0), "SendCameraSync rejects NaN");
+        Check(!CorePackets::SendObjectSync(50, 1, false, 0.f, 0.f, 0.f, true, kNan, 0.f, 0.f, false, 0.f),
+              "SendObjectSync rejects NaN rotation");
+        Check(!CorePackets::SendWeaponBulletSync(60, 0.f, 0.f, 0.f, 1.f, 2.f, kNan, 1),
+              "SendWeaponBulletSync rejects NaN");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -3436,6 +3543,7 @@ int main() {
     TestSyncParityAndAttachedRotationFixes();
     TestCdnDownloadPipelineFixes();
     TestProjectileOccupantsDisconnectAndNanGuards();
+    TestHealthSpawnSirenRotorAndNanParity();
     std::printf("core_packets_tests: %u checks passed\n", checks);
     return 0;
 }

@@ -951,7 +951,7 @@ void AllRemaining84Rpcs() {
     Check(f.Send(EPkt(Rpc::SetVehicleDoorsUndamageable, vehId).U8(1).w), "SET_VEHICLE_DOORS_UNDAMAGEABLE");
     Check(f.Send(EPkt(Rpc::SetVehicleSireneOn, vehId).U8(1).w), "SET_VEHICLE_SIRENE_ON");
     Check(f.Send(EPkt(Rpc::SetVehicleLandingGearDown, vehId).U8(0).w), "SET_VEHICLE_LANDING_GEAR_DOWN");
-    Check(f.Send(EPkt(Rpc::SetHelicopterRotorSpeed, vehId).U8(255).w), "SET_HELICOPTER_ROTOR_SPEED");
+    Check(f.Send(EPkt(Rpc::SetHelicopterRotorSpeed, vehId).U8(50).w), "SET_HELICOPTER_ROTOR_SPEED");
     Check(f.Send(EPkt(Rpc::SetVehicleDamageState, vehId).U8(0).U8(2).U8(3).Bit(false).w), "SET_VEHICLE_DAMAGE_STATE");
     Check(f.Send(EPkt(Rpc::SetVehicleOverrideLights, vehId).U8(2).w), "SET_VEHICLE_OVERRIDE_LIGHTS");
     Check(f.Send(EPkt(Rpc::SetVehicleDirtLevel, vehId).F(7.5f).w), "SET_VEHICLE_DIRT_LEVEL");
@@ -973,19 +973,25 @@ void AllRemaining84Rpcs() {
     }
     Check(f.Send(EPkt(Rpc::SetVehicleTurretPosition, vehId).F(0.5f).F(0.25f).w), "SET_VEHICLE_TURRET_POSITION");
     Check(f.Send(EPkt(Rpc::SetVehicleVariant, vehId).U8(1).U8(2).w), "SET_VEHICLE_VARIANT");
+    // Out-of-range siren type/count rejected per SVehicleSirenAddSync::Read (SyncStructures.h:2104).
+    Check(!f.Send(EPkt(Rpc::GiveVehicleSirens, vehId).Bit(true).U8(0).U8(4).Bit(true).Bit(true).Bit(false).Bit(false).w),
+          "GIVE_VEHICLE_SIRENS rejects type=0");
+    Check(!f.Send(EPkt(Rpc::GiveVehicleSirens, vehId).Bit(true).U8(2).U8(9).Bit(true).Bit(true).Bit(false).Bit(false).w),
+          "GIVE_VEHICLE_SIRENS rejects count=9");
     Check(f.Send(EPkt(Rpc::GiveVehicleSirens, vehId).Bit(true).U8(2).U8(4).Bit(true).Bit(true).Bit(false).Bit(false).w),
           "GIVE_VEHICLE_SIRENS");
     f.Lua("assert(getVehicleSirensOn(veh) == true, 'sirensOn')");
+    // SVehicleSirenSync wire color order is A, R, G, B (SyncStructures.h:2160-2163).
     Check(f.Send(EPkt(Rpc::SetVehicleSirens, vehId)
                      .Bit(true)
                      .U8(0)
                      .F(0.5f)
                      .F(0.f)
                      .F(1.f)
-                     .U8(255)
-                     .U8(0)
-                     .U8(0)
-                     .U8(200)
+                     .U8(200)  // A
+                     .U8(11)   // R
+                     .U8(22)   // G
+                     .U8(33)   // B
                      .U32(50)
                      .Bit(true)
                      .Bit(true)
@@ -993,6 +999,15 @@ void AllRemaining84Rpcs() {
                      .Bit(false)
                      .w),
           "SET_VEHICLE_SIRENS");
+    f.Lua("local s = getVehicleSirens(veh)\n"
+          "assert(s and s[1] and s[1].Red == 11 and s[1].Green == 22 and s[1].Blue == 33 and s[1].Alpha == 200, "
+          "'siren ARGB wire order')");
+    // Verify helicopter rotor speed uses /100.0 * 0.22 (CVehicleRPCs.cpp:249).
+    const uint32_t heliId = 777;
+    ServerWorld::NoteVehicle(heliId, 487);  // Maverick
+    Check(f.Send(EPkt(Rpc::SetHelicopterRotorSpeed, heliId).U8(50).w), "SET_HELICOPTER_ROTOR_SPEED heli");
+    f.Lua("local heli = {id=777, element=true}\n"
+          "assert(math.abs(getHelicopterRotorSpeed(heli) - 0.11) < 0.001, 'heli rotor speed /100 * 0.22')");
     Check(f.Send(EPkt(Rpc::RemoveVehicleSirens, vehId).w), "REMOVE_VEHICLE_SIRENS");
     {
         EPkt p(Rpc::SetVehiclePlateText, vehId);

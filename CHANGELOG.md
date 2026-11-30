@@ -8,6 +8,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed — Element health, spawn dimension/rotation, vehicle sirens/rotors, NaN guards & map view polish (2026-11-30)
+
+- **Element RPCs, spawn & wasted parity (`shared/PacketHandler.cpp`)**:
+  - Updated `Rpc::SetElementHealth` to match `CElementRPCs::SetElementHealth` (`CElementRPCs.cpp:471-535`): removed invented `onClientVehicleDamage`, `onClientObjectDamage`, `onClientPlayerDamage`, and `onClientPedDamage` event fires; added `weapon` element support alongside `object`; and when an unlocked local player is set to `0.0f` health, marked `PedQueries::Wasted` (`networkDead = true`) and fired `onClientPlayerWasted(false, false, false, false, 0, 15)` once.
+  - Updated `HandleWasted` (`CPacketHandler::Packet_PlayerWasted`, `CPacketHandler.cpp:1333-1359`) to skip firing `onClientPlayerWasted` for the local player when already marked dead on the network so `SetElementHealth(0)` and `PLAYER_WASTED` never double-fire.
+  - Updated `HandlePlayerSpawn` (`CPacketHandler::Packet_PlayerSpawn`, `CPacketHandler.cpp:1161-1275`) to call `ServerWorld::SetLocalDimension(spawnDimension)` for local spawns (`CPacketHandler.cpp:1252`) and removed the non-desktop degree/radian heuristic so `fRotation` stays in radians (`CStaticFunctionDefinitions.cpp:3419`).
+  - Added `std::isfinite` guards on raw wire floats in `Rpc::SetColshapeRadius`, `Rpc::SetColshapeSize`, `Rpc::SetColPolygonHeight`, and `HandleVehicleInOut` `ATTEMPT_FAILED` (`reason == 5`).
+- **Vehicle RPC wire parity (`shared/ServerRpc.cpp`)**:
+  - Fixed `Rpc::SetHelicopterRotorSpeed` (`CVehicleRPCs::SetHelicopterRotorSpeed`, `CVehicleRPCs.cpp:240-253`) divisor from `255.f` to `100.f` (`ucRotorSpeed / 100.0f * 0.22f`).
+  - Fixed `Rpc::SetVehicleSirens` (`SVehicleSirenSync::Read`, `SyncStructures.h:2149-2175`) wire colour byte order from `(R, G, B, A)` to `(A, R, G, B)` (`argb[1], argb[2], argb[3], argb[0]`).
+  - Added `SVehicleSirenAddSync::Read` (`SyncStructures.h:2097-2116`) range validation (`type` in `1..6`, `count <= 8`) in `Rpc::GiveVehicleSirens`.
+- **Outbound sync safety & map view polish (`shared/CorePackets.cpp`, `game/PlayerMapView.java`)**:
+  - Added `std::isfinite` guards to `SendExplosionSync` (also treating `originId == 0` as no origin), `SendCameraSync`, `SendObjectSync`, and `SendWeaponBulletSync`.
+  - Guarded `PlayerMapView.f()` against `NaN`/`Infinity` and clamped parsed RGB/ARGB channels in `drawArea`/`drawDot` to `[0, 255]`.
+- Updated and added host regression tests in `tools/headless/core_packets_tests.cpp` (`TestParityClientEvents`, `TestHealthSpawnSirenRotorAndNanParity`) and `tools/headless/server_rpc_tests.cpp` (`AllRemaining84Rpcs`).
+
 ### Fixed — Multiplayer sync wire parity, occupant propagation, disconnect decoding & UI polish (2026-11-30)
 
 - **Projectile, disconnect, damage, lightsync & vehicle sync parity (`shared/CorePackets.cpp`, `shared/PacketHandler.cpp`, `gtasa/RemoteVehicle.{h,cpp}`, `net/NeonJoinProtocol.cpp`, `shared/VehicleSync.cpp`)**:

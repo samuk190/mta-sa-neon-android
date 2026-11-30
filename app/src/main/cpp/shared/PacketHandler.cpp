@@ -223,7 +223,7 @@ bool HandleLuaElementRPC(const uint8_t* body, size_t length, size_t bits) {
     auto updateShape=[&](const auto& update) { WorldRPG::ServerWorld::UpdateColshape(id,update); };
     switch(func) {
         case Rpc::SetColshapeRadius: {
-            float radius=0; if(!reader.Read(radius)) return false;
+            float radius=0; if(!reader.Read(radius) || !std::isfinite(radius)) return false;
             updateShape([&](auto& g) {
                 if(g.type!=Shape::Circle&&g.type!=Shape::Sphere&&g.type!=Shape::Tube) return false;
                 g.radius=(radius<0?0.f:radius); return true;
@@ -231,7 +231,9 @@ bool HandleLuaElementRPC(const uint8_t* body, size_t length, size_t bits) {
             return true;
         }
         case Rpc::SetColshapeSize: {
-            float x=0,y=0,z=0; if(!reader.Read(x)||!reader.Read(y)||!reader.Read(z)) return false;
+            float x=0,y=0,z=0;
+            if(!reader.Read(x)||!reader.Read(y)||!reader.Read(z) ||
+               !std::isfinite(x)||!std::isfinite(y)||!std::isfinite(z)) return false;
             updateShape([&](auto& g) {
                 if(g.type==Shape::Cuboid||g.type==Shape::Rectangle) g.size={(x<0?0.f:x),(y<0?0.f:y),(z<0?0.f:z)};
                 else if(g.type==Shape::Tube) g.height=(x<0?0.f:x); else return false;
@@ -240,7 +242,9 @@ bool HandleLuaElementRPC(const uint8_t* body, size_t length, size_t bits) {
             return true;
         }
         case Rpc::SetColPolygonHeight: {
-            float floor=0,ceiling=0; if(!reader.Read(floor)||!reader.Read(ceiling)) return false;
+            float floor=0,ceiling=0;
+            if(!reader.Read(floor)||!reader.Read(ceiling) ||
+               !std::isfinite(floor)||!std::isfinite(ceiling)) return false;
             updateShape([&](auto& g) {
                 if(g.type!=Shape::Polygon || (g.floor==floor && g.ceiling==ceiling)) return false;
                 g.floor=floor; g.ceiling=ceiling; return true;
@@ -375,7 +379,9 @@ bool HandleLuaElementRPC(const uint8_t* body, size_t length, size_t bits) {
             return true;
         }
         case Rpc::SetElementHealth: {
-            // CElementRPCs::SetElementHealth (471-535): float health, u8 time context.
+            // CElementRPCs::SetElementHealth (CElementRPCs.cpp:471-535): float health, u8 time context.
+            // Desktop never fires onClient*Damage from SetElementHealth; for an unlocked local player set to 0 HP,
+            // it marks the player dead on the network and fires onClientPlayerWasted once.
             float health = 0;
             uint8_t context = 0;
             if (!reader.Read(health) || !reader.Read(context)) return false;
@@ -383,52 +389,19 @@ bool HandleLuaElementRPC(const uint8_t* body, size_t length, size_t bits) {
             WorldRPG::ServerWorld::SetSyncTimeContext(id, context);
             if (!pedLike) {
                 if (kind && std::strcmp(kind, "vehicle") == 0) {
-                    float prevHealth = 1000.0f;
-                    WorldRPG::ServerWorld::ActorSpawn prevElem;
-                    if (WorldRPG::ServerWorld::CopyVisual(id, prevElem) && prevElem.health >= 0.0f) {
-                        prevHealth = prevElem.health;
-                    }
                     WorldRPG::ServerWorld::NoteVehiclePose(id, false, nullptr, false, nullptr, true, health);
                     WorldRPG::Game::RpcSetVehicleHealth(id, health);
-                    if (health < prevHealth) {
-                        const float loss = prevHealth - health;
-                        WorldRPG::ServerRpc::Enqueue([id, loss] {
-                            lua_State* L = WorldRPG::Script::ActiveVmState();
-                            if (!L) return;
-                            lua_pushnil(L);
-                            lua_pushnil(L);
-                            lua_pushnumber(L, loss);
-                            lua_pushnumber(L, 0.0);
-                            lua_pushnumber(L, 0.0);
-                            lua_pushnumber(L, 0.0);
-                            lua_pushinteger(L, 0);
-                            WorldRPG::Script::ActiveVmFireElementEvent(L, "onClientVehicleDamage", id, 7);
-                        });
-                    }
-                } else if (kind && std::strcmp(kind, "object") == 0) {
-                    float prevHealth = 1000.0f;
-                    WorldRPG::ServerWorld::ActorSpawn prevElem;
-                    if (WorldRPG::ServerWorld::CopyVisual(id, prevElem) && prevElem.health >= 0.0f) {
-                        prevHealth = prevElem.health;
-                    }
+                } else if (kind && (std::strcmp(kind, "object") == 0 || std::strcmp(kind, "weapon") == 0)) {
                     WorldRPG::ServerWorld::NoteElementHealth(id, health);
-                    const float loss = health < prevHealth ? (prevHealth - health) : 0.0f;
-                    if (loss > 0.0f) {
-                        WorldRPG::ServerRpc::Enqueue([id, loss] {
-                            lua_State* L = WorldRPG::Script::ActiveVmState();
-                            if (!L) return;
-                            lua_pushnumber(L, loss);
-                            lua_pushnil(L);
-                            WorldRPG::Script::ActiveVmFireElementEvent(L, "onClientObjectDamage", id, 2);
-                        });
-                    }
                 } else {
                     logUnported("health on a non-ped element not ported");
                 }
                 return true;
             }
+            const bool isLocalPlayer = (id == WorldRPG::ServerWorld::LocalPlayer());
+            if (isLocalPlayer) WorldRPG::PedQueries::Ensure(id, true);
             WorldRPG::PedQueries::Snapshot prevSnap{};
-            const float prevHealth = WorldRPG::PedQueries::Copy(id, prevSnap) ? prevSnap.health : 100.0f;
+            const bool wasAlreadyDead = WorldRPG::PedQueries::Copy(id, prevSnap) && prevSnap.networkDead;
             bool healthLocked = false, armorLocked = false;
             float lockedHealth = 0.f, lockedArmor = 0.f;
             WorldRPG::Game::CopyPedVitalsLock(id, healthLocked, lockedHealth, armorLocked, lockedArmor);
@@ -436,22 +409,22 @@ bool HandleLuaElementRPC(const uint8_t* body, size_t length, size_t bits) {
             WorldRPG::PedQueries::Health(id, health, !healthLocked);
             WorldRPG::ServerWorld::NoteElementHealth(id, health);
             WorldRPG::Game::RpcSetHealth(id, health);
-            if (health < prevHealth) {
-                const float loss = prevHealth - health;
-                const bool isPlayer = kind && std::strcmp(kind, "player") == 0;
-                WorldRPG::ServerRpc::Enqueue([id, loss, isPlayer] {
-                    lua_State* L = WorldRPG::Script::ActiveVmState();
-                    if (!L) return;
-                    lua_pushnil(L);  // attacker
-                    lua_pushnil(L);  // weapon
-                    lua_pushinteger(L, 3);  // torso bodypart
-                    lua_pushnumber(L, loss);
-                    if (isPlayer) {
-                        WorldRPG::Script::ActiveVmFireElementEvent(L, "onClientPlayerDamage", id, 4);
-                    } else {
-                        WorldRPG::Script::ActiveVmFireElementEvent(L, "onClientPedDamage", id, 4);
-                    }
-                });
+            if (!healthLocked && health == 0.0f && isLocalPlayer) {
+                WorldRPG::PedQueries::Wasted(id);
+                WorldRPG::Game::NoteLocalHealth(0.f);
+                if (!wasAlreadyDead) {
+                    WorldRPG::ServerRpc::Enqueue([id] {
+                        lua_State* L = WorldRPG::Script::ActiveVmState();
+                        if (!L) return;
+                        lua_pushboolean(L, 0);  // killer = false
+                        lua_pushboolean(L, 0);  // weapon = false
+                        lua_pushboolean(L, 0);  // bodypart = false
+                        lua_pushboolean(L, 0);  // isStealth = false
+                        lua_pushnumber(L, 0);   // animGroup
+                        lua_pushnumber(L, 15);  // animID
+                        WorldRPG::Script::ActiveVmFireElementEvent(L, "onClientPlayerWasted", id, 6);
+                    });
+                }
             }
             return true;
         }
@@ -791,25 +764,29 @@ bool HandleWasted(const uint8_t* body, size_t length, size_t bits, uint8_t packe
         PKT_LOGI("DIAG WASTED packet %u short (bits=%zu)", static_cast<unsigned>(packet), bits);
         return false;
     }
+    const bool isLocalPlayer = (id == WorldRPG::ServerWorld::LocalPlayer());
+    WorldRPG::PedQueries::Snapshot prevSnap{};
+    const bool wasAlreadyDeadOnNetwork =
+        isLocalPlayer && WorldRPG::PedQueries::Copy(id, prevSnap) && prevSnap.networkDead;
     WorldRPG::PedQueries::Wasted(id);
     WorldRPG::ServerWorld::SetSyncTimeContext(id, context);
     WorldRPG::ServerWorld::NoteElementHealth(id, 0.f);
-    if (id == WorldRPG::ServerWorld::LocalPlayer()) WorldRPG::Game::NoteLocalHealth(0.f);
+    if (isLocalPlayer) WorldRPG::Game::NoteLocalHealth(0.f);
     WorldRPG::Script::NotePedArmor(id, 0.f);
     PKT_LOGI("Wasted: packet %u id=%u killer=%u weapon=%u part=%u stealth=%d anim=%u/%u", static_cast<unsigned>(packet), id,
              killer, static_cast<unsigned>(weapon & 0x3Fu), static_cast<unsigned>(part & 0x7u), stealth ? 1 : 0, group, anim);
-    // onClientPlayerWasted / onClientPedWasted (CPacketHandler.cpp 1333-1357). Desktop fires it for the local player
-    // when it sends its own death, and here only when that did not happen; the phone does not fire it on the local
-    // death, so the server's packet always does.
-    const bool player = id == WorldRPG::ServerWorld::LocalPlayer() || WorldRPG::ServerWorld::IsKnownPlayer(id);
+    // onClientPlayerWasted / onClientPedWasted (CPacketHandler.cpp:1333-1359): skip firing for the local player if
+    // already marked dead on the network (e.g. SetElementHealth(0) already fired onClientPlayerWasted).
+    const bool player = isLocalPlayer || WorldRPG::ServerWorld::IsKnownPlayer(id);
     auto fire = [&] {
+        if (isLocalPlayer && wasAlreadyDeadOnNetwork) return;
         if ((weapon & 0x3F) == 50) {
             WorldRPG::Script::ActiveVmOnHeliKilled(id, player, killer);
         }
         WorldRPG::Script::ActiveVmFireWasted(player, id, killer, weapon & 0x3F, (part & 0x7) + 3, stealth,
                                              static_cast<int>(group), static_cast<int>(anim));
     };
-    if (id == WorldRPG::ServerWorld::LocalPlayer()) {
+    if (isLocalPlayer) {
         // Desktop CPacketHandler::Packet_PlayerWasted (CPacketHandler.cpp:1312-1332): runs CClientPed::Kill on the
         // local player too ("needs to be done on the local player to avoid desync").
         WorldRPG::Game::NoteLocalWasted(weapon & 0x3F, static_cast<int>(group), static_cast<int>(anim));
@@ -952,13 +929,16 @@ bool HandlePlayerSpawn(const uint8_t* body, size_t length, size_t bits) {
     clearWeapons.queryGeneration = WorldRPG::PedQueries::Generation(playerId);
     WorldRPG::Game::QueuePedRpc(playerId, clearWeapons);
     WorldRPG::Game::RpcSetFrozen(playerId, false);
-    float heading = rotation;
-    if (std::fabs(heading) > 6.5f) heading = heading * 3.14159265f / 180.f;
+    // Desktop CPlayerSpawnPacket always transmits fRotation in radians (CStaticFunctionDefinitions.cpp:3419;
+    // CPacketHandler.cpp:1240 -> CClientPed::Spawn -> SetCurrentRotationNew).
+    const float heading = rotation;
     WorldRPG::ServerWorld::NoteElementHeading(playerId, heading);
     if (mine) {
         WorldRPG::Net::ClearVehicleInOutPending();
         if (haveDimension) {
             WorldRPG::ServerWorld::NoteElementDimension(playerId, spawnDimension);
+            // Desktop CPacketHandler.cpp:1252: g_pClientGame->SetAllDimensions(usDimension).
+            WorldRPG::ServerWorld::SetLocalDimension(spawnDimension);
             WorldRPG::ServerWorld::NoteElementInterior(playerId, spawnInterior);
             WorldRPG::Game::RpcSetInterior(playerId, spawnInterior);
         }
@@ -1732,7 +1712,8 @@ bool HandleVehicleInOut(const uint8_t* body, size_t length, size_t bits) {
         case 9:  // ATTEMPT_FAILED (CPacketHandler.cpp:2280-2291): reason (8), optional SPositionSync when reason == 5
             if (!reader.ReadBits(&reason, 8)) return false;
             if (reason == 5 && reader.GetRemainingBits() >= 80 &&
-                ReadFixed24(reader, failPos[0]) && ReadFixed24(reader, failPos[1]) && reader.Read(failPos[2])) {
+                ReadFixed24(reader, failPos[0]) && ReadFixed24(reader, failPos[1]) && reader.Read(failPos[2]) &&
+                std::isfinite(failPos[0]) && std::isfinite(failPos[1]) && std::isfinite(failPos[2])) {
                 hasFailPos = true;
             }
             break;

@@ -380,7 +380,7 @@ public final class PlayerMapView extends View {
         float[] a = project(f(p[0]), f(p[1]));
         float[] b = project(f(p[0]) + f(p[2]), f(p[1]) + f(p[3]));
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(Color.argb(i(p[7]), i(p[4]), i(p[5]), i(p[6])));
+        paint.setColor(Color.argb(clampByte(i(p[7])), clampByte(i(p[4])), clampByte(i(p[5])), clampByte(i(p[6]))));
         canvas.drawRect(Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1]), paint);
     }
 
@@ -390,7 +390,7 @@ public final class PlayerMapView extends View {
         float[] at = project(f(p[0]), f(p[1]));
         if (at[0] < -radius || at[1] < -radius || at[0] > getWidth() + radius || at[1] > getHeight() + radius) return;
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(Color.rgb(i(p[2]), i(p[3]), i(p[4])));
+        paint.setColor(Color.rgb(clampByte(i(p[2])), clampByte(i(p[3])), clampByte(i(p[4]))));
         canvas.drawCircle(at[0], at[1], radius, paint);
         strokePaint.setColor(Color.argb(210, 10, 14, 20));
         strokePaint.setStrokeWidth(dp(1.4f));
@@ -414,10 +414,19 @@ public final class PlayerMapView extends View {
     }
 
     private static float f(String value) {
-        try { return Float.parseFloat(value); } catch (NumberFormatException error) { return 0f; }
+        try {
+            float parsed = Float.parseFloat(value);
+            return Float.isFinite(parsed) ? parsed : 0f;
+        } catch (NumberFormatException error) {
+            return 0f;
+        }
     }
 
     private static int i(String value) {
         try { return Integer.parseInt(value); } catch (NumberFormatException error) { return 255; }
+    }
+
+    private static int clampByte(int value) {
+        return Math.max(0, Math.min(255, value));
     }
 }

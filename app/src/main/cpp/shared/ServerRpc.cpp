@@ -1263,9 +1263,10 @@ Result HandleElementExtended(uint8_t func, uint32_t id, BitStreamReader& reader)
             return Result::Handled;
         }
         case Rpc::SetHelicopterRotorSpeed: {
+            // CVehicleRPCs::SetHelicopterRotorSpeed (CVehicleRPCs.cpp:240-253): ucRotorSpeed (0..100) -> 0..0.22.
             uint8_t raw = 0;
             if (!reader.Read(raw)) return Result::Malformed;
-            const float speed = static_cast<float>(raw) / 255.f * 0.22f;
+            const float speed = static_cast<float>(raw) / 100.f * 0.22f;
             Script::VehicleRpcSetHeliRotorSpeed(id, speed);
             return Result::Handled;
         }
@@ -1387,12 +1388,15 @@ Result HandleElementExtended(uint8_t func, uint32_t id, BitStreamReader& reader)
             return Result::Handled;
         }
         case Rpc::GiveVehicleSirens: {
+            // SVehicleSirenAddSync::Read (SyncStructures.h:2097-2116): type in 1..6, count <= 8.
             bool overrideSiren = false;
             if (!ReadBit(reader, overrideSiren)) return Result::Malformed;
             if (overrideSiren) {
                 uint8_t type = 0, count = 0;
                 bool f360 = false, los = true, rnd = true, silent = false;
-                if (!reader.Read(type) || !reader.Read(count) || !ReadBit(reader, f360) || !ReadBit(reader, los) ||
+                if (!reader.Read(type) || !reader.Read(count)) return Result::Malformed;
+                if (type < 1 || type > 6 || count > 8) return Result::Malformed;
+                if (!ReadBit(reader, f360) || !ReadBit(reader, los) ||
                     !ReadBit(reader, rnd) || !ReadBit(reader, silent))
                     return Result::Malformed;
                 Script::VehicleRpcGiveSirens(id, count, type, f360, los, rnd, silent);
@@ -1404,6 +1408,7 @@ Result HandleElementExtended(uint8_t func, uint32_t id, BitStreamReader& reader)
             return Result::Handled;
         }
         case Rpc::SetVehicleSirens: {
+            // SVehicleSirenSync::Read (SyncStructures.h:2149-2175): colour wire order is A, R, G, B.
             bool overrideSiren = false;
             if (!ReadBit(reader, overrideSiren)) return Result::Malformed;
             if (overrideSiren) {
@@ -1417,8 +1422,7 @@ Result HandleElementExtended(uint8_t func, uint32_t id, BitStreamReader& reader)
                     !ReadBit(reader, f360) || !ReadBit(reader, los) || !ReadBit(reader, rnd) ||
                     !ReadBit(reader, silent))
                     return Result::Malformed;
-                // Desktop SColorSync writes B, G, R, A or R, G, B, A; preserve channel order.
-                Script::VehicleRpcSetSirenPoint(id, point, x, y, z, argb[0], argb[1], argb[2], argb[3], minAlpha, f360,
+                Script::VehicleRpcSetSirenPoint(id, point, x, y, z, argb[1], argb[2], argb[3], argb[0], minAlpha, f360,
                                                 los, rnd, silent);
             }
             return Result::Handled;
