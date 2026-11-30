@@ -15,10 +15,11 @@ struct Task {
     bool started = false, done = false, cancelled = false;
 };
 using Clock = std::chrono::steady_clock;
-// The first batch keeps its normal frame boundary. Only short native reads
-// may follow it while the caller walks the same Lua callback.
-constexpr auto queryBudget = std::chrono::milliseconds(2);
-constexpr auto nextQueryGrace = std::chrono::microseconds(300);
+// Follow-up tasks submitted by the same Lua callback (e.g. a batch of engineImportTXD
+// calls or several native queries in one frame) run inside the same GTA frame up to this
+// cap instead of stalling 33 ms per call waiting for the next frame.
+constexpr auto taskBudget = std::chrono::milliseconds(4);
+constexpr auto nextTaskGrace = std::chrono::microseconds(500);
 std::mutex queueMutex;
 std::condition_variable queued;
 std::deque<std::shared_ptr<Task>> queue;
@@ -40,17 +41,16 @@ void Service() {
     gameThread = true;
     std::deque<std::shared_ptr<Task>> pending;
     { std::lock_guard lock(queueMutex); pending.swap(queue); }
-    const auto deadline = Clock::now() + queryBudget;
-    bool servedQuery = false;
+    const auto deadline = Clock::now() + taskBudget;
+    bool servedAny = false;
     for (const auto& task : pending) {
-        if (Execute(task) && task->query) servedQuery = true;
+        if (Execute(task)) servedAny = true;
     }
-    while (servedQuery && Clock::now() < deadline) {
+    while (servedAny && Clock::now() < deadline) {
         std::unique_lock lock(queueMutex);
-        const auto until = std::min(deadline, Clock::now() + nextQueryGrace);
+        const auto until = std::min(deadline, Clock::now() + nextTaskGrace);
         if (!queued.wait_until(lock, until, [] { return !queue.empty(); })) break;
-        // Keep writes on their normal pulse and preserve FIFO order.
-        if (!queue.front()->query || Clock::now() >= deadline) break;
+        if (Clock::now() >= deadline) break;
         auto task = std::move(queue.front());
         queue.pop_front();
         lock.unlock();

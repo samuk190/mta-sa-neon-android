@@ -9,12 +9,14 @@
 #include "lua.hpp"
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <limits>
 #include <map>
 #include <string>
+#include <unordered_map>
 
 namespace WorldRPG::Script {
 namespace {
@@ -26,6 +28,7 @@ std::set<std::pair<uint32_t,uint32_t>> serverMarkerHits;
 std::set<std::pair<uint32_t,uint32_t>> serverPickupHits;
 Spatial::World world;
 bool pulsing=false;
+std::chrono::steady_clock::time_point lastNativeCollect{};
 int Fail(lua_State* L) { lua_pushboolean(L,0); return 1; }
 int WarnFail(lua_State* L, const std::string& message) {
     LUA_LOGI("WARNING: %s", message.c_str());
@@ -273,6 +276,14 @@ bool Vec(lua_State* L,int& i,Spatial::Vec& out) {
     i+=3; return true;
 }
 void Collect(bool native) {
+    // At most one blocking Game::CopySpatialScene() round-trip per GTA frame (~30 ms).
+    // Multiple timers (vehicle_labels, drift_smoke) and PulseSpatial() in the same pulse
+    // reuse the native positions and bounds already sampled instead of each stalling 33 ms.
+    const auto now = std::chrono::steady_clock::now();
+    if (native && lastNativeCollect.time_since_epoch().count() != 0 &&
+        now - lastNativeCollect < std::chrono::milliseconds(30)) {
+        native = false;
+    }
     std::vector<Spatial::Element> scene;
     ServerWorld::CopySpatialElements(scene);
     for(auto& e:scene) {
@@ -280,7 +291,10 @@ void Collect(bool native) {
         if(e.id==ServerWorld::LocalPlayer()) { Game::CopyPose(x,y,z,h); e.position={x,y,z}; e.bounds.center=e.position; }
         else if(!e.shape && Game::CopyRemotePose(e.id,x,y,z)) { e.position={x,y,z}; e.bounds.center=e.position; }
     }
-    if(native) Game::CopySpatialScene(scene);
+    if(native) {
+        Game::CopySpatialScene(scene);
+        lastNativeCollect = std::chrono::steady_clock::now();
+    }
     else for(auto& e:scene) if(!e.shape) {
         const auto* old=world.Find(e.id);
         if(old && old->generation==e.generation) { e.position=old->position; e.bounds=old->bounds; }
@@ -288,8 +302,9 @@ void Collect(bool native) {
     for(auto& e:scene) ApplySpatialArea(e.id,e.generation,e.interior,e.dimension);
     for(const auto& [id,shape]:localShapes) scene.push_back(shape.element);
     // Propagate parent + offset position for attached spatial elements (e.g. colshape attached to player/vehicle).
-    {
-        std::map<uint32_t, size_t> indexById;
+    if (ServerWorld::HasAnyAttachments()) {
+        std::unordered_map<uint32_t, size_t> indexById;
+        indexById.reserve(scene.size());
         for (size_t i = 0; i < scene.size(); ++i) indexById[scene[i].id] = i;
         for (int pass = 0; pass < 4; ++pass) {
             bool movedAny = false;
@@ -1110,6 +1125,7 @@ void ResetSpatial() {
     serverPickupHits.clear();
     world.Clear();
     pulsing=false;
+    lastNativeCollect={};
     g_showCollision=false;
 }
 void InstallSpatialLua(lua_State* L) {

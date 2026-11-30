@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed — login camera and Lua pulse stalled at 2 FPS (500 ms per frame) waiting on GTA's game thread
+
+Device `DIAG pump` / `DIAG timer` logs on the login screen showed `total=466–503 ms` with only `cpu=18–22 ms`: 95% of each `mta-net` pulse was blocked in `GameTasks::Run` / `GameTasks::RunQuery` waiting for GTA's 33.3 ms frames (`timers=330–367 ms` from `worldrpg_map_ruas_ls` calling 8× `engineImportTXD` in a loop plus `vehicle_labels` and `drift_smoke` calling `getElementsWithinRange`; `misc=46 ms` from `PulseSpatial`; `render=69 ms`). Because `login_camera.lua` moves the camera in `onClientPreRender`, a 500 ms pulse updated the camera at 2 FPS.
+- `GameTasks::Service()` (`gtasa/GameTasks.cpp`) now drains follow-up `Run` and `RunQuery` tasks within a 4 ms per-frame cap (500 µs grace wait) in FIFO order, instead of exiting after the first `Run` task and forcing every subsequent `engineImportTXD` to sleep a full 33.3 ms GTA frame.
+- `LuaSpatialApi::Collect()` (`shared/LuaSpatialApi.cpp`) now runs at most one blocking `Game::CopySpatialScene()` round-trip per 30 ms (reusing the sampled native positions/bounds across `PulseSpatial()` and `getElementsWithinRange()` calls in the same frame), uses `std::unordered_map`, and skips attachment propagation when no attachments exist.
+
 ### Fixed — server panels laid out for a screen smaller than any desktop
 
 `guiGetScreenSize` on a phone was the density-independent size: 832x384 on a 3120x1440 phone at density 3.75. Server panels are written for desktop screens and size themselves from the screen height (the World RPG `/admin` panel computes `GLX.scale` 0.58 there, against 1.15 on a 1080p desktop), while many offsets inside their boxes are fixed pixels, so buttons landed on names and rows spilled into each other. `InterfaceScale.pixelsPerLogical` now keeps the short side at least `DESKTOP_HEIGHT` (720) logical pixels at 100%: the phone reports 1560x720, as a 720p desktop does. A tablet whose dp height already reaches 720 keeps its dp size, a screen with fewer than 720 physical pixels keeps one logical pixel per physical pixel, and the interface scale setting still multiplies the result (150% is 1040x480 on the same phone). The DX canvas, touch mapping and radar zone read the same reported size. Headless checks in `DxViewRegressionTest`; the `Paint` test double gained `setLinearText`/`setSubpixelText`, which the earlier text fix needs.
