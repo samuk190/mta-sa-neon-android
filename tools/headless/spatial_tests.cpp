@@ -494,8 +494,8 @@ int main() {
     Check(Rpc(handler,MtaIds::Rpc::SetColshapeRadius,902,[](auto& w){w.Write(.1f);}),"radius RPC");
     vm.pumpDx();Lua(vm,"assert(isElementWithinColShape(localPlayer,{id=902})==false)");
     Check(!Rpc(handler,MtaIds::Rpc::SetColshapeRadius,902,[](auto&){}),"truncated radius RPC is rejected");
-    Check(Rpc(handler,MtaIds::Rpc::SetColshapeSize,901,[](auto& w){w.Write(-1.f);w.Write(-1.f);w.Write(-1.f);}),"size RPC");
-    Check(Rpc(handler,MtaIds::Rpc::SetColshapeSize,905,[](auto& w){w.Write(.1f);w.Write(999.f);w.Write(999.f);}),"tube size uses X for height");
+    Check(Rpc(handler,MtaIds::Rpc::SetColshapeSize,901,[](auto& w){w.WriteVector(-1.f,-1.f,-1.f);}),"size RPC");
+    Check(Rpc(handler,MtaIds::Rpc::SetColshapeSize,905,[](auto& w){w.WriteVector(.1f,999.f,999.f);}),"tube size uses X for height");
     Check(Rpc(handler,MtaIds::Rpc::SetColPolygonHeight,904,[](auto& w){w.Write(20.f);w.Write(21.f);}),"polygon height RPC");
     vm.pumpDx();Lua(vm,"assert(not isElementWithinColShape(localPlayer,{id=901}) and not isElementWithinColShape(localPlayer,{id=904}))");
     Check(Rpc(handler,MtaIds::Rpc::SetElementPosition,900,[](auto& w){w.Write(120.f);w.Write(120.f);w.Write(0.f);w.Write(uint8_t(0));}),"colshape position RPC");

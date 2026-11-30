@@ -191,12 +191,10 @@ bool ReadDriverBlock(Reader& r, OccupiedSync& o) {
     // exists. A wrong guess misparses the rest of this packet only.
     for (;;) {
         bool more = false;
-        if (!ReadFlag(r, more) || !more) break;
+        VS_TRY(ReadFlag(r, more));
+        if (!more) break;
         uint32_t trailerId = 0;
-        if (!ReadElementId(r, trailerId)) {
-            DIAG("VehicleSync trailer id read failed bit=%zu", r.GetReadOffsetBits());
-            continue;
-        }
+        VS_TRY(ReadElementId(r, trailerId));
         if (o.trailers.size() >= kMaxTrailers) {
             DIAG("VehicleSync trailer cap reached (%u) bit=%zu", static_cast<unsigned>(kMaxTrailers), r.GetReadOffsetBits());
             return false;

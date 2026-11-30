@@ -153,7 +153,7 @@ bool Number(lua_State* L, int index, float& out) {
     return std::isfinite(out);
 }
 
-enum class Kind { None, Player, Ped, Vehicle, Marker, Object };
+enum class Kind { None, Player, Ped, Vehicle, Marker, Object, Weapon, Building };
 
 Kind KindOf(uint32_t id) {
     if (id == 0) return Kind::None;
@@ -163,12 +163,20 @@ Kind KindOf(uint32_t id) {
     if (Game::CopyScriptPedFacts(id, model, heading, frozen)) return Kind::Ped;
     if (id == ServerWorld::LocalPlayer()) return Kind::Player;
     ServerWorld::ActorSpawn visual;
-    if (!ServerWorld::CopyVisual(id, visual)) return IsWorldObject(id) ? Kind::Object : Kind::None;
+    if (!ServerWorld::CopyVisual(id, visual)) {
+        const std::string type = ClientElementTypeName(id);
+        if (type == "weapon") return Kind::Weapon;
+        if (type == "building") return Kind::Building;
+        if (type == "marker") return Kind::Marker;
+        return (type == "object" || IsWorldObject(id)) ? Kind::Object : Kind::None;
+    }
     if (visual.kind == 1) return Kind::Player;
     if (visual.kind == 2) return Kind::Vehicle;
     if (visual.kind == 14) return Kind::Ped;
     if (visual.kind == 4) return Kind::Marker;
     if (visual.kind == 3) return Kind::Object;
+    if (visual.kind == 18) return Kind::Weapon;
+    if (visual.kind == 23) return Kind::Building;
     return Kind::None;
 }
 
@@ -220,7 +228,8 @@ bool HeadingOf(uint32_t id, float& degrees) {
 int l_getElementModel(lua_State* L) {
     const uint32_t id = ElementIdOf(L, 1);
     const Kind kind = KindOf(id);
-    if (!BodyKind(kind) && kind != Kind::Marker && kind != Kind::Object) {
+    if (!BodyKind(kind) && kind != Kind::Marker && kind != Kind::Object && kind != Kind::Weapon &&
+        kind != Kind::Building) {
         lua_pushboolean(L, 0);
         return 1;
     }
@@ -477,7 +486,7 @@ int l_getElementMatrix(lua_State* L) {
 int l_getElementAlpha(lua_State* L) {
     const uint32_t id = ElementIdOf(L, 1);
     const Kind kind = KindOf(id);
-    if (!BodyKind(kind) && kind != Kind::Marker && kind != Kind::Object) {
+    if (!BodyKind(kind) && kind != Kind::Marker && kind != Kind::Object && kind != Kind::Weapon) {
         lua_pushboolean(L, 0);
         return 1;
     }
@@ -490,15 +499,16 @@ int l_setElementAlpha(lua_State* L) {
     const uint32_t id = ElementIdOf(L, 1);
     float value = 0.f;
     const Kind kind = KindOf(id);
-    if ((!BodyKind(kind) && kind != Kind::Marker && kind != Kind::Object) || !Number(L, 2, value) || value < 0.f ||
-        value > 255.f) {
+    if ((!BodyKind(kind) && kind != Kind::Marker && kind != Kind::Object && kind != Kind::Weapon) ||
+        !Number(L, 2, value) || value < 0.f || value > 255.f) {
         lua_pushboolean(L, 0);
         return 1;
     }
     g_fields[id].alphaSet = true;
     g_fields[id].alpha = static_cast<unsigned char>(value);
     const bool nativeApplied =
-        (kind == Kind::Player || kind == Kind::Ped || kind == Kind::Vehicle || kind == Kind::Object) &&
+        (kind == Kind::Player || kind == Kind::Ped || kind == Kind::Vehicle || kind == Kind::Object ||
+         kind == Kind::Weapon) &&
         WorldNative::SetEntityAlpha(id, static_cast<uint8_t>(value));
     if (kind == Kind::Player || kind == Kind::Ped || kind == Kind::Vehicle)
         Game::RpcSetAlpha(id, static_cast<uint8_t>(value));

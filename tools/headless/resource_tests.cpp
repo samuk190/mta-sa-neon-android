@@ -327,7 +327,7 @@ void WriteWeaponBody(WorldRPG::Net::BitStreamWriter& w, uint8_t targetType, int 
     bits(1, 1); bits(1, 1); bits(1, 1);           // uniform, unit scale, frozen
     bits(2000, 11); bits(0, 1); bits(1, 1);      // health, broken, respawn
     bits(targetType, 3);
-    if (targetType == 0) { w.Write(10.f); w.Write(-20.f); w.Write(30.f); }
+    if (targetType == 0) { w.WriteVector(10.f, -20.f, 30.f); }
     if (targetType == 1) {
         bits(903, 17);
         if (targetKind == 1 || targetKind == 14) w.Write(static_cast<uint8_t>(42));
@@ -460,7 +460,8 @@ void CheckWeaponSnapshots(WorldRPG::Script::LuaVMStub& vm) {
         assert(getWeaponState(weapon) == 'reloading' and getWeaponOwner(weapon).id == 903, 'state and owner')
         assert(getWeaponTarget(weapon).id == 903, 'player target')
         local x, y, z = getWeaponTarget({id = 1002, element = true})
-        assert(x == 10 and y == -20 and z == 30, 'vector target: following record stays aligned')
+        assert(math.abs(x - 10) < 0.01 and math.abs(y + 20) < 0.01 and math.abs(z - 30) < 0.01,
+               'vector target (WriteVector/ReadVector): following record stays aligned')
         assert(getWeaponTarget({id = 1003, element = true}) == nil, 'fixed target is nil')
         local localOwned = {id = 1004, element = true}
         assert(getWeaponOwner(localOwned).id == 777 and getWeaponAmmo(localOwned) == 1234, 'local owner and unchanged stats')

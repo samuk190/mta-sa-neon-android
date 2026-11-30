@@ -8,6 +8,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed — RakNet WriteVector/ReadVector wire parity, vehicle trailer truncation, weapon/building element RPCs, and WebView/chat lifecycle polish (2026-11-30)
+
+- **RakNet `ReadVector` wire desync in all three desktop `WriteVector` callers (`shared/ServerRpc.cpp`, `shared/PacketHandler.cpp`, `shared/entity/EntityAddObject.cpp`, `net/raknet/RakNetWrapper.cpp`)**:
+  - Updated `Rpc::SetCustomWeaponTarget` (`CElementRPCs.cpp:794-836`, server `CStaticFunctionDefinitions.cpp:10413-10421`), `Rpc::SetColshapeSize` (`CColShapeRPCs.cpp:34-48`, server `CStaticFunctionDefinitions.cpp:10164-10168`), and `Entity::ReadWeaponTail` `kTargetVector` (`CPacketHandler.cpp:3291`, server `CEntityAddPacket.cpp:347`) from 3 raw 32-bit floats to `BitStreamReader::ReadVector` with finite checks, fixing wire desyncs and stream misalignment on vector targets and colshape size RPCs.
+  - Hardened `BitStreamReader::ReadVector` to reject non-finite magnitudes/outputs and check every `ReadCompressed` component return value instead of ignoring the first two.
+- **Vehicle pure-sync trailer-chain truncation guard (`shared/VehicleSync.cpp`)**:
+  - Updated `ReadDriverBlock` (`CNetAPI.cpp:1464-1495`) to fail with `VS_TRY` on a truncated trailer continuation bit or trailer `ElementID` instead of silently breaking or continuing past EOF.
+- **Element RPC & Lua getter/setter element-type parity (`shared/PacketHandler.cpp`, `shared/LuaFieldApi.cpp`)**:
+  - Accepted `"weapon"` elements in `Rpc::SetElementAlpha` (`CElementRPCs.cpp:443-446`) and `"building"` elements in `Rpc::SetElementCollisionsEnabled` (`CElementRPCs.cpp:688-691`).
+  - Recognized `Kind::Weapon` and `Kind::Building` in `LuaFieldApi.cpp` `KindOf` so `getElementAlpha`/`setElementAlpha` accept `"weapon"`, `getElementModel` accepts `"weapon"`/`"building"`, and `getElementCollisionsEnabled` works for `"weapon"`/`"building"` (`CStaticFunctionDefinitions.cpp:692-726, 758-804, 1446-1485, 3902-3936`).
+- **BrowserEngine security/lifecycle & MtaChatView idle timer polish (`game/BrowserEngine.java`, `game/MtaChatView.java`)**:
+  - Gated `BrowserEngine.shouldInterceptRequest` local `mta://` / `http://mta/` resource loading to local browsers (`isLocal`) matching desktop CEF, guarded WebView/JS callbacks against post-destroy/post-release firing, passed `null` encoding for binary `WebResourceResponse` MIME types, and escaped `\u2028`/`\u2029` in `escapeJsString`.
+  - Paused `MtaChatView`'s fade timer while chat is hidden (`setChatVisible(false)`) and resumed it when shown again with active lines.
+- Updated existing wire-format tests and added Pass 8 regression tests in `tools/headless/server_rpc_tests.cpp`, `tools/headless/core_packets_tests.cpp`, `tools/headless/spatial_tests.cpp`, and `tools/headless/resource_tests.cpp`. Not yet run on a device.
+
 ### Fixed — Custom weapon bullet sync wire desync, explosion/projectile relative origins, sync settings, satchel/nick/echo validation, and DisconnectDialog lifecycle guards (2026-11-30)
 
 - **`PACKET_ID_WEAPON_BULLETSYNC` (100) 17-bit wire desync (`shared/CombatSync.{h,cpp}`, `shared/PacketHandler.cpp`)**:

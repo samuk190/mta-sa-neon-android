@@ -490,17 +490,16 @@ void BitStreamWriter::WriteVector(float x, float y, float z) {
 
 bool BitStreamReader::ReadVector(float& x, float& y, float& z) {
     float magnitude = 0.0f;
-    if (!Read(magnitude)) return false;
+    if (!Read(magnitude) || !std::isfinite(magnitude)) return false;
     if (magnitude > 0.00001f) {
         float cx = 0.0f;
         float cy = 0.0f;
         float cz = 0.0f;
-        ReadCompressed(cx);
-        ReadCompressed(cy);
-        if (!ReadCompressed(cz)) return false;
+        if (!ReadCompressed(cx) || !ReadCompressed(cy) || !ReadCompressed(cz)) return false;
         x = cx * magnitude;
         y = cy * magnitude;
         z = cz * magnitude;
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return false;
     } else {
         x = 0.0f;
         y = 0.0f;

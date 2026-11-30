@@ -1691,11 +1691,13 @@ Result HandleElementExtended(uint8_t func, uint32_t id, BitStreamReader& reader)
             return Result::Handled;
         }
         case Rpc::SetCustomWeaponTarget: {
+            // Desktop CElementRPCs::SetCustomWeaponTarget (CElementRPCs.cpp:794-836) /
+            // server CStaticFunctionDefinitions::SetWeaponTarget (10413-10421): vector targets use WriteVector/ReadVector.
             bool isVector = false;
             if (!ReadBit(reader, isVector)) return Result::Malformed;
             if (isVector) {
                 float x = 0.f, y = 0.f, z = 0.f;
-                if (!ReadFiniteFloat(reader, x) || !ReadFiniteFloat(reader, y) || !ReadFiniteFloat(reader, z))
+                if (!reader.ReadVector(x, y, z) || !Finite(x) || !Finite(y) || !Finite(z))
                     return Result::Malformed;
                 Enqueue([id, x, y, z] { Script::RpcSetCustomWeaponTargetPos(id, x, y, z); });
             } else {

@@ -3502,8 +3502,8 @@ void TestHealthSpawnSirenRotorAndNanParity() {
         Check(!f.Send(nanRadius), "SetColshapeRadius rejects NaN");
 
         Pkt nanSize(77);
-        nanSize.U8(MtaIds::Rpc::SetColshapeSize).Id(300).F32(1.f).F32(kNan).F32(1.f);
-        Check(!f.Send(nanSize), "SetColshapeSize rejects NaN");
+        nanSize.U8(MtaIds::Rpc::SetColshapeSize).Id(300).F32(kNan);
+        Check(!f.Send(nanSize), "SetColshapeSize rejects NaN magnitude");
 
         Pkt nanPoly(77);
         nanPoly.U8(MtaIds::Rpc::SetColPolygonHeight).Id(300).F32(0.f).F32(kNan);
@@ -4214,6 +4214,109 @@ void TestPass7CombatSatchelSyncAndValidationParity() {
     }
 }
 
+void TestPass8WriteVectorAndTrailerTruncation() {
+    // 1. BitStreamReader::ReadVector finite & truncation guards.
+    {
+        Net::BitStreamWriter ok;
+        ok.WriteVector(15.5f, -22.25f, 9.75f);
+        Net::BitStreamReader r(ok.GetData(), ok.GetByteLength(), ok.GetBitLength());
+        float x = 0.f, y = 0.f, z = 0.f;
+        Check(r.ReadVector(x, y, z), "ReadVector non-zero round-trip");
+        Check(std::fabs(x - 15.5f) < 0.01f && std::fabs(y + 22.25f) < 0.01f && std::fabs(z - 9.75f) < 0.01f,
+              "ReadVector non-zero values match");
+
+        Net::BitStreamWriter zero;
+        zero.WriteVector(0.f, 0.f, 0.f);
+        Check(zero.GetBitLength() == 32, "WriteVector zero writes 32-bit magnitude only");
+        Net::BitStreamReader rz(zero.GetData(), zero.GetByteLength(), zero.GetBitLength());
+        x = y = z = 1.f;
+        Check(rz.ReadVector(x, y, z) && x == 0.f && y == 0.f && z == 0.f, "ReadVector zero round-trip");
+
+        // NaN and +Inf magnitudes must be rejected.
+        Net::BitStreamWriter nanW;
+        nanW.Write(std::numeric_limits<float>::quiet_NaN());
+        Net::BitStreamReader rNan(nanW.GetData(), nanW.GetByteLength(), nanW.GetBitLength());
+        Check(!rNan.ReadVector(x, y, z), "ReadVector rejects NaN magnitude");
+
+        Net::BitStreamWriter infW;
+        infW.Write(std::numeric_limits<float>::infinity());
+        infW.WriteCompressed(0.5f);
+        infW.WriteCompressed(0.5f);
+        infW.WriteCompressed(0.5f);
+        Net::BitStreamReader rInf(infW.GetData(), infW.GetByteLength(), infW.GetBitLength());
+        Check(!rInf.ReadVector(x, y, z), "ReadVector rejects Inf magnitude");
+
+        // Truncated after cx/cy must be rejected.
+        Net::BitStreamWriter truncW;
+        truncW.Write(10.f);
+        truncW.WriteCompressed(0.5f);
+        Net::BitStreamReader rTrunc(truncW.GetData(), truncW.GetByteLength(), truncW.GetBitLength());
+        Check(!rTrunc.ReadVector(x, y, z), "ReadVector rejects truncated compressed components");
+    }
+
+    // 2. VehicleSync::ReadOccupiedSync rejects truncated trailer-chain continuation bit / trailer ID.
+    {
+        auto writeBit = [](Net::BitStreamWriter& w, bool on) {
+            uint8_t b = on ? 1u : 0u;
+            w.WriteBits(&b, 1);
+        };
+        auto buildDriverSyncPrefix = [&](Net::BitStreamWriter& w) {
+            // timeContext (u8), latency (compressed u16), full keys (byte + 2x flag(false) + 2x stick),
+            // remoteModel (compressed u16), position (24+24+32), rotation (3x u16),
+            // velocity (flag false), turnVelocity (flag false), health (12 bits).
+            w.Write(uint8_t(1));
+            w.WriteCompressed(uint32_t(25), 2);
+            w.Write(uint8_t(0));
+            writeBit(w, false);
+            writeBit(w, false);
+            w.Write(uint8_t(0));
+            w.Write(uint8_t(0));
+            w.WriteCompressed(uint32_t(411), 2);
+            uint8_t zero3[3] = {};
+            w.WriteBits(zero3, 24);
+            w.WriteBits(zero3, 24);
+            w.Write(10.f);
+            w.Write(uint16_t(0));
+            w.Write(uint16_t(0));
+            w.Write(uint16_t(0));
+            writeBit(w, false);
+            writeBit(w, false);
+            uint8_t hp[2] = {0xFF, 0x0F};
+            w.WriteBits(hp, 12);
+        };
+
+        // Cut right before the trailer continuation bit.
+        Net::BitStreamWriter cutMore;
+        buildDriverSyncPrefix(cutMore);
+        VehicleSync::OccupiedSync out{};
+        Net::BitStreamReader r1(cutMore.GetData(), cutMore.GetByteLength(), cutMore.GetBitLength());
+        Check(!VehicleSync::ReadOccupiedSync(r1, 0, out),
+              "ReadOccupiedSync rejects truncated trailer continuation bit");
+
+        // Trailer continuation bit set (true), but truncated mid-ElementID (only 8 of 17 bits).
+        Net::BitStreamWriter cutId;
+        buildDriverSyncPrefix(cutId);
+        writeBit(cutId, true);
+        cutId.Write(uint8_t(0x55));
+        Net::BitStreamReader r2(cutId.GetData(), cutId.GetByteLength(), cutId.GetBitLength());
+        Check(!VehicleSync::ReadOccupiedSync(r2, 0, out),
+              "ReadOccupiedSync rejects truncated trailer ElementID");
+    }
+
+    // 3. Rpc::SetColshapeSize accepts zero WriteVector and rejects truncated non-zero WriteVector.
+    {
+        Fixture f;
+        Pkt zeroSize(77);
+        zeroSize.U8(MtaIds::Rpc::SetColshapeSize).Id(300);
+        zeroSize.w.WriteVector(0.f, 0.f, 0.f);
+        Check(f.Send(zeroSize), "SetColshapeSize accepts zero WriteVector");
+
+        Pkt truncSize(77);
+        truncSize.U8(MtaIds::Rpc::SetColshapeSize).Id(300).F32(5.f).U16(32768);
+        Check(!f.Send(truncSize), "SetColshapeSize rejects truncated WriteVector");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -4247,6 +4350,7 @@ int main() {
     TestPass3EntityBlipPickupObjectAndNanParity();
     TestPass6MapInfoTextPickupAndFireParity();
     TestPass7CombatSatchelSyncAndValidationParity();
+    TestPass8WriteVectorAndTrailerTruncation();
     std::printf("core_packets_tests: %u checks passed\n", checks);
     return 0;
 }

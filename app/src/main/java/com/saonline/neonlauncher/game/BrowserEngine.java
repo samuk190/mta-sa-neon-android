@@ -309,7 +309,10 @@ final class BrowserEngine {
                 if (slot != null) {
                     slot.webView.evaluateJavascript(
                             "(function(){return document.documentElement?document.documentElement.outerHTML:'';})()",
-                            value -> callbacks.onSourceReady(id, unquoteJsString(value)));
+                            value -> {
+                                if (released || slots.get(id) == null) return;
+                                callbacks.onSourceReady(id, unquoteJsString(value));
+                            });
                 }
             } else if ("prop".equals(verb)) {
                 String[] parts = rest.split("\\|", 3);
@@ -371,6 +374,8 @@ final class BrowserEngine {
             else if (c == '\n') sb.append("\\n");
             else if (c == '\r') sb.append("\\r");
             else if (c == '\t') sb.append("\\t");
+            else if (c == '\u2028') sb.append("\\u2028");
+            else if (c == '\u2029') sb.append("\\u2029");
             else if (c < 0x20) sb.append(String.format(Locale.US, "\\u%04x", (int) c));
             else sb.append(c);
         }
@@ -404,7 +409,7 @@ final class BrowserEngine {
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onConsoleMessage(ConsoleMessage cm) {
-                if (cm != null && cm.message() != null) {
+                if (!released && slots.get(id) != null && cm != null && cm.message() != null) {
                     callbacks.onConsoleMessage(id, cm.message());
                 }
                 return super.onConsoleMessage(cm);
@@ -413,6 +418,7 @@ final class BrowserEngine {
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                if (released || slots.get(id) == null) return;
                 if (isLocal) view.evaluateJavascript(MTA_BRIDGE_SHIM, null);
                 view.evaluateJavascript(MTA_INPUT_FOCUS_SHIM, null);
                 callbacks.onLoadingStart(id, url != null ? url : "", true);
@@ -420,6 +426,7 @@ final class BrowserEngine {
 
             @Override
             public void onPageFinished(WebView view, String url) {
+                if (released || slots.get(id) == null) return;
                 if (isLocal) view.evaluateJavascript(MTA_BRIDGE_SHIM, null);
                 view.evaluateJavascript(MTA_INPUT_FOCUS_SHIM, null);
                 Slot s = slots.get(id);
@@ -431,6 +438,7 @@ final class BrowserEngine {
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (released || slots.get(id) == null) return;
                 if (request != null && request.isForMainFrame()) {
                     callbacks.onLoadingFailed(id,
                             request.getUrl() != null ? request.getUrl().toString() : "",
@@ -441,7 +449,7 @@ final class BrowserEngine {
 
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                if (request == null || request.getUrl() == null) return null;
+                if (!isLocal || released || request == null || request.getUrl() == null) return null;
                 return tryServeLocalResource(request.getUrl());
             }
         });
@@ -480,10 +488,19 @@ final class BrowserEngine {
             String canonPrefix = canonRoot.endsWith(File.separator) ? canonRoot : (canonRoot + File.separator);
             String canonFile = candidate.getCanonicalPath();
             if (!canonFile.startsWith(canonPrefix)) return null;
-            return new WebResourceResponse(mimeForPath(canonFile), "UTF-8", new FileInputStream(candidate));
+            String mime = mimeForPath(canonFile);
+            String encoding = isTextualMime(mime) ? "UTF-8" : null;
+            return new WebResourceResponse(mime, encoding, new FileInputStream(candidate));
         } catch (Exception ignored) {
             return null;
         }
+    }
+
+    private static boolean isTextualMime(String mime) {
+        return mime.startsWith("text/")
+                || "application/javascript".equals(mime)
+                || "application/json".equals(mime)
+                || "image/svg+xml".equals(mime);
     }
 
     private static String mimeForPath(String path) {

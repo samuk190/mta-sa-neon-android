@@ -68,6 +68,16 @@ public final class MtaChatView extends View {
     public void setChatVisible(boolean visible) {
         this.chatVisible = visible;
         setVisibility(visible ? VISIBLE : GONE);
+        removeCallbacks(tick);
+        if (visible) {
+            boolean hasLines;
+            synchronized (lines) {
+                hasLines = !lines.isEmpty();
+            }
+            if (hasLines) {
+                postDelayed(tick, 400);
+            }
+        }
         invalidate();
     }
 
@@ -131,10 +141,10 @@ public final class MtaChatView extends View {
         Runnable uiUpdate = () -> {
             if (chatVisible) {
                 setVisibility(VISIBLE);
+                invalidate();
+                removeCallbacks(tick);
+                postDelayed(tick, 400);
             }
-            invalidate();
-            removeCallbacks(tick);
-            postDelayed(tick, 400);
         };
         if (Looper.myLooper() == Looper.getMainLooper()) {
             uiUpdate.run();
@@ -153,6 +163,7 @@ public final class MtaChatView extends View {
     private final Runnable tick = new Runnable() {
         @Override
         public void run() {
+            if (!chatVisible) return;
             int state = visibilityState();
             int currentScroll;
             synchronized (lines) {

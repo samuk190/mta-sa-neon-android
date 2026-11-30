@@ -231,9 +231,10 @@ bool HandleLuaElementRPC(const uint8_t* body, size_t length, size_t bits) {
             return true;
         }
         case Rpc::SetColshapeSize: {
+            // Desktop CColShapeRPCs::SetColShapeSize (CColShapeRPCs.cpp:34-48) /
+            // server CStaticFunctionDefinitions::SetColShapeSize (10164-10168): WriteVector/ReadVector.
             float x=0,y=0,z=0;
-            if(!reader.Read(x)||!reader.Read(y)||!reader.Read(z) ||
-               !std::isfinite(x)||!std::isfinite(y)||!std::isfinite(z)) return false;
+            if(!reader.ReadVector(x, y, z) || !std::isfinite(x)||!std::isfinite(y)||!std::isfinite(z)) return false;
             updateShape([&](auto& g) {
                 if(g.type==Shape::Cuboid||g.type==Shape::Rectangle) g.size={(x<0?0.f:x),(y<0?0.f:y),(z<0?0.f:z)};
                 else if(g.type==Shape::Tube) g.height=(x<0?0.f:x); else return false;
@@ -695,10 +696,10 @@ bool HandleLuaElementRPC(const uint8_t* body, size_t length, size_t bits) {
             return true;
         }
         case Rpc::SetElementAlpha: {
-            // CElementRPCs::SetElementAlpha (422-454): u8 alpha; peds, players, vehicles, objects -> SetAlpha.
+            // CElementRPCs::SetElementAlpha (422-454): u8 alpha; peds, players, vehicles, objects, weapons -> SetAlpha.
             uint8_t alpha = 255;
             if (!reader.Read(alpha)) return false;
-            const bool objectLike = kind && std::strcmp(kind, "object") == 0;
+            const bool objectLike = kind && (std::strcmp(kind, "object") == 0 || std::strcmp(kind, "weapon") == 0);
             if (!pedLike && !vehicleLike && !objectLike) {
                 logUnported("native alpha is unavailable for this element");
                 return true;
@@ -708,10 +709,10 @@ bool HandleLuaElementRPC(const uint8_t* body, size_t length, size_t bits) {
             return true;
         }
         case Rpc::SetElementCollisionsEnabled: {
-            // CElementRPCs::SetElementCollisionsEnabled (658-696): one bit; peds, players, vehicles, objects -> SetUsesCollision.
+            // CElementRPCs::SetElementCollisionsEnabled (658-696): one bit; peds, players, vehicles, objects, buildings -> SetUsesCollision.
             bool enabled = true;
             if (!ReadFlag(reader, enabled)) return false;
-            const bool objectLike = kind && std::strcmp(kind, "object") == 0;
+            const bool objectLike = kind && (std::strcmp(kind, "object") == 0 || std::strcmp(kind, "building") == 0);
             if (!pedLike && !vehicleLike && !objectLike) {
                 logUnported("collisions on a non-ped/vehicle/object element not ported");
                 return true;

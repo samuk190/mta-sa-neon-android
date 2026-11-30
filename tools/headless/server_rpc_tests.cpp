@@ -84,6 +84,7 @@ struct Pkt {
     Pkt& U32(uint32_t v) { w.Write(v); return *this; }
     Pkt& I32(int32_t v) { w.Write(v); return *this; }
     Pkt& F(float v) { w.Write(v); return *this; }
+    Pkt& Vec(float x, float y, float z) { w.WriteVector(x, y, z); return *this; }
     Pkt& Bit(bool v) {
         const uint8_t b = v ? 1 : 0;
         w.WriteBits(&b, 1);
@@ -1188,7 +1189,7 @@ void AllRemaining84Rpcs() {
     Check(f.Send(EPkt(Rpc::SetCustomWeaponState, objId).U8(1).w), "SET_CUSTOM_WEAPON_STATE");
     Check(f.Send(EPkt(Rpc::SetCustomWeaponAmmo, objId).U32(120).w), "SET_CUSTOM_WEAPON_AMMO");
     Check(f.Send(EPkt(Rpc::SetCustomWeaponClipAmmo, objId).U32(30).w), "SET_CUSTOM_WEAPON_CLIP_AMMO");
-    Check(f.Send(EPkt(Rpc::SetCustomWeaponTarget, objId).Bit(true).F(1.f).F(2.f).F(3.f).w),
+    Check(f.Send(EPkt(Rpc::SetCustomWeaponTarget, objId).Bit(true).Vec(1.f, 2.f, 3.f).w),
           "SET_CUSTOM_WEAPON_TARGET pos");
     Check(f.Send(EPkt(Rpc::SetCustomWeaponTarget, objId).Bit(false).Id(local).U8(8).w), "SET_CUSTOM_WEAPON_TARGET el");
     Check(f.Send(EPkt(Rpc::ResetCustomWeaponTarget, objId).w), "RESET_CUSTOM_WEAPON_TARGET");
@@ -1414,6 +1415,125 @@ void Pass6WeaponPropertyAndVehicleBlowFixParity() {
           "local fl, rl, fr, rr = getVehicleWheelStates(car)\n"
           "assert(fl == 0 and rl == 0 and fr == 0 and rr == 0, 'FIX_VEHICLE restores wheels')\n");
 }
+void Pass8WriteVectorAndElementRpcParity() {
+    Fixture f;
+    // Register a custom weapon element via ENTITY_ADD (type 18) with a WriteVector target.
+    Net::BitStreamWriter addWep;
+    addWep.Write(MtaIds::Packet::EntityAdd);
+    addWep.WriteCompressed(1u, 4);
+    auto writeBits = [&](uint32_t v, size_t n) {
+        uint8_t b[4] = {};
+        std::memcpy(b, &v, 4);
+        addWep.WriteBits(b, n);
+    };
+    const uint32_t wepId = 860;
+    writeBits(wepId, 17);
+    addWep.Write(uint8_t(18));  // CClientGame::WEAPON
+    writeBits(0, 17);
+    addWep.Write(uint8_t(0));
+    addWep.WriteCompressed(0u, 2);
+    writeBits(0, 1);  // not attached
+    writeBits(1, 1);  // collisions
+    addWep.WriteCompressed(0u, 2);
+    addWep.WriteCompressed(0u, 2);
+    // Object body
+    writeBits(1024, 24);
+    writeBits(2048, 24);
+    addWep.Write(3.f);
+    writeBits(0, 16);
+    writeBits(0, 16);
+    writeBits(0, 16);
+    addWep.WriteCompressed(355u, 2);
+    addWep.WriteCompressed(0u, 1);
+    writeBits(0, 1);
+    writeBits(0x1FFFFu, 17);
+    writeBits(0, 1);
+    writeBits(1, 1);
+    writeBits(0, 1);
+    writeBits(0, 1);
+    writeBits(1, 1);
+    writeBits(1, 1);
+    writeBits(0, 1);
+    writeBits(2000, 11);
+    writeBits(0, 1);
+    writeBits(1, 1);
+    // Weapon tail: targetType=0 (vector via WriteVector)
+    writeBits(0, 3);
+    addWep.WriteVector(12.5f, -7.25f, 3.5f);
+    writeBits(0, 1);  // stats unchanged
+    for (int i = 0; i < 13; ++i) writeBits(0, 1);
+    writeBits(0, 4);
+    addWep.Write(uint16_t(90));
+    addWep.Write(uint16_t(30));
+    writeBits(0x1FFFFu, 17);
+    Check(f.Send(addWep), "Pass8 ENTITY_ADD weapon with WriteVector target");
+    f.Pump();
+
+    f.Lua("w860 = {id = 860, element = true}\n"
+          "local tx, ty, tz = getWeaponTarget(w860)\n"
+          "assert(math.abs(tx - 12.5) < 0.01 and math.abs(ty + 7.25) < 0.01 and math.abs(tz - 3.5) < 0.01, "
+          "'ENTITY_ADD weapon WriteVector decoded')\n");
+
+    // SET_CUSTOM_WEAPON_TARGET vector uses RakNet WriteVector/ReadVector (CElementRPCs.cpp:806).
+    Check(f.Send(EPkt(Rpc::SetCustomWeaponTarget, wepId).Bit(true).Vec(-40.f, 25.5f, 10.25f).w),
+          "Pass8 SET_CUSTOM_WEAPON_TARGET non-zero WriteVector");
+    f.Pump();
+    f.Lua("local tx, ty, tz = getWeaponTarget(w860)\n"
+          "assert(math.abs(tx + 40.0) < 0.01 and math.abs(ty - 25.5) < 0.01 and math.abs(tz - 10.25) < 0.01, "
+          "'SET_CUSTOM_WEAPON_TARGET WriteVector applied')\n");
+
+    // Zero-magnitude vector (32 bits only, no compressed unit components).
+    Check(f.Send(EPkt(Rpc::SetCustomWeaponTarget, wepId).Bit(true).Vec(0.f, 0.f, 0.f).w),
+          "Pass8 SET_CUSTOM_WEAPON_TARGET zero WriteVector");
+    f.Pump();
+    f.Lua("local tx, ty, tz = getWeaponTarget(w860)\n"
+          "assert(tx == 0 and ty == 0 and tz == 0, 'SET_CUSTOM_WEAPON_TARGET zero vector applied')\n");
+
+    // NaN magnitude and truncated compressed vector must be rejected.
+    const float kNan = std::numeric_limits<float>::quiet_NaN();
+    Check(!f.Send(EPkt(Rpc::SetCustomWeaponTarget, wepId).Bit(true).F(kNan).w),
+          "Pass8 SET_CUSTOM_WEAPON_TARGET rejects NaN magnitude");
+    Check(!f.Send(EPkt(Rpc::SetCustomWeaponTarget, wepId).Bit(true).F(10.f).U16(32768).w),
+          "Pass8 SET_CUSTOM_WEAPON_TARGET rejects truncated vector");
+
+    // SET_ELEMENT_ALPHA supports weapon elements (CElementRPCs.cpp:443-446).
+    Check(f.Send(EPkt(Rpc::SetElementAlpha, wepId).U8(120).w), "Pass8 SET_ELEMENT_ALPHA on weapon");
+    f.Pump();
+    f.Lua("assert(getElementAlpha(w860) == 120, 'SET_ELEMENT_ALPHA applies to weapon element')\n");
+
+    // SET_ELEMENT_COLLISIONS_ENABLED supports building elements (CElementRPCs.cpp:688-691).
+    Net::BitStreamWriter addBldg;
+    addBldg.Write(MtaIds::Packet::EntityAdd);
+    addBldg.WriteCompressed(1u, 4);
+    auto writeBldgBits = [&](uint32_t v, size_t n) {
+        uint8_t b[4] = {};
+        std::memcpy(b, &v, 4);
+        addBldg.WriteBits(b, n);
+    };
+    writeBldgBits(861, 17);
+    addBldg.Write(uint8_t(23));  // CClientGame::BUILDING
+    writeBldgBits(0, 17);
+    addBldg.Write(uint8_t(0));
+    addBldg.WriteCompressed(0u, 2);
+    writeBldgBits(0, 1);  // not attached
+    writeBldgBits(1, 1);  // collisions
+    addBldg.WriteCompressed(0u, 2);
+    addBldg.WriteCompressed(0u, 2);
+    writeBldgBits(1024, 24);
+    writeBldgBits(2048, 24);
+    addBldg.Write(5.f);
+    addBldg.Write(uint16_t(0));
+    addBldg.Write(uint16_t(0));
+    addBldg.Write(uint16_t(0));
+    addBldg.WriteCompressed(1280u, 2);
+    writeBldgBits(0x1FFFFu, 17);
+    Check(f.Send(addBldg), "Pass8 ENTITY_ADD building");
+    Check(f.Send(EPkt(Rpc::SetElementCollisionsEnabled, 861).Bit(false).w),
+          "Pass8 SET_ELEMENT_COLLISIONS_ENABLED on building");
+    f.Pump();
+    f.Lua("assert(getElementCollisionsEnabled({id = 861, element = true}) == false, "
+          "'SET_ELEMENT_COLLISIONS_ENABLED applies to building element')\n");
+}
 }  // namespace
 
 int main() {
@@ -1429,6 +1549,7 @@ int main() {
     AllRemaining84Rpcs();
     Pass5HandlingTrainObjectParity();
     Pass6WeaponPropertyAndVehicleBlowFixParity();
+    Pass8WriteVectorAndElementRpcParity();
     std::printf("server RPC tests passed (%u checks)\n", checks);
     return 0;
 }

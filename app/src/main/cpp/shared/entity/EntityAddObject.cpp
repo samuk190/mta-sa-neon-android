@@ -15,7 +15,7 @@
 //   break flag, respawn flag                                                  [3249-3252]
 // WEAPON tail (after the common object tail) [3258-3340]:
 //   target type: 3 bits (0 vector, 1 entity, 2 fixed)                         [3259]
-//   vector target: 3 raw floats                                               [3291]
+//   vector target: RakNet ReadVector (magnitude + 3 compressed unit floats)   [3291]
 //   entity target: ElementID (17 bits), then a sub-target that depends on the element type [3272-3282]
 //   changed flag; if set: 12-bit damage, 3 raw floats                        [3297-3305]
 //   13 config flags                                                           [3313-3325]
@@ -73,7 +73,8 @@ bool ReadWeaponTail(Net::BitStreamReader& reader, const EntityCommon& common, We
 
     switch (targetType) {
         case kTargetVector: {
-            if (!reader.Read(weapon.targetX) || !reader.Read(weapon.targetY) || !reader.Read(weapon.targetZ) ||
+            // Desktop CPacketHandler.cpp:3291 / server CEntityAddPacket.cpp:347: WriteVector/ReadVector.
+            if (!reader.ReadVector(weapon.targetX, weapon.targetY, weapon.targetZ) ||
                 !std::isfinite(weapon.targetX) || !std::isfinite(weapon.targetY) || !std::isfinite(weapon.targetZ))
                 ENTITY_BODY_FAIL();
             break;
