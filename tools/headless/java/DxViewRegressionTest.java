@@ -177,16 +177,94 @@ public final class DxViewRegressionTest {
         check(HudLayout.top(HudLayout.BOTTOM_RIGHT, 400, 100, 12) == 288);
         check(HudLayout.besideChat(12, 40, 12, 140, HudLayout.TOP_LEFT, 400, 12, 8) == 160);
         check(HudLayout.besideChat(348, 40, 288, 100, HudLayout.BOTTOM_RIGHT, 400, 12, 8) == 240);
-        scaled.setKeyboardScale(HudLayout.keyboardScale(1440, 720));
+        // Keyboard pan: scale stays 1, the canvas translates up, touches map back through the same pan.
+        // The test view is 3120x1440 physical showing a 1560x720 logical frame (2 px per logical px).
+        MtaDxView kb = new MtaDxView(null);
+        kb.setCursorListener((action, x, y) -> {touched[0] = action; touched[1] = x; touched[2] = y;});
+        kb.setFrame("C\nV 1560 720\nR 500 440 300 200 4294967295\n");
         Canvas.rectangles.clear();
-        scaled.setFrame("C\nV 1560 720\nR 500 440 300 200 4294967295\n");
-        scaled.onDraw(new Canvas());
+        kb.onDraw(new Canvas());
+        Canvas.RectDraw rest = Canvas.rectangles.get(0);
+        float restTop = rest.top, restBottom = rest.bottom, restLeft = rest.left, restRight = rest.right;
+        check(Math.abs(restTop - 880f) <= 2f && Math.abs(restBottom - 1280f) <= 2f);
+        kb.setKeyboardInset(800, 0);
+        // No tap yet: the pan anchors to the middle of the canvas.
+        float prePan = kb.keyboardPanY();
+        check(prePan == HudLayout.keyboardPan(1440, 800, 720f) && prePan < 0f);
+        touch = android.view.MotionEvent.obtain(0, 0, 0, 1300, 1000 + prePan, 0);
+        check(kb.onTouchEvent(touch)); touch.recycle();
+        check(touched[0] == 0 && touched[1] == 650f && touched[2] == 500f);
+        float panAfterTap = kb.keyboardPanY();
+        check(panAfterTap == HudLayout.keyboardPan(1440, 800, 1000f) && panAfterTap < 0f);
+        Canvas.rectangles.clear();
+        kb.onDraw(new Canvas());
         Canvas.RectDraw form = Canvas.rectangles.get(0);
-        check(form.left == 1279f && form.bottom == 640f);
-        touch = android.view.MotionEvent.obtain(0, 0, 0, 1300, 500, 0);
-        check(scaled.onTouchEvent(touch)); touch.recycle();
-        check(touched[0] == 0 && touched[1] == 520f && touched[2] == 500f);
-        check(HudLayout.keyboardScale(1440, 0) == 1f);
+        check(form.left == restLeft && form.right == restRight);
+        check(Math.abs(form.top - (restTop + panAfterTap)) < 0.01f && Math.abs(form.bottom - (restBottom + panAfterTap)) < 0.01f);
+        check(Math.abs((form.bottom - form.top) - (restBottom - restTop)) < 0.01f);
+        // The tapped point and the band under it are above the keyboard (640 px visible).
+        check(1000f + panAfterTap >= 0f && 1000f + 0.22f * 1440 + panAfterTap <= 1440f - 800f + 0.5f);
+        // A tap on the panned input lands on the same logical element.
+        touch = android.view.MotionEvent.obtain(0, 0, 0, 1300, 1000 + panAfterTap, 0);
+        check(kb.onTouchEvent(touch)); touch.recycle();
+        check(touched[0] == 0 && touched[1] == 650f && Math.abs(touched[2] - 500f) < 0.01f);
+        touch = android.view.MotionEvent.obtain(0, 0, 1, 1300, 1200 + panAfterTap, 0);
+        check(kb.onTouchEvent(touch)); touch.recycle();
+        check(touched[0] == 1 && Math.abs(touched[2] - 600f) < 0.01f);
+        kb.setKeyboardInset(0, 0);
+        check(kb.keyboardPanY() == 0f);
+        Canvas.rectangles.clear();
+        kb.onDraw(new Canvas());
+        check(Canvas.rectangles.get(0).top == restTop && Canvas.rectangles.get(0).bottom == restBottom);
+        // Without a tap, a touch the game received anchors the pan; with neither, the middle does.
+        MtaDxView noTap = new MtaDxView(null);
+        noTap.setKeyboardInset(800, 0);
+        check(noTap.keyboardPanY() == HudLayout.keyboardPan(1440, 800, 720f));
+        float middlePan = noTap.keyboardPanY();
+        noTap.noteTouchY(1100f);
+        check(noTap.keyboardPanY() == HudLayout.keyboardPan(1440, 800, 1100f - middlePan));
+
+        // Pan math.
+        check(HudLayout.keyboardPan(1080, 0, 540f) == 0f);
+        check(HudLayout.keyboardPan(0, 600, 540f) == 0f);
+        check(HudLayout.keyboardPan(1080, 600, Float.NaN) == 0f);
+        // Anchor high on the screen: input and the band under it already fit above the keyboard.
+        check(HudLayout.keyboardPan(1080, 600, 100f) == 0f);
+        // Landscape phone, keyboard over 600 of 1080: lift so anchor + 22% of the height fits in 480.
+        float pan = HudLayout.keyboardPan(1080, 600, 540f);
+        check(Math.abs(pan - (480f - 540f - 1080f * 0.22f)) < 0.01f);
+        check(540f + pan >= 0f && 540f + 1080f * 0.22f + pan <= 480f + 0.01f);
+        // Never pans past the canvas: bottom edge stays at or below the keyboard top, anchor stays on screen.
+        for (int inset = 1; inset < 1080; inset += 37) {
+            for (float anchor = 0f; anchor <= 1080f; anchor += 27f) {
+                float p = HudLayout.keyboardPan(1080, inset, anchor);
+                check(p <= 0f && p >= -inset);
+                check(anchor + p >= -0.01f);
+            }
+        }
+        // A keyboard taller than the canvas or an anchor outside it stays inside the clamp.
+        check(HudLayout.keyboardPan(1080, 5000, 1080f) >= -1079f);
+        check(HudLayout.keyboardPan(1080, 600, -50f) == 0f);
+        check(HudLayout.keyboardPan(1080, 600, 5000f) == HudLayout.keyboardPan(1080, 600, 1080f));
+
+        // Legacy IME below API 30: the window shrank to 1440 px of a 2000 px screen. The canvas keeps its
+        // full-screen scale (2000/720 vertically) and pans inside the shrunken view.
+        MtaDxView legacy = new MtaDxView(null);
+        legacy.setFrame("C\nV 1560 720\nR 0 0 10 10 4294967295\n");
+        legacy.setCursorListener((action, x, y) -> {touched[0] = action; touched[1] = x; touched[2] = y;});
+        legacy.onDraw(new Canvas());
+        legacy.setKeyboardInset(560, 2000);
+        touch = android.view.MotionEvent.obtain(0, 0, 0, 100, 1300 + legacy.keyboardPanY(), 0);
+        legacy.onTouchEvent(touch); touch.recycle();
+        float legacyPan = legacy.keyboardPanY();
+        check(legacyPan == HudLayout.keyboardPan(2000, 560, 1300f) && legacyPan < 0f && legacyPan >= -560f);
+        Canvas.rectangles.clear();
+        legacy.onDraw(new Canvas());
+        check(Math.abs(Canvas.rectangles.get(0).bottom - (10f * 2000f / 720f + legacyPan)) <= 2f);
+        check(Math.abs(touched[2] - 1300f * 720f / 2000f) < 0.01f);
+        touch = android.view.MotionEvent.obtain(0, 0, 0, 100, 1300 + legacyPan, 0);
+        legacy.onTouchEvent(touch); touch.recycle();
+        check(Math.abs(touched[2] - 1300f * 720f / 2000f) < 0.01f);
 
         // Asymmetric display-cutout margins (e.g. left camera punch-hole in landscape).
         check(HudLayout.left(HudLayout.TOP_LEFT, 2400, 300, 120, 16) == 120);
@@ -216,9 +294,9 @@ public final class DxViewRegressionTest {
         check(flipDraw.scaleX < 0f && flipDraw.scaleY < 0f);
         check(flipDraw.alpha == 0x7F && flipDraw.colorFilter == null);
 
-        // Clamped keyboardScale protects against 0/NaN division by zero in touch mapping.
-        scaled.setKeyboardScale(0f);
-        scaled.setKeyboardScale(Float.NaN);
+        // A non-finite or negative inset never produces a non-finite pan or touch.
+        scaled.setKeyboardInset(-5, 0);
+        check(scaled.keyboardPanY() == 0f);
         touch = android.view.MotionEvent.obtain(0, 0, 0, 1560, 720, 0);
         check(scaled.onTouchEvent(touch)); touch.recycle();
         check(Float.isFinite(touched[1]) && Float.isFinite(touched[2]));

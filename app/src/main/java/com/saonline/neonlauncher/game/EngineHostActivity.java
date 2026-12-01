@@ -129,6 +129,8 @@ public final class EngineHostActivity extends GTASA {
     private boolean chatTouch = true;
     private View hudHost;
     private int keyboardInset;
+    // Below API 30 the window resizes for the keyboard: the overlay height when the keyboard was last hidden.
+    private int legacyFullHeight;
     private int reportedUiWidth;
     private int reportedUiHeight;
 
@@ -579,6 +581,10 @@ public final class EngineHostActivity extends GTASA {
             int w = right - left;
             int h = bottom - top;
             boolean legacyIme = Build.VERSION.SDK_INT < 30 && scriptKeyboardShown;
+            if (Build.VERSION.SDK_INT < 30 && w > 0 && h > 0
+                    && (!scriptKeyboardShown || w != oldRight - oldLeft)) {
+                legacyFullHeight = h;
+            }
             if (!legacyIme && w > 0 && h > 0 && (w != oldRight - oldLeft || h != oldBottom - oldTop)) {
                 reportDxScreen(w, h);
                 layoutRadarZone();
@@ -1088,8 +1094,17 @@ public final class EngineHostActivity extends GTASA {
 
     private void updateKeyboardViewport() {
         if (dxOverlay == null) return;
-        float scale = scriptKeyboardShown ? HudLayout.keyboardScale(dxOverlay.getHeight(), keyboardInset) : 1f;
-        dxOverlay.setKeyboardScale(scale);
+        int inset = 0;
+        int fullHeight = 0;
+        if (scriptKeyboardShown) {
+            if (Build.VERSION.SDK_INT >= 30) {
+                inset = keyboardInset;
+            } else if (legacyFullHeight > dxOverlay.getHeight()) {
+                fullHeight = legacyFullHeight;
+                inset = legacyFullHeight - dxOverlay.getHeight();
+            }
+        }
+        dxOverlay.setKeyboardInset(inset, fullHeight);
     }
 
     private void hideScriptKeyboard() {
@@ -2442,6 +2457,11 @@ public final class EngineHostActivity extends GTASA {
                 && event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)
                 && view != null && view.hasPointerCapture()) {
             releaseHardwareMouse();
+        }
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN && dxOverlay != null) {
+            int[] origin = new int[2];
+            dxOverlay.getLocationOnScreen(origin);
+            dxOverlay.noteTouchY(event.getRawY() - origin[1]);
         }
         return super.dispatchTouchEvent(event);
     }

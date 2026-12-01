@@ -8,6 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed — the on-screen keyboard no longer shrinks the whole DX screen
+
+With a DX input focused (the World RPG login), the Android keyboard scaled the whole DX canvas to `(height - inset) / height`, which is 0.25-0.50 in landscape. Below API 30, `SOFT_INPUT_ADJUST_RESIZE` also squashed the canvas vertically. `guiGetScreenSize` never changed, so scripts could not react.
+- `HudLayout.keyboardScale` is replaced by `HudLayout.keyboardPan(height, inset, anchorY)`: the canvas keeps scale 1.0 and `MtaDxView.onDraw` translates it up by that pan, so the tapped input and 22% of the height under it (the button below) stay above the keyboard. The pan is clamped to `[-inset, 0]` and never pushes the anchor off the top. A hardware keyboard (inset 0) gives pan 0.
+- Anchor: the last tap (the `ACTION_DOWN` the overlay handled, in canvas coordinates), else the last touch the Activity saw (`EngineHostActivity.dispatchTouchEvent`), else the middle of the canvas. The engine does not tell Java where a DX edit is, so no focused-input rectangle is used.
+- Touches (cursor, wheel, touch-capture zones) are inverse-mapped through the same pan (`MtaDxView.touchY`), after which the tap is stored as the new anchor.
+- Below API 30 the overlay shrinks with the window. `EngineHostActivity` remembers the overlay height from before the keyboard and passes it to `MtaDxView.setKeyboardInset(inset, fullHeight)`, so the canvas keeps its full-screen scale and pans inside the shrunken view. `reportDxScreen` stays suppressed while the keyboard is up.
+- Tests: `tools/headless/java/DxViewRegressionTest.java` covers pan math (bounds, hardware keyboard, anchors), draw offset with scale 1, touch inverse mapping, the touch fallback anchors, and the legacy full-height path.
+
 ### Added — VOIP push-to-talk (`Z`) and server-defined mobile shortcut keys (`setMobileShortcutKeys`)
 
 - **Vehicle hijacking (`PacketHandler.cpp`, `NeonJoinProtocol.cpp`)**: `HandleVehicleInOut` `case 7` (`VEHICLE_REQUEST_JACK_CONFIRMED`, `CPacketHandler.cpp:2110-2158`, `CClientPed.cpp:10366-10394`) previously always replied with `VEHICLE_NOTIFY_JACK_ABORT`, resetting the local player after GTA SA Mobile finished the jack animation. It now sends `VEHICLE_NOTIFY_JACK` (client action `6`) when the local ped is seated in the target vehicle/seat, letting the server unseat the previous driver and broadcast `VEHICLE_NOTIFY_JACK_RETURN` (`8`), and only sends `VEHICLE_NOTIFY_JACK_ABORT` if the local ped already left the vehicle.

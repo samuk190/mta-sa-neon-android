@@ -132,17 +132,60 @@ public final class MtaDxView extends View {
     // Offscreen bitmaps keep their own pixel dimensions and are never DPI-scaled here.
     private int viewportWidth;
     private int viewportHeight;
-    private float keyboardScale = 1f;
+    // The keyboard covers the bottom of the screen. The canvas keeps scale 1 and pans up so the
+    // tapped input and the control under it stay visible. canvasHeight is the full-screen height
+    // when the window itself was resized by the keyboard (API below 30), else 0.
+    private int keyboardInset;
+    private int fullCanvasHeight;
+    private float lastTapY = Float.NaN;
+    private float lastTouchY = Float.NaN;
 
-    void setKeyboardScale(float scale) {
-        float clamped = Float.isFinite(scale) ? Math.max(0.1f, Math.min(1f, scale)) : 1f;
-        if (keyboardScale == clamped) return;
-        keyboardScale = clamped;
+    /** Inset of the soft keyboard in pixels; 0 when hidden or when a hardware keyboard is in use. */
+    void setKeyboardInset(int inset, int fullHeight) {
+        int next = Math.max(0, inset);
+        int full = next > 0 && fullHeight > getHeight() ? fullHeight : 0;
+        if (next == keyboardInset && full == fullCanvasHeight) return;
+        if (next == 0) lastTapY = Float.NaN;
+        keyboardInset = next;
+        fullCanvasHeight = full;
         invalidate();
     }
 
-    private float keyboardOffsetX() {
-        return getWidth() * (1f - keyboardScale) * 0.5f;
+    private int canvasHeight() {
+        return fullCanvasHeight > 0 ? fullCanvasHeight : getHeight();
+    }
+
+    /** Anchor of the pan, in canvas pixels: the last tap, else the last touch, else the middle. */
+    private float keyboardAnchorY() {
+        if (Float.isFinite(lastTapY)) return lastTapY;
+        if (Float.isFinite(lastTouchY)) return lastTouchY;
+        return canvasHeight() * 0.5f;
+    }
+
+    /** Pan applied to the canvas, in pixels (zero or negative). */
+    float keyboardPanY() {
+        return HudLayout.keyboardPan(canvasHeight(), keyboardInset, keyboardAnchorY());
+    }
+
+    private float touchX(android.view.MotionEvent event) {
+        return InterfaceScale.toLogical(event.getX(), getWidth(), viewportWidth);
+    }
+
+    private float touchY(android.view.MotionEvent event) {
+        return InterfaceScale.toLogical(event.getY() - keyboardPanY(), canvasHeight(), viewportHeight);
+    }
+
+    /** A touch the overlay handled: the tap that opens the keyboard is the pan anchor. Call after mapping it. */
+    private void noteTap(android.view.MotionEvent event) {
+        if (event.getActionMasked() != android.view.MotionEvent.ACTION_DOWN) return;
+        float before = keyboardPanY();
+        lastTapY = lastTouchY = event.getY() - before;
+        if (before != keyboardPanY()) invalidate();
+    }
+
+    /** A touch that went to the game instead of the overlay (y in this view's coordinates). */
+    void noteTouchY(float viewY) {
+        if (Float.isFinite(viewY)) lastTouchY = viewY - keyboardPanY();
     }
 
     public void setCursorListener(CursorListener listener) {
@@ -163,11 +206,16 @@ public final class MtaDxView extends View {
     @Override
     public boolean onTouchEvent(android.view.MotionEvent event) {
         if (cursorListener == null) return false;
-        if (!cursorShown) return onTouchZoneEvent(event);
+        if (!cursorShown) {
+            boolean handled = onTouchZoneEvent(event);
+            if (handled) noteTap(event);
+            return handled;
+        }
 
         switch (event.getActionMasked()) {
             case android.view.MotionEvent.ACTION_DOWN:
                 forwardCursor(0, event);
+                noteTap(event);
                 break;
             case android.view.MotionEvent.ACTION_MOVE:
                 forwardCursor(2, event);
@@ -200,8 +248,8 @@ public final class MtaDxView extends View {
                 && event.getActionMasked() == android.view.MotionEvent.ACTION_SCROLL) {
             float vscroll = event.getAxisValue(android.view.MotionEvent.AXIS_VSCROLL);
             if (vscroll != 0f) {
-                float x = InterfaceScale.toLogical((event.getX() - keyboardOffsetX()) / keyboardScale, getWidth(), viewportWidth);
-                float y = InterfaceScale.toLogical(event.getY() / keyboardScale, getHeight(), viewportHeight);
+                float x = touchX(event);
+                float y = touchY(event);
                 wheelListener.onWheel(vscroll > 0f ? 1 : -1, x, y);
                 return true;
             }
@@ -217,9 +265,7 @@ public final class MtaDxView extends View {
     }
 
     private void forwardCursor(int action, android.view.MotionEvent event) {
-        float x = InterfaceScale.toLogical((event.getX() - keyboardOffsetX()) / keyboardScale, getWidth(), viewportWidth);
-        float y = InterfaceScale.toLogical(event.getY() / keyboardScale, getHeight(), viewportHeight);
-        cursorListener.onCursor(action, x, y);
+        cursorListener.onCursor(action, touchX(event), touchY(event));
     }
 
     // Touch capture zones (addTouchCaptureZone): x, y, width, height of each, in the frame's logical coordinates.
@@ -268,8 +314,8 @@ public final class MtaDxView extends View {
     private boolean onTouchZoneEvent(android.view.MotionEvent event) {
         switch (event.getActionMasked()) {
             case android.view.MotionEvent.ACTION_DOWN: {
-                float x = InterfaceScale.toLogical((event.getX() - keyboardOffsetX()) / keyboardScale, getWidth(), viewportWidth);
-                float y = InterfaceScale.toLogical(event.getY() / keyboardScale, getHeight(), viewportHeight);
+                float x = touchX(event);
+                float y = touchY(event);
                 if (!inTouchZone(x, y)) return false;
                 zoneTouchActive = true;
                 cursorListener.onCursor(ZONE_DOWN, x, y);
@@ -322,10 +368,9 @@ public final class MtaDxView extends View {
         screen.save();
         int clipDepth = 0;
         try {
-            screen.translate(keyboardOffsetX(), 0f);
-            screen.scale(keyboardScale, keyboardScale);
-            if (viewportWidth > 0 && viewportHeight > 0 && getWidth() > 0 && getHeight() > 0)
-                screen.scale((float) getWidth() / viewportWidth, (float) getHeight() / viewportHeight);
+            screen.translate(0f, keyboardPanY());
+            if (viewportWidth > 0 && viewportHeight > 0 && getWidth() > 0 && canvasHeight() > 0)
+                screen.scale((float) getWidth() / viewportWidth, (float) canvasHeight() / viewportHeight);
             for (String line : lines) {
                 try {
                     if (line.startsWith("S ")) {
