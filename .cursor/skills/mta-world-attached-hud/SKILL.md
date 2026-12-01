@@ -60,8 +60,10 @@ Reference: `mta_neon_source` / `neon-open-transport`:
 3. **Read live bone position and project with GTA's own `CSprite::CalcScreenCoors`.**
    - `CPed::GetTransformedBonePosition` (`_ZN4CPed26GetTransformedBonePositionER5RwV3djb`):
      check `rawPed + 0x20` (`m_pRwObject`) and `rawPed + 0x18` (`m_matrix`) are
-     non-null before calling; pass `boneId = 1` (`BONE_PELVIS`), `updateSkinBones = false`,
-     then `z += 0.3f`. Fall back to `ReadBodyPos` if clump/matrix is missing.
+     non-null before calling; pass `boneId = 2` (`BONE_PELVIS`, not `1` which is
+     `BONE_PELVIS1`), `updateSkinBones = false`, guard that the returned bone is
+     within 3 m of `ReadBodyPos(ped)` (in case `RpHAnim` is uninitialized and
+     leaves `(0,0,0)`), then `z += 0.3f`. Fall back to `ReadBodyPos` otherwise.
    - `CSprite::CalcScreenCoors` (`_ZN7CSprite15CalcScreenCoorsERK5RwV3dPS0_PfS4_bb`,
      `0x6e9df8`): uses live `TheCamera + 0xA10` and `RsGlobal.maximumWidth/Height`
      (`RsGlobal` + `0x8` / `+0xC`), eliminating any aspect-ratio, cutout, or

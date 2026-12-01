@@ -6998,6 +6998,8 @@ static void RenderNativePlayerNametags() {
     using FontPrintFn = void (*)(float, float, uint16_t*);
     using FontFlushFn = void (*)();
 
+    using RwStateSetFn = int (*)(int, void*);
+
     struct NativeHudApi {
         bool looked = false;
         bool ready = false;
@@ -7005,6 +7007,7 @@ static void RenderNativePlayerNametags() {
         CalcScreenFn calcScreen = nullptr;
         BonePosFn bonePos = nullptr;
         DrawRectFn drawRect = nullptr;
+        RwStateSetFn rwStateSet = nullptr;
         FontScaleFn setScale = nullptr;
         FontColorFn setColor = nullptr;
         FontColorFn setDropColor = nullptr;
@@ -7029,6 +7032,8 @@ static void RenderNativePlayerNametags() {
                 dlsym(lib, "_ZN4CPed26GetTransformedBonePositionER5RwV3djb"));
             api.drawRect = reinterpret_cast<DrawRectFn>(
                 dlsym(lib, "_ZN9CSprite2d8DrawRectERK5CRectRK5CRGBA"));
+            api.rwStateSet = reinterpret_cast<RwStateSetFn>(
+                dlsym(lib, "_Z16RwRenderStateSet13RwRenderStatePv"));
             api.setScale = reinterpret_cast<FontScaleFn>(dlsym(lib, "_ZN5CFont8SetScaleEf"));
             api.setColor = reinterpret_cast<FontColorFn>(dlsym(lib, "_ZN5CFont8SetColorE5CRGBA"));
             api.setDropColor = reinterpret_cast<FontColorFn>(dlsym(lib, "_ZN5CFont12SetDropColorE5CRGBA"));
@@ -7070,28 +7075,42 @@ static void RenderNativePlayerNametags() {
     std::vector<VisibleTag> visible;
     visible.reserve(entries.size());
 
+    static int diagSamples = 0;
     for (const NametagEntry& entry : entries) {
         auto bodyIt = g_remoteBodies.find(entry.id);
         if (bodyIt == g_remoteBodies.end() || !bodyIt->second.ped || IsPlaceableVtable(bodyIt->second.ped))
             continue;
         void* ped = bodyIt->second.ped;
-        RwV3d worldPos{0.f, 0.f, 0.f};
+        RwV3d bodyPos{0.f, 0.f, 0.f};
+        float h = 0.f;
+        if (!ReadBodyPos(ped, bodyPos.x, bodyPos.y, bodyPos.z, h)) continue;
+
+        RwV3d worldPos = bodyPos;
         const auto* rawPed = static_cast<const unsigned char*>(ped);
-        bool havePos = false;
         if (api.bonePos && *reinterpret_cast<void* const*>(rawPed + 0x20) &&
             *reinterpret_cast<void* const*>(rawPed + 0x18)) {
             // Desktop CNametags.cpp:244: pPlayer->GetBonePosition(BONE_PELVIS, vecPosition)
-            api.bonePos(ped, worldPos, 1 /* BONE_PELVIS */, false);
-            havePos = std::isfinite(worldPos.x) && std::isfinite(worldPos.y) && std::isfinite(worldPos.z);
-        }
-        if (!havePos) {
-            float h = 0.f;
-            if (!ReadBodyPos(ped, worldPos.x, worldPos.y, worldPos.z, h)) continue;
+            // BONE_PELVIS = 2 in GTA SA / MTA (BONE_PELVIS1 = 1). Guard against uninitialized
+            // RpHAnim returning origin by requiring the bone to be within 3m of the ped body.
+            RwV3d bone{0.f, 0.f, 0.f};
+            api.bonePos(ped, bone, 2 /* BONE_PELVIS */, false);
+            const float dx = bone.x - bodyPos.x, dy = bone.y - bodyPos.y, dz = bone.z - bodyPos.z;
+            if (std::isfinite(dx) && std::isfinite(dy) && std::isfinite(dz) &&
+                dx * dx + dy * dy + dz * dz < 9.0f) {
+                worldPos = bone;
+            }
         }
         worldPos.z += 0.3f;  // CNametags.cpp:248
 
         RwV3d screenPos{0.f, 0.f, 0.f};
         api.calcScreen(&worldPos, &screenPos, nullptr, nullptr, false, false);
+        if (diagSamples < 3) {
+            ++diagSamples;
+            ENGINE_LOGI("DIAG nametags sample id=%u nick=%s res=%.0fx%.0f world=(%.1f,%.1f,%.1f) screen=(%.1f,%.1f,%.2f)",
+                        entry.id, entry.text.c_str(), fResW, fResH,
+                        worldPos.x, worldPos.y, worldPos.z,
+                        screenPos.x, screenPos.y, screenPos.z);
+        }
         if (!(screenPos.z > 0.1f) || screenPos.z >= kDefaultViewRange) continue;
         if (screenPos.x <= -50.0f || screenPos.x >= fResW + 50.0f ||
             screenPos.y <= -50.0f || screenPos.y >= fResH + 50.0f) continue;
@@ -7099,6 +7118,15 @@ static void RenderNativePlayerNametags() {
         visible.push_back({&entry, screenPos.x, screenPos.y, screenPos.z});
     }
     if (visible.empty()) return;
+
+    if (api.rwStateSet) {
+        // Ensure standard 2D RenderWare states (Render2dStuff 0x4d89a8-0x4d89f8).
+        api.rwStateSet(6, nullptr);                         // ZTESTENABLE = false
+        api.rwStateSet(8, nullptr);                         // ZWRITEENABLE = false
+        api.rwStateSet(12, reinterpret_cast<void*>(1));     // VERTEXALPHAENABLE = true
+        api.rwStateSet(10, reinterpret_cast<void*>(5));     // SRCBLEND = SRCALPHA
+        api.rwStateSet(11, reinterpret_cast<void*>(6));     // DESTBLEND = INVSRCALPHA
+    }
 
     std::sort(visible.begin(), visible.end(), [](const VisibleTag& a, const VisibleTag& b) {
         return a.dist > b.dist;  // CNametags::CompareNametagDistance (far to near)
@@ -7200,8 +7228,8 @@ static void RenderNativePlayerNametags() {
 }
 
 static void HudDrawHook() {
-    if (g_originalHudDraw) g_originalHudDraw();
     RenderNativePlayerNametags();
+    if (g_originalHudDraw) g_originalHudDraw();
 }
 
 static void ProcessCarGenerators() {
