@@ -1552,13 +1552,16 @@ void NeonJoinClient::Pulse() {
                 d.Fail("transport dropped after join", DisconnectMessages::ConnectionLost());
                 break;
             }
-            // Flush queued shots before pure sync publishes the post-shot reserve.
-            // CGame::Packet_Bulletsync checks total ammo even for the final round.
-            if (d.SendBulletSync()) {
+            {
                 const auto localWeapon = WorldRPG::Game::CopyLocalWeapon();
+                // Send weapon switch before queued shots so the server knows the active
+                // slot before PLAYER_BULLETSYNC arrives; keep pure sync after bullets so
+                // CGame::Packet_Bulletsync still sees total ammo for the final round.
                 d.SendWeaponSwitch(localWeapon);
-                d.SendPureSync(localWeapon);
-                d.SendKeySync(localWeapon);
+                if (d.SendBulletSync()) {
+                    d.SendPureSync(localWeapon);
+                    d.SendKeySync(localWeapon);
+                }
             }
             d.SendPedSync();
             d.SendUnoccupiedVehicleSync();

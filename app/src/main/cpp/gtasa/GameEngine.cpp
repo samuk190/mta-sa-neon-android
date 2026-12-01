@@ -3533,14 +3533,41 @@ static void SavePedInventory(uint32_t id, const RemoteBody& body) {
     if (ReadPedInventory(body.ped, state)) PedQueries::StreamOut(id, state);
 }
 
-// CWeaponInfo for the standard skill, or null.
-static const unsigned char* WeaponInfoOf(int type) {
+// CWeaponInfo for the given skill (0=poor, 1=std, 2=pro, 3=cop), or null.
+// libGTASA 2.10 arm64: CPed::GetWeaponSkill(eWeaponType) at 0x59be58 returns
+// the ped's live skill (0..2 for weapons 22..32, 1 otherwise).
+static std::array<std::atomic<int8_t>, 47> g_localWeaponSkill{};
+
+static int LocalWeaponSkill(void* ped, int type) {
+    if (type < 0 || type > 46) return 1;
+    if (!ped) {
+        const int cached = g_localWeaponSkill[static_cast<size_t>(type)].load(std::memory_order_relaxed);
+        return cached > 0 ? cached - 1 : 1;
+    }
+    using SkillFn = int8_t (*)(void*, int);
+    static SkillFn fn = nullptr;
+    static bool looked = false;
+    if (!looked) {
+        looked = true;
+        if (void* lib = dlopen("libGTASA.so", RTLD_NOLOAD | RTLD_GLOBAL))
+            fn = reinterpret_cast<SkillFn>(dlsym(lib, "_ZN4CPed14GetWeaponSkillE11eWeaponType"));
+    }
+    if (!fn) return 1;
+    const int skill = std::clamp(static_cast<int>(fn(ped, type)), 0, 3);
+    g_localWeaponSkill[static_cast<size_t>(type)].store(static_cast<int8_t>(skill + 1), std::memory_order_relaxed);
+    return skill;
+}
+
+static const unsigned char* WeaponInfoOf(int type, int skill = 1) {
     auto& f = PedRpc();
     if (!f.weaponInfo || type < 0 || type > 46) return nullptr;
-    return static_cast<const unsigned char*>(f.weaponInfo(type, 1));
+    return static_cast<const unsigned char*>(f.weaponInfo(type, std::clamp(skill, 0, 3)));
 }
 float NativeWeaponRange(int type) {
-    const auto* info = WeaponInfoOf(type);
+    if (type < 0 || type > 46) return 0.f;
+    const int cached = g_localWeaponSkill[static_cast<size_t>(type)].load(std::memory_order_relaxed);
+    const int skill = cached > 0 ? cached - 1 : 1;
+    const auto* info = WeaponInfoOf(type, skill);
     // FireInstantHit (0x7018b0) reads CWeaponInfo::m_fWeaponRange.
     return info ? *reinterpret_cast<const float*>(info + 0x08) : 0.f;
 }
@@ -3621,7 +3648,7 @@ static void SampleLocalWeapon(void* ped, Vec3 position, float heading) {
         // crosshair ray if aiming, or ped heading when firing from the hip.
         // FireInstantHit (0x701624 / 0x7018b0) reads CWeaponInfo range at +0x8;
         // CTaskSimpleUseGun::FireGun (0x5dfd7c-0x5dfd88) loads the offset at +0x24.
-        const auto* info = WeaponInfoOf(weapon.type);
+        const auto* info = WeaponInfoOf(weapon.type, LocalWeaponSkill(ped, weapon.type));
         Vector muzzle{position.x, position.y, position.z + 0.7f};
         float range = 1.f;
         if (info) {
@@ -6795,6 +6822,29 @@ static std::atomic<bool> g_serverSessionRequested{false};
 static void (*g_originalDoGameState)() = nullptr;
 static bool BeginServerSessionOnGameThread();
 
+static void RefreshRemoteBodyPoses() {
+    if (g_remoteBodies.empty()) return;
+    struct Sample { uint32_t id; float x, y, z, h; };
+    std::vector<Sample> samples;
+    samples.reserve(g_remoteBodies.size());
+    for (const auto& [id, body] : g_remoteBodies) {
+        if (!body.ped || IsPlaceableVtable(body.ped)) continue;
+        float x = 0.f, y = 0.f, z = 0.f, h = 0.f;
+        if (ReadBodyPos(body.ped, x, y, z, h)) samples.push_back({id, x, y, z, h});
+    }
+    if (samples.empty()) return;
+    std::lock_guard<std::mutex> lock(g_remoteMutex);
+    for (const auto& s : samples) {
+        auto it = g_remotePeds.find(s.id);
+        if (it == g_remotePeds.end()) continue;
+        it->second.shownX = s.x;
+        it->second.shownY = s.y;
+        it->second.shownZ = s.z;
+        it->second.shownH = s.h;
+        it->second.shown = true;
+    }
+}
+
 static void ServerSessionGameState() {
     // Desktop CCore::DoPreFramePulse / DoPostFramePulse (CCore.cpp 2743-2759,
     // 2886-2893) runs game and connect work on the game frame. Android's
@@ -6804,6 +6854,12 @@ static void ServerSessionGameState() {
     // CTouchInterface::CreateAll -> Menu_SwitchOffToGame -> BeginServerSession
     // ran on mta-net while MainThread also wrote the queue (RenderQueue faults).
     if (g_originalDoGameState) g_originalDoGameState();
+    // Sample TheCamera.m_mViewMatrix (+0xA10) and live remote ped body poses
+    // right after Idle finishes CCamera::Process + RwCameraBeginUpdate + physics,
+    // so AppendPlayerNametags and getScreenFromWorldPosition project with the
+    // rendered frame's camera matrix and post-physics ped positions (not Frame N-1).
+    SampleCameraViewMatrix();
+    RefreshRemoteBodyPoses();
     if (g_serverSessionRequested.load(std::memory_order_acquire)) {
         static bool announced = false;
         if (!announced) {
@@ -8155,7 +8211,11 @@ void NoteLocalShot(int weapon, const float* start, const float* end, const Comba
     if (!PlayerWeaponSync::SetAimLine(ray, {shot.sx, shot.sy, shot.sz}, {shot.ex, shot.ey, shot.ez})) return;
     // CClientGame::BulletFire / multiplayer_shotsync.cpp:1585-1593, 1670-1684.
     // FireInstantHit 0x7018b0 reads CWeaponInfo::m_fWeaponRange at +0x08.
-    const float range = NativeWeaponRange(weapon);
+    // Query the local ped's live weapon skill so Poor-skill shots (e.g. MP5 40m
+    // vs Std 45m) are not sent past server CGame::Packet_Bulletsync rangeSq * 1.1.
+    void* localPed = g_findPlayer ? g_findPlayer(0) : nullptr;
+    const auto* info = WeaponInfoOf(weapon, LocalWeaponSkill(localPed, weapon));
+    const float range = info ? *reinterpret_cast<const float*>(info + 0x08) : 0.f;
     if (range > 0.f && std::hypot(shot.ex - shot.sx, shot.ey - shot.sy, shot.ez - shot.sz) > range) {
         shot.ex = shot.sx + ray.direction.x * range;
         shot.ey = shot.sy + ray.direction.y * range;
