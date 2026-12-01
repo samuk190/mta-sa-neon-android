@@ -8,6 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed — desktop/Android parity audit, first batch (`docs/DESKTOP_VS_ANDROID_INVESTIGATION.md`)
+
+- **`ENTITY_ADD` Lua argument type IDs (`shared/entity/EntityAddCore.cpp`)**: `LUA_TTABLEREF` is `9` and `LUA_TSTRING_LONG` is `10` on desktop (`CLuaArgument.h:25-26`); Android had them swapped, which misaligned any custom data holding a table ref or long string. Strings longer than 512 bytes are now kept instead of discarded (up to 65535).
+- **Weapon property names (`shared/LuaWeaponApi.cpp`, `gtasa/WorldNativeHooks.cpp`)**: `firing_speed` and `required_skill_level` now reach `CWeaponInfo` (they were sent under names the native setter did not check). `speed` and `req_stat_level` are accepted on read.
+- **Ped fighting style (`gtasa/WorldNativeHooks.cpp`)**: `NativeSetPedFightingStyle` ORs `0x20` into `m_nAllowedAttackMoves` as desktop `CPedSA::SetFightingStyle` does, instead of zeroing it.
+- **`Matrix` rotation (`shared/LuaOopApi.cpp`)**: `Matrix:setRotation` / `Matrix(..., rot)` use the desktop `CMatrix::SetRotation` convention and `Matrix:getRotation` inverts it.
+- **`load()` sandbox (`shared/LuaVmSet.cpp`, `shared/LuaResourceApi.cpp`)**: Lua 5.3 chunks inherit the caller's `_ENV` instead of falling back to shared `_G`. `load()` accepts the `mode` and `env` arguments and rejects binary chunks when mode is `t`.
+
+Not yet done from the audit: `SET_CONTROL_STATE` local-ped check, headless restore, world shaders, camera and vehicle-damage sync, `SYNC_SETTINGS`, and the remaining sections. Not built or run on a device.
+
 ### Fixed — the on-screen keyboard no longer shrinks the whole DX screen
 
 With a DX input focused (the World RPG login), the Android keyboard scaled the whole DX canvas to `(height - inset) / height`, which is 0.25-0.50 in landscape. Below API 30, `SOFT_INPUT_ADJUST_RESIZE` also squashed the canvas vertically. `guiGetScreenSize` never changed, so scripts could not react.

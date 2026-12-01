@@ -1479,7 +1479,8 @@ bool NativeSetPedFightingStyle(uint32_t id, uint8_t style) {
         auto* bytes = static_cast<uint8_t*>(ped);
         if ((bytes[kEntityTypeOff] & 0x07u) != 3u) return true;
         bytes[kPedFightingStyleOff] = style;
-        bytes[kPedFightingMovesOff] = 0u;
+        // Desktop CPedSA::SetFightingStyle(style, styleExtra = 6) ORs (1 << (styleExtra - 1)) = 0x20.
+        bytes[kPedFightingMovesOff] |= 0x20u;
         return true;
     });
     return true;
@@ -2637,7 +2638,7 @@ bool NativeSetWeaponProperty(int weaponId, int skill, const char* property, doub
             writeF32(0x24, a);
             writeF32(0x28, b);
             writeF32(0x2C, c);
-        } else if (prop == "req_stat_level") {
+        } else if (prop == "req_stat_level" || prop == "required_skill_level") {
             const int32_t v = static_cast<int32_t>(a);
             std::memcpy(info + 0x34, &v, sizeof(v));
         } else if (prop == "accuracy") writeF32(0x38, a);
@@ -2649,7 +2650,7 @@ bool NativeSetWeaponProperty(int weaponId, int skill, const char* property, doub
         else if (prop == "anim2_loop_stop") writeF32(0x50, a);
         else if (prop == "anim2_loop_bullet_fire") writeF32(0x54, a);
         else if (prop == "anim_breakout_time") writeF32(0x58, a);
-        else if (prop == "speed") writeF32(0x5C, a);
+        else if (prop == "speed" || prop == "firing_speed") writeF32(0x5C, a);
         else if (prop == "radius") writeF32(0x60, a);
         else if (prop == "life_span") writeF32(0x64, a);
         else if (prop == "spread") writeF32(0x68, a);

@@ -325,14 +325,20 @@ local Matrix = {}
 local MatrixMT = {}
 
 local function setRotationDeg(m, rx, ry, rz)
+    -- Desktop Shared/sdk/CMatrix.h:253-279 SetRotation (preserves per-axis scale)
+    local sxScale = m._r and m._r:getLength() or 1
+    local syScale = m._f and m._f:getLength() or 1
+    local szScale = m._u and m._u:getLength() or 1
+    if sxScale == 0 then sxScale = 1 end
+    if syScale == 0 then syScale = 1 end
+    if szScale == 0 then szScale = 1 end
     local radX, radY, radZ = math_rad(rx or 0), math_rad(ry or 0), math_rad(rz or 0)
-    local sx, cx = math_sin(radX), math_cos(radX)
-    local sy, cy = math_sin(radY), math_cos(radY)
-    local sz, cz = math_sin(radZ), math_cos(radZ)
-    -- Desktop CMatrix::SetRotation (ZXY GTA convention)
-    m._r = newVector3(cz * cy - sz * sx * sy, cy * sz + cz * sx * sy, -cx * sy)
-    m._f = newVector3(-cx * sz, cz * cx, sx)
-    m._u = newVector3(cz * sy + cy * sz * sx, sz * sy - cz * cy * sx, cx * cy)
+    local cx, sx = math_cos(-radX), math_sin(-radX)
+    local cy, sy = math_cos(-radY), math_sin(-radY)
+    local cz, sz = math_cos(radZ), math_sin(radZ)
+    m._r = newVector3((cy * cz) * sxScale, (cy * sz) * sxScale, sy * sxScale)
+    m._f = newVector3((sx * sy * cz - cx * sz) * syScale, (sx * sy * sz + cx * cz) * syScale, (-sx * cy) * syScale)
+    m._u = newVector3((-(cx * sy * cz + sx * sz)) * szScale, (cz * sx - cx * sy * sz) * szScale, (cx * cy) * szScale)
 end
 
 local function newMatrix(a, b)
@@ -397,12 +403,19 @@ function Matrix:setUp(v, y, z)
     return true
 end
 function Matrix:getRotation()
-    local fz = self._f._z
-    if fz > 1 then fz = 1 elseif fz < -1 then fz = -1 end
-    local rx = math_deg(math_asin(fz))
-    local ry = math_deg(-math_atan2(self._r._z, self._u._z))
-    local rz = math_deg(-math_atan2(self._f._x, self._f._y))
-    return newVector3(rx, ry, rz)
+    -- Desktop Shared/sdk/CMatrix.h:221-249 GetRotationMatrix + GetRotation
+    local rxScale, ryScale, rzScale = self._r:getLength(), self._f:getLength(), self._u:getLength()
+    if rxScale == 0 then rxScale = 1 end
+    if ryScale == 0 then ryScale = 1 end
+    if rzScale == 0 then rzScale = 1 end
+    local r = newVector3(self._r._x / rxScale, self._r._y / rxScale, self._r._z / rxScale)
+    local f = newVector3(self._f._x / ryScale, self._f._y / ryScale, self._f._z / ryScale)
+    local u = newVector3(self._u._x / rzScale, self._u._y / rzScale, self._u._z / rzScale)
+    local rotY = math_atan2(r._z, math_sqrt(r._x * r._x + r._y * r._y))
+    local rotZ = math_atan2(r._y, r._x)
+    local sZ, cZ = -math_sin(rotZ), math_cos(rotZ)
+    local rotX = math_atan2(u._x * sZ + u._y * cZ, f._x * sZ + f._y * cZ)
+    return newVector3(math_deg(-rotX), math_deg(-rotY), math_deg(rotZ))
 end
 function Matrix:setRotation(v, y, z)
     local rot = isVec(v, "Vector3") and v or newVector3(v, y, z)

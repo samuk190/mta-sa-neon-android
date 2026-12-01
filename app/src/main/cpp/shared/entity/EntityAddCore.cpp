@@ -46,13 +46,13 @@ bool SkipLuaBody(Net::BitStreamReader& reader, uint8_t kind, int depth) {
         uint32_t integer = 0;
         return ReadCompressed(reader, 4, integer);
     }
-    if (kind == 4 || kind == 9) {
+    if (kind == 4 || kind == 10) {
         uint32_t length = 0;
         const int width = kind == 4 ? 2 : 4;
         if (!ReadCompressed(reader, width, length) || length > 1024 * 1024) return false;
         // Desktop CLuaArgument::ReadFromBitStream (CLuaArgument.cpp:587-610):
-        // LUA_TSTRING_LONG (kind 9) byte-aligns before the string payload.
-        if (kind == 9 && length > 0) reader.AlignReadToByteBoundary();
+        // LUA_TSTRING_LONG (kind 10) byte-aligns before the string payload.
+        if (kind == 10 && length > 0) reader.AlignReadToByteBoundary();
         return SkipBytes(reader, length);
     }
     if (kind == 5) {
@@ -65,7 +65,8 @@ bool SkipLuaBody(Net::BitStreamReader& reader, uint8_t kind, int depth) {
         uint32_t id = 0;
         return ReadElementId(reader, id);
     }
-    if (kind == 10) {
+    // Desktop CLuaArgument.h:25: LUA_TTABLEREF = 9.
+    if (kind == 9) {
         uint32_t ref = 0;
         return ReadCompressed(reader, 4, ref);
     }
@@ -137,13 +138,13 @@ bool ReadLuaValue(Net::BitStreamReader& reader, Datum& out) {
         out.value = static_cast<int32_t>(integer);
         return true;
     }
-    if (kind == 4 || kind == 9) {
+    if (kind == 4 || kind == 10) {
         uint32_t length = 0;
         const int width = kind == 4 ? 2 : 4;
         const uint32_t maxLen = kind == 4 ? 65535u : 1024u * 1024u;
         if (!ReadCompressed(reader, width, length) || length > maxLen) LUA_FAIL();
-        if (kind == 9 && length > 0) reader.AlignReadToByteBoundary();
-        if (length > 512) {
+        if (kind == 10 && length > 0) reader.AlignReadToByteBoundary();
+        if (length > 65535u) {
             out.number = false;
             out.text.clear();
             return SkipBytes(reader, length);

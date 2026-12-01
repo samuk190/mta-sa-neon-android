@@ -124,7 +124,7 @@ bool PushProperty(lua_State* L, const WStat& stat, const char* property) {
     else if (std::strcmp(property, "target_range") == 0) pushFloat(stat.target_range);
     else if (std::strcmp(property, "accuracy") == 0) pushFloat(stat.accuracy);
     else if (std::strcmp(property, "life_span") == 0) pushFloat(stat.life_span);
-    else if (std::strcmp(property, "firing_speed") == 0) pushFloat(stat.firing_speed);
+    else if (std::strcmp(property, "firing_speed") == 0 || std::strcmp(property, "speed") == 0) pushFloat(stat.firing_speed);
     else if (std::strcmp(property, "spread") == 0) pushFloat(stat.spread);
     else if (std::strcmp(property, "move_speed") == 0) pushFloat(stat.move_speed);
     else if (std::strcmp(property, "anim_loop_start") == 0) pushFloat(stat.anim_loop_start);
@@ -144,7 +144,7 @@ bool PushProperty(lua_State* L, const WStat& stat, const char* property) {
     else if (std::strcmp(property, "model2") == 0) pushInt(stat.model2);
     else if (std::strcmp(property, "weapon_slot") == 0) pushInt(stat.weapon_slot);
     else if (std::strcmp(property, "skill_level") == 0) pushInt(stat.skill_level);
-    else if (std::strcmp(property, "required_skill_level") == 0) pushInt(stat.required_skill_level);
+    else if (std::strcmp(property, "required_skill_level") == 0 || std::strcmp(property, "req_stat_level") == 0) pushInt(stat.required_skill_level);
     else if (std::strcmp(property, "aim_offset") == 0) pushInt(stat.aim_offset);
     else if (std::strcmp(property, "default_combo") == 0) pushInt(stat.default_combo);
     else if (std::strcmp(property, "combos_available") == 0) pushInt(stat.combos_available);

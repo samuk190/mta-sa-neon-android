@@ -1,6 +1,7 @@
 #include "LuaVmSet.h"
 
 #include <cstdint>
+#include <cstring>
 #include <unordered_map>
 
 extern "C" {
@@ -206,7 +207,23 @@ void Copy(lua_State* from, int idx, lua_State* to) {
 }
 
 int LoadScriptChunk(lua_State* L, const char* buf, size_t len, const char* name) {
-    if (!Is51(L)) return luaL_loadbufferx(L, buf, len, name, "t");
+    if (!Is51(L)) {
+        const int status = luaL_loadbufferx(L, buf, len, name, "t");
+        if (status != LUA_OK) return status;
+        // Inherit the calling Lua function's _ENV upvalue so load()/loadstring()
+        // inside a sandboxed resource does not escape into global _G.
+        lua_Debug ar{};
+        if (lua_getstack(L, 1, &ar) && lua_getinfo(L, "f", &ar)) {
+            const char* upName = lua_getupvalue(L, -1, 1);
+            if (upName && std::strcmp(upName, "_ENV") == 0 && lua_istable(L, -1)) {
+                lua_setupvalue(L, -3, 1);
+            } else if (upName) {
+                lua_pop(L, 1);
+            }
+            lua_pop(L, 1);
+        }
+        return LUA_OK;
+    }
     // Compiled chunks (0x1B, or 0x1C encrypted) pass through netc first, as
     // on desktop; Lua 5.1 does not verify bytecode, so none loads without it.
     const unsigned char first = len > 0 ? static_cast<unsigned char>(buf[0]) : 0;

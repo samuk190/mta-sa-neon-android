@@ -336,11 +336,20 @@ int l_call(lua_State* L) {
 }
 
 // CLuaResourceDefs.cpp:470-548.
-// func, err load ( callbackFunction or string [, string name ] )
+// func, err load ( callbackFunction or string [, string name [, string mode [, table env ]]] )
 int l_load(lua_State* L) {
     std::string name = "=(load)";
     if (lua_gettop(L) >= 2 && lua_isstring(L, 2)) {
         name = lua_tostring(L, 2);
+    }
+    if (lua_gettop(L) >= 3 && lua_isstring(L, 3)) {
+        const char* mode = lua_tostring(L, 3);
+        // Binary bytecode is disallowed unless passed through netc in LoadScriptChunk.
+        if (mode && std::strchr(mode, 'b') && !std::strchr(mode, 't')) {
+            lua_pushnil(L);
+            lua_pushstring(L, "attempt to load a binary chunk (mode is 't')");
+            return 2;
+        }
     }
     std::string code;
     if (lua_isstring(L, 1)) {
@@ -387,6 +396,11 @@ int l_load(lua_State* L) {
         lua_pushnil(L);
         lua_insert(L, -2);
         return 2;
+    }
+    if (lua_gettop(L) >= 4 && lua_istable(L, 4)) {
+        lua_pushvalue(L, 4);
+        if (Vms::Is51(L)) neon_lua51_setfenv(L, -2);
+        else lua_setupvalue(L, -2, 1);
     }
     return 1;
 }
