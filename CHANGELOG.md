@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added — VOIP push-to-talk (`Z`) and server-defined mobile shortcut keys (`setMobileShortcutKeys`)
+
+- **VOIP push-to-talk (`EngineHostActivity.java`)**: `VoiceRuntime`, `VoiceCodecStub` (Speex), `VoiceAudioEngine`, and `PACKET_ID_VOICE_DATA` (71) were already implemented, but `setVoiceTransmitActive` was never wired to any button or key and `RECORD_AUDIO` was never requested at runtime. On desktop MTA, `Z` is bound to built-in `voiceptt` (not Lua `bindKey`). Now, when the server has `<voice>1</voice>`, `Z` appears in the `>>` shortcut bar as a hold-to-talk button (green highlight while transmitting), requests `RECORD_AUDIO` on first press if needed, and hardware keyboard `Z` also drives `setVoiceTransmitActive`.
+- **Server-controlled shortcut bar (`LuaKeyBindApi.cpp`, `EngineHostActivity.java`)**: new Android-only Lua function `setMobileShortcutKeys(keys)` lets a server specify the exact list of keys shown in the `>>` shortcut bar, in order (passing `false`/`nil` restores the automatic bound-key list). Mouse keys (`mouse1..5`, `mouse_wheel_up/down`) are now filtered out of the automatic touch shortcut list.
+
 ### Fixed — login camera and Lua pulse stalled at 2 FPS (500 ms per frame) waiting on GTA's game thread
 
 Device `DIAG pump` / `DIAG timer` logs on the login screen showed `total=466–503 ms` with only `cpu=18–22 ms`: 95% of each `mta-net` pulse was blocked in `GameTasks::Run` / `GameTasks::RunQuery` waiting for GTA's 33.3 ms frames (`timers=330–367 ms` from `worldrpg_map_ruas_ls` calling 8× `engineImportTXD` in a loop plus `vehicle_labels` and `drift_smoke` calling `getElementsWithinRange`; `misc=46 ms` from `PulseSpatial`; `render=69 ms`). Because `login_camera.lua` moves the camera in `onClientPreRender`, a 500 ms pulse updated the camera at 2 FPS.

@@ -91,10 +91,14 @@ std::vector<KeyEvent> g_queue;
 // Copy of the bound key names for the UI thread (KeyBindsBoundKeys).
 // Kept split between VM binds, server command binds, and server function binds so KeyBindsServerReset
 // can clear server keys from any thread without touching VM-only containers.
+// When a server calls setMobileShortcutKeys({...}), g_shortcutOverrideSet is true and the Android
+// shortcut bar shows only those keys in the order given (prefixed with '@' on the wire to Java).
 std::mutex g_boundMutex;
 std::vector<const char*> g_vmBoundKeys;
 std::vector<const char*> g_serverCmdBoundKeys;
 std::vector<const char*> g_serverFuncBoundKeys;
+bool g_shortcutOverrideSet = false;
+std::vector<const char*> g_shortcutOverrideKeys;
 std::string g_boundKeys;
 
 // Server-owned function binds (CInputRPCs::BindKey adds CClientGame::StaticProcessServerKeyBind and
@@ -109,9 +113,23 @@ std::vector<ServerBind> g_serverBinds;
 std::vector<ServerKeyEvent> g_serverEvents;
 std::atomic<bool> g_pendingServerCommandReset{false};
 
+bool IsMouseKey(const char* key) {
+    return key && std::strncmp(key, "mouse", 5) == 0;
+}
+
 void RebuildBoundKeysLocked() {
     std::string out;
+    if (g_shortcutOverrideSet) {
+        out.push_back('@');
+        for (const char* key : g_shortcutOverrideKeys) {
+            if (out.size() > 1) out.push_back('|');
+            out += key;
+        }
+        g_boundKeys = std::move(out);
+        return;
+    }
     for (const char* key : kKeys) {
+        if (IsMouseKey(key)) continue;
         const bool bound =
             std::find(g_vmBoundKeys.begin(), g_vmBoundKeys.end(), key) != g_vmBoundKeys.end() ||
             std::find(g_serverCmdBoundKeys.begin(), g_serverCmdBoundKeys.end(), key) != g_serverCmdBoundKeys.end() ||
@@ -509,6 +527,42 @@ int GetKeyBoundToCommand(lua_State* L) {
     return 1;
 }
 
+// Android-only extension (no desktop counterpart): setMobileShortcutKeys({"e", "f", "i", "z"})
+// lets a server choose the exact keys shown in the Android ">>" shortcut bar, in order.
+// Passing false or nil restores the automatic list of bound keys.
+int SetMobileShortcutKeys(lua_State* L) {
+    if (lua_isnoneornil(L, 1) || (lua_isboolean(L, 1) && !lua_toboolean(L, 1))) {
+        std::lock_guard<std::mutex> lock(g_boundMutex);
+        g_shortcutOverrideSet = false;
+        g_shortcutOverrideKeys.clear();
+        RebuildBoundKeysLocked();
+        lua_pushboolean(L, 1);
+        return 1;
+    }
+    if (!lua_istable(L, 1)) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    std::vector<const char*> chosen;
+    const size_t n = lua_rawlen(L, 1);
+    for (size_t i = 1; i <= n; ++i) {
+        lua_rawgeti(L, 1, static_cast<int>(i));
+        const char* raw = lua_isstring(L, -1) ? lua_tostring(L, -1) : nullptr;
+        const char* entry = raw ? Find(kKeys, raw) : nullptr;
+        lua_pop(L, 1);
+        if (!entry || IsMouseKey(entry)) continue;
+        if (std::find(chosen.begin(), chosen.end(), entry) == chosen.end()) chosen.push_back(entry);
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_boundMutex);
+        g_shortcutOverrideSet = true;
+        g_shortcutOverrideKeys = std::move(chosen);
+        RebuildBoundKeysLocked();
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
 }  // namespace
 
 void KeyBindsDropResource(lua_State* L, const std::string& owner, uint16_t netId, uint32_t generation) {
@@ -676,6 +730,8 @@ void KeyBindsServerReset() {
         std::lock_guard<std::mutex> lock(g_boundMutex);
         g_serverFuncBoundKeys.clear();
         g_serverCmdBoundKeys.clear();
+        g_shortcutOverrideSet = false;
+        g_shortcutOverrideKeys.clear();
         RebuildBoundKeysLocked();
     }
 }
@@ -707,6 +763,7 @@ void InstallKeyBindLua(lua_State* L) {
         {"getKeyBoundToFunction", GetKeyBoundToFunction},
         {"getCommandsBoundToKey", GetCommandsBoundToKey},
         {"getKeyBoundToCommand", GetKeyBoundToCommand},
+        {"setMobileShortcutKeys", SetMobileShortcutKeys},
     };
     for (const auto& bind : binds) {
         lua_pushcfunction(L, bind.fn);

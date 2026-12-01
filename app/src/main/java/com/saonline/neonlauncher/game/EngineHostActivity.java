@@ -1,5 +1,7 @@
 package com.saonline.neonlauncher.game;
 
+import android.Manifest;
+import android.content.pm.PackageManager;
 import android.media.AudioAttributes;
 import android.media.MediaPlayer;
 import android.content.Context;
@@ -37,6 +39,7 @@ import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
+import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 
 import com.saonline.neonlauncher.BuildConfig;
@@ -243,6 +246,9 @@ public final class EngineHostActivity extends GTASA {
     private native void nativeVoiceSetTransmit(boolean active);
     private native void nativeVoiceMicPcm(short[] samples, int count);
     private VoiceAudioEngine voiceAudioEngine;
+    private volatile boolean voiceEnabled;
+    private boolean voiceButtonHeld;
+    private static final int REQ_RECORD_AUDIO = 4201;
     private native void nativeBrowserLoadingStart(int id, String url, boolean isMainFrame);
     private native void nativeBrowserDocumentReady(int id, String url, String title, boolean canBack, boolean canForward);
     private native void nativeBrowserLoadingFailed(int id, String url, int errorCode, String description);
@@ -411,7 +417,8 @@ public final class EngineHostActivity extends GTASA {
     public void onPause() {
         foreground = false;
         releaseHardwareInput();
-        if (voiceAudioEngine != null) voiceAudioEngine.setCaptureActive(false);
+        voiceButtonHeld = false;
+        setVoiceTransmitActive(false);
         super.onPause();
     }
 
@@ -807,6 +814,39 @@ public final class EngineHostActivity extends GTASA {
         return button;
     }
 
+    private boolean ensureRecordAudioPermission() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED) {
+            return true;
+        }
+        ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.RECORD_AUDIO}, REQ_RECORD_AUDIO);
+        return false;
+    }
+
+    private GradientDrawable voiceActiveBackground() {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xDD236044);
+        bg.setCornerRadius(dp(6));
+        bg.setStroke(dp(1), 0xFF79D69F);
+        return bg;
+    }
+
+    private void setVoiceButtonPressed(Button button, boolean down) {
+        if (down) {
+            if (!ensureRecordAudioPermission()) return;
+            voiceButtonHeld = true;
+            setVoiceTransmitActive(true);
+            nativeKeyEvent("z", true);
+            button.setBackground(voiceActiveBackground());
+            return;
+        }
+        if (!voiceButtonHeld) return;
+        voiceButtonHeld = false;
+        setVoiceTransmitActive(false);
+        nativeKeyEvent("z", false);
+        button.setBackground(hudButtonBackground());
+    }
+
     private void openKeyList() {
         if (keysRow == null || keysPanel == null) return;
         keysRow.removeAllViews();
@@ -814,7 +854,24 @@ public final class EngineHostActivity extends GTASA {
         close.setOnClickListener(v -> closeKeyList());
         keysRow.addView(close);
         String bound = nativeBoundKeys();
-        if (bound == null || bound.isEmpty()) {
+        // Leading '@' means the server called setMobileShortcutKeys({...}) to choose the exact list.
+        boolean serverOverride = bound != null && bound.startsWith("@");
+        if (serverOverride) bound = bound.substring(1);
+        java.util.ArrayList<String> keys = new java.util.ArrayList<>();
+        boolean hasZ = false;
+        if (bound != null && !bound.isEmpty()) {
+            for (String key : bound.split("\\|")) {
+                if (key.isEmpty()) continue;
+                keys.add(key);
+                if ("z".equalsIgnoreCase(key)) hasZ = true;
+            }
+        }
+        // Desktop MTA binds Z to built-in "voiceptt" (not Lua bindKey). When voice is enabled and
+        // the server did not restrict the shortcut list, show Z at the start for hold-to-talk.
+        if (!serverOverride && voiceEnabled && !hasZ) {
+            keys.add(0, "z");
+        }
+        if (keys.isEmpty()) {
             TextView none = new TextView(this);
             none.setText(R.string.no_bound_keys);
             none.setTextColor(0xFFD5DEE8);
@@ -822,14 +879,28 @@ public final class EngineHostActivity extends GTASA {
             none.setPadding(dp(8), 0, dp(8), 0);
             keysRow.addView(none, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)));
         } else {
-            for (String key : bound.split("\\|")) {
-                if (key.isEmpty()) continue;
+            for (String key : keys) {
                 Button button = keyListButton(key.length() == 1 ? key.toUpperCase(java.util.Locale.ROOT) : key);
-                button.setOnClickListener(v -> {
-                    nativeKeyEvent(key, true);
-                    // The release is a later event, so getKeyState is true for a few frames.
-                    v.postDelayed(() -> nativeKeyEvent(key, false), 80);
-                });
+                if (voiceEnabled && "z".equalsIgnoreCase(key)) {
+                    button.setOnTouchListener((v, event) -> {
+                        int action = event.getActionMasked();
+                        if (action == MotionEvent.ACTION_DOWN) {
+                            setVoiceButtonPressed(button, true);
+                            return true;
+                        }
+                        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                            setVoiceButtonPressed(button, false);
+                            return true;
+                        }
+                        return true;
+                    });
+                } else {
+                    button.setOnClickListener(v -> {
+                        nativeKeyEvent(key, true);
+                        // The release is a later event, so getKeyState is true for a few frames.
+                        v.postDelayed(() -> nativeKeyEvent(key, false), 80);
+                    });
+                }
                 keysRow.addView(button);
             }
         }
@@ -847,6 +918,11 @@ public final class EngineHostActivity extends GTASA {
     }
 
     private void closeKeyList() {
+        if (voiceButtonHeld) {
+            voiceButtonHeld = false;
+            setVoiceTransmitActive(false);
+            nativeKeyEvent("z", false);
+        }
         if (keysPanel != null) keysPanel.setVisibility(View.GONE);
         if (keysOpenButton != null) {
             keysOpenButton.setVisibility(keyListAvailable && !hudRowHidden ? View.VISIBLE : View.GONE);
@@ -1730,12 +1806,18 @@ public final class EngineHostActivity extends GTASA {
 
     @SuppressWarnings("unused")
     public void onNativeVoiceConfig(boolean enabled, int sampleRate) {
+        voiceEnabled = enabled;
         if (voiceAudioEngine == null) {
             voiceAudioEngine = new VoiceAudioEngine(this, (samples, count) -> {
                 if (clientReady) nativeVoiceMicPcm(samples, count);
             });
         }
         voiceAudioEngine.configure(enabled, sampleRate);
+        runOnUiThread(() -> {
+            if (keysPanel != null && keysPanel.getVisibility() == View.VISIBLE) {
+                openKeyList();
+            }
+        });
     }
 
     @SuppressWarnings("unused")
@@ -2477,6 +2559,9 @@ public final class EngineHostActivity extends GTASA {
             boolean sendToGame = !hardwareInputBlocked && !mapShortcut;
             physicalKeys.put(code, new PhysicalKey(event, sendToGame));
             nativeKeyEvent(key, true);
+            if (code == KeyEvent.KEYCODE_Z && voiceEnabled && !hardwareInputBlocked && ensureRecordAudioPermission()) {
+                setVoiceTransmitActive(true);
+            }
             if (mapShortcut) showPlayerMap(!isPlayerMapShowing());
             else if (sendToGame) super.onKeyDown(code, event);
         } else if (up) {
@@ -2484,6 +2569,9 @@ public final class EngineHostActivity extends GTASA {
             if (held != null && held.down.getDeviceId() == event.getDeviceId()) {
                 physicalKeys.remove(code);
                 nativeKeyEvent(key, false);
+                if (code == KeyEvent.KEYCODE_Z && voiceEnabled) {
+                    setVoiceTransmitActive(false);
+                }
                 if (held.sentToGame) super.onKeyUp(code, event);
             }
         }
