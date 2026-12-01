@@ -445,6 +445,36 @@ void InstallStreamingCapacities() {
     dlclose(library);
 }
 
+using SetCurrentTxdFn = void (*)(int, const char*);
+static SetCurrentTxdFn g_origSetCurrentTxd = nullptr;
+static void** g_txdPoolSlot = nullptr;
+
+// libGTASA 2.10 arm64 _ZN9CTxdStore13SetCurrentTxdEiPKc (0x6f91ec):
+// When m_byteMap[index] < 0 (free/invalid TXD slot), x20 becomes nullptr (0x6f9224),
+// then 0x6f9280 computes x19 = x20 + 0x10 and calls strcpy(dst, 0x10) -> SIGSEGV
+// (device 2026-11-30 22:55:03.388, fault addr 0x10).
+// CPool<TxdDef> layout verified at 0x6f9208-0x6f921c and EngineModelLoader.cpp:830:
+//   +0x00 m_pObjects, +0x08 m_byteMap, +0x10 m_nSize (int32).
+static void SafeSetCurrentTxd(int index, const char* dbName) {
+    if (!g_origSetCurrentTxd) return;
+    if (g_txdPoolSlot && *g_txdPoolSlot) {
+        const auto* pool = static_cast<const std::uint8_t*>(*g_txdPoolSlot);
+        const auto* objects = *reinterpret_cast<const void* const*>(pool + 0x00);
+        const auto* byteMap = *reinterpret_cast<const std::int8_t* const*>(pool + 0x08);
+        const std::int32_t size = *reinterpret_cast<const std::int32_t*>(pool + 0x10);
+        if (!objects || !byteMap || index < 0 || index >= size || byteMap[index] < 0) {
+            static int skipped = 0;
+            if (skipped < 8) {
+                ++skipped;
+                ENGINE_LOGI("DIAG SetCurrentTxd: skipped free/invalid slot=%d size=%d db=%s",
+                            index, size, dbName ? dbName : "(null)");
+            }
+            return;
+        }
+    }
+    g_origSetCurrentTxd(index, dbName);
+}
+
 bool InstallRenderGuard() {
     static bool done = false;
     static bool ok = false;
@@ -471,6 +501,18 @@ bool InstallRenderGuard() {
     }
     ok = true;
     ENGINE_LOGI("RenderGuard: sortLODs replaced (zero vertex-array handle sorts as 0)");
+    g_txdPoolSlot = static_cast<void**>(dlsym(handle, "_ZN9CTxdStore11ms_pTxdPoolE"));
+    void* setCurrentTxd = dlsym(handle, "_ZN9CTxdStore13SetCurrentTxdEiPKc");
+    if (g_txdPoolSlot && setCurrentTxd) {
+        const auto txdHook = patcher.installHook(reinterpret_cast<uintptr_t>(setCurrentTxd),
+                                                 reinterpret_cast<uintptr_t>(&SafeSetCurrentTxd));
+        if (txdHook.success && txdHook.trampolineAddress != 0) {
+            g_origSetCurrentTxd = reinterpret_cast<SetCurrentTxdFn>(txdHook.trampolineAddress);
+            ENGINE_LOGI("RenderGuard: CTxdStore::SetCurrentTxd guarded against free/invalid TXD slots");
+        } else {
+            ENGINE_LOGE("RenderGuard: SetCurrentTxd hook failed: %s", txdHook.errorMessage.c_str());
+        }
+    }
     return true;
 }
 #else
