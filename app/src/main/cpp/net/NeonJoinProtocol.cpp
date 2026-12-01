@@ -1604,10 +1604,11 @@ bool SendKeyBind(bool control, bool down, const std::string& name) {
 }
 
 // VEHICLE_INOUT replies for the local ped, called by PacketHandler on the net thread (game packet 58).
-// action is a client NOTIFY value: 1 = VEHICLE_NOTIFY_IN, 4 = VEHICLE_NOTIFY_OUT (CClientGame.h:175, 178).
-// Desktop sends ped, vehicle, action(4) only (CClientPed.cpp:10319-10324 notify out, 10369-10389 notify in).
+// action is a client NOTIFY value: 1 = VEHICLE_NOTIFY_IN, 4 = VEHICLE_NOTIFY_OUT,
+// 6 = VEHICLE_NOTIFY_JACK (CClientGame.h:175, 178, 180).
+// Desktop sends ped, vehicle, action(4) only (CClientPed.cpp:10319-10324 notify out, 10369-10394 notify in/jack).
 bool SendVehicleInOutNotify(uint32_t pedId, uint32_t vehicleId, uint8_t action) {
-    if (action != 1 && action != 4) return false;
+    if (action != 1 && action != 4 && action != 6) return false;
     RakNetWrapper* net = g_joinedNet.load(std::memory_order_acquire);
     if (!net || !net->IsConnected() || pedId == 0xFFFFFFFFu) return false;
     BitStreamWriter w;
@@ -1617,20 +1618,21 @@ bool SendVehicleInOutNotify(uint32_t pedId, uint32_t vehicleId, uint8_t action) 
     WriteFieldLsb(w, action, 4);
     const bool sent = net->SendPacket(static_cast<uint8_t>(PacketID::USER_PACKET_ENUM), w,
                                       PacketPriority::HIGH, PacketReliability::RELIABLE_ORDERED);
+    const char* actionName = action == 1 ? "notify_in" : (action == 6 ? "notify_jack" : "notify_out");
     if (!sent) {
         // The server is still waiting for this notify and will not answer the request
         // again; end it so the next seat change is not blocked behind it.
-        JOIN_LOGE("VehInOut: send %s failed veh=%u", action == 1 ? "notify_in" : "notify_out", vehicleId);
+        JOIN_LOGE("VehInOut: send %s failed veh=%u", actionName, vehicleId);
         g_inOutPending = VehicleInOutPending::None;
         return false;
     }
     if (vehicleId != g_inOutVehicle) {
         JOIN_LOGI("VehInOut: reply for veh=%u differs from pending veh=%u", vehicleId, g_inOutVehicle);
     }
-    SetVehicleInOutPending(action == 1 ? VehicleInOutPending::NotifyIn : VehicleInOutPending::NotifyOut);
-    // NOTIFY_IN seats the local ped on the server; NOTIFY_OUT unseats it.
+    SetVehicleInOutPending(action == 4 ? VehicleInOutPending::NotifyOut : VehicleInOutPending::NotifyIn);
+    // NOTIFY_IN/NOTIFY_JACK seats the local ped on the server; NOTIFY_OUT unseats it.
 
-    JOIN_LOGI("VehInOut: sent %s ped=%u veh=%u", action == 1 ? "notify_in" : "notify_out", pedId, vehicleId);
+    JOIN_LOGI("VehInOut: sent %s ped=%u veh=%u", actionName, pedId, vehicleId);
     return true;
 }
 

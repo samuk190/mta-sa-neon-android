@@ -1821,11 +1821,28 @@ bool HandleVehicleInOut(const uint8_t* body, size_t length, size_t bits) {
             else WorldRPG::Net::SendVehicleInOutNotify(pedId, vehicleId, 4);
             break;
         }
-        case 7:  // REQUEST_JACK_CONFIRMED: jacking is not ported (no animation), so abort it like desktop does
-            WorldRPG::Net::ClearVehicleInOutPending();
-            WorldRPG::Net::SendVehicleJackAbort(pedId, vehicleId, door);
-            PKT_LOGI("VehInOut: jack not ported; sent notify_jack_abort for veh=%u, no packet 33", vehicleId);
+        case 7: {  // REQUEST_JACK_CONFIRMED (CPacketHandler.cpp:2110-2158; CClientPed.cpp:10377-10394):
+            // GTA SA Mobile already played the native jack animation before sending REQUEST_IN.
+            // If the local ped is still seated in that vehicle/seat, complete the jack with VEHICLE_NOTIFY_JACK (6)
+            // so the server unseats the victim and broadcasts VEHICLE_NOTIFY_JACK_RETURN (8).
+            WorldRPG::Game::LocalCarState car;
+            if (WorldRPG::Game::CopyLocalCar(car) && car.vehicleId == vehicleId && car.seat == seat) {
+                WorldRPG::Script::ActiveVmFireVehicleStartInOut(true, pedId, vehicleId, seat, door);
+                uint32_t jackedId = 0;
+                if (WorldRPG::RemoteVehicle::FindSeatOccupant(vehicleId, seat, jackedId) && jackedId != 0 &&
+                    jackedId != pedId) {
+                    WorldRPG::Script::ActiveVmFireVehicleStartInOut(false, jackedId, vehicleId, seat, door);
+                }
+                if (!WorldRPG::Net::SendVehicleInOutNotify(pedId, vehicleId, 6)) {
+                    WorldRPG::Net::ClearVehicleInOutPending();
+                }
+            } else {
+                WorldRPG::Net::ClearVehicleInOutPending();
+                WorldRPG::Net::SendVehicleJackAbort(pedId, vehicleId, door);
+                PKT_LOGI("VehInOut: local ped left veh=%u before jack confirm; sent notify_jack_abort", vehicleId);
+            }
             break;
+        }
         case 9: {  // CPacketHandler::Packet_Vehicle_InOut restores the last confirmed seat on a denied exit.
             uint32_t confirmedVehicle = 0;
             uint8_t confirmedSeat = 0;
