@@ -205,6 +205,13 @@ struct NametagEntry {
     float armor = 0.f;
 };
 void SetPlayerNametags(std::vector<NametagEntry> entries);
+
+// Custom IFP block aliases (engineLoadIFP) and per-ped animation replacements
+// (engineReplaceAnimation / engineRestoreAnimation, desktop CIFPEngine.cpp:41-105).
+void RegisterCustomIfpAlias(const std::string& customBlock, const std::string& engineAlias);
+void SetPedAnimReplacement(uint32_t pedId, const std::string& internalBlock, const std::string& internalAnim,
+                           const std::string& customBlock, const std::string& customAnim);
+void ClearPedAnimReplacement(uint32_t pedId, const std::string& internalBlock, const std::string& internalAnim);
 bool IsAmbientSphereVisible(float x, float y, float z, float radius, bool& visible);
 
 // Client-only ped for createPed (CStaticFunctionDefinitions::CreatePed 2815-2852).

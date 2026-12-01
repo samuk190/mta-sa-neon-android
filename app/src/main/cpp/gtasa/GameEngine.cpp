@@ -2045,6 +2045,89 @@ void SetPlayerNametags(std::vector<NametagEntry> entries) {
     g_nametagEntries = std::move(entries);
 }
 
+// Custom IFP aliases (engineLoadIFP blockName -> CAnimManager "wrifpN" alias) and
+// per-ped animation replacements (engineReplaceAnimation / engineRestoreAnimation,
+// desktop CIFPEngine.cpp:41-105, CClientGame.cpp:4225-4355, CMultiplayerSA_CustomAnimations.cpp).
+static std::mutex g_customAnimMutex;
+static std::unordered_map<std::string, std::string> g_customIfpAliases;
+
+struct PedAnimRule {
+    uint32_t pedId = 0;
+    std::string internalBlock;
+    std::string internalAnim;
+    std::string customBlock;
+    std::string customAnim;
+    void* origHier = nullptr;
+    void* customHier = nullptr;
+};
+static std::vector<PedAnimRule> g_pedAnimRules;
+static std::atomic<bool> g_pedAnimRulesDirty{false};
+static std::atomic<bool> g_hasActiveAnimReplacements{false};
+// Game-thread-only fast lookup table: pedId -> (orig CAnimBlendHierarchy* -> custom CAnimBlendHierarchy*).
+static std::unordered_map<uint32_t, std::unordered_map<void*, void*>> g_pedAnimMap;
+
+static std::string LowerAnimKey(const std::string& in) {
+    std::string out = in;
+    for (char& ch : out) {
+        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    return out;
+}
+
+static std::string ResolveCustomIfpAlias(const std::string& block) {
+    const std::string key = LowerAnimKey(block);
+    std::lock_guard<std::mutex> lock(g_customAnimMutex);
+    auto it = g_customIfpAliases.find(key);
+    return it != g_customIfpAliases.end() ? it->second : block;
+}
+
+void RegisterCustomIfpAlias(const std::string& customBlock, const std::string& engineAlias) {
+    if (customBlock.empty() || engineAlias.empty()) return;
+    std::lock_guard<std::mutex> lock(g_customAnimMutex);
+    g_customIfpAliases[LowerAnimKey(customBlock)] = engineAlias;
+    g_pedAnimRulesDirty.store(true, std::memory_order_release);
+}
+
+void SetPedAnimReplacement(uint32_t pedId, const std::string& internalBlock, const std::string& internalAnim,
+                           const std::string& customBlock, const std::string& customAnim) {
+    if (pedId == 0 || internalBlock.empty() || internalAnim.empty() || customBlock.empty() || customAnim.empty())
+        return;
+    const std::string ib = LowerAnimKey(internalBlock);
+    const std::string ia = LowerAnimKey(internalAnim);
+    const std::string cb = LowerAnimKey(customBlock);
+    const std::string ca = LowerAnimKey(customAnim);
+    std::lock_guard<std::mutex> lock(g_customAnimMutex);
+    for (auto& r : g_pedAnimRules) {
+        if (r.pedId == pedId && r.internalBlock == ib && r.internalAnim == ia) {
+            r.customBlock = cb;
+            r.customAnim = ca;
+            r.origHier = nullptr;
+            r.customHier = nullptr;
+            g_pedAnimRulesDirty.store(true, std::memory_order_release);
+            return;
+        }
+    }
+    g_pedAnimRules.push_back({pedId, ib, ia, cb, ca, nullptr, nullptr});
+    g_pedAnimRulesDirty.store(true, std::memory_order_release);
+}
+
+void ClearPedAnimReplacement(uint32_t pedId, const std::string& internalBlock, const std::string& internalAnim) {
+    if (pedId == 0) return;
+    const std::string ib = LowerAnimKey(internalBlock);
+    const std::string ia = LowerAnimKey(internalAnim);
+    std::lock_guard<std::mutex> lock(g_customAnimMutex);
+    const size_t before = g_pedAnimRules.size();
+    std::erase_if(g_pedAnimRules, [&](const PedAnimRule& r) {
+        if (r.pedId != pedId) return false;
+        if (!ib.empty() && r.internalBlock != ib) return false;
+        if (!ia.empty() && r.internalAnim != ia) return false;
+        return true;
+    });
+    if (g_pedAnimRules.size() != before) {
+        g_pedAnimRulesDirty.store(true, std::memory_order_release);
+    }
+}
+
 bool IsAmbientSphereVisible(float x, float y, float z, float radius, bool& visible) {
     float result = 0;
     if (!QueryGameWorld(WorldQuery::SphereVisible, {x, y, z}, radius, result)) return false;
@@ -3912,13 +3995,14 @@ static bool PedRunNamedAnimation(uint32_t id, void* ped, PedRpcOp& op) {
     auto& f = PedRpc();
     if (!f.getAnimBlock || !f.getAnimBlockIndex || !f.runNamedAnimCtor || !f.taskNew || !f.setTask || !f.getAnimation)
         return true;
-    auto* block = static_cast<unsigned char*>(f.getAnimBlock(op.block.c_str()));
+    const std::string resolvedBlock = ResolveCustomIfpAlias(op.block);
+    auto* block = static_cast<unsigned char*>(f.getAnimBlock(resolvedBlock.c_str()));
     if (!block) {
-        ENGINE_LOGI("DIAG setPedAnimation id=%u block %s unknown (custom IFP not ported)", id, op.block.c_str());
+        ENGINE_LOGI("DIAG setPedAnimation id=%u block %s unknown", id, op.block.c_str());
         return true;
     }
     if (!block[0x10]) {
-        const int index = f.getAnimBlockIndex(op.block.c_str());
+        const int index = f.getAnimBlockIndex(resolvedBlock.c_str());
         if (index < 0) return true;
         if (!op.requested) {
             op.requested = true;
@@ -3957,7 +4041,7 @@ static bool PedRunNamedAnimation(uint32_t id, void* ped, PedRpcOp& op) {
         ENGINE_LOGI("DIAG setPedAnimation id=%u: no task slot", id);
         return true;
     }
-    f.runNamedAnimCtor(task, op.name.c_str(), op.block.c_str(), flags, blendDelta, op.time, !op.interruptible, false,
+    f.runNamedAnimCtor(task, op.name.c_str(), resolvedBlock.c_str(), flags, blendDelta, op.time, !op.interruptible, false,
                        false, false);
     f.setTask(static_cast<unsigned char*>(intel) + 8, task, 3, false);  // TASK_PRIORITY_PRIMARY
     static int reports = 0;
@@ -6421,6 +6505,7 @@ bool KillNativePedTask(uint32_t id, bool primary, int slot, bool gracefully) {
 }
 
 static void SyncLocalWantedLevel();
+static void PumpPedAnimReplacements();
 
 extern "C" void WorldRPG_NoStoryScript(void*) {
     static int depth = 0;
@@ -6431,6 +6516,7 @@ extern "C" void WorldRPG_NoStoryScript(void*) {
         ++depth;
         Projectiles::Pump(ResolveProjectileEntity);
         GameTasks::Service();
+        PumpPedAnimReplacements();
         ApplyLocalPedRpcs();
         SyncLocalWantedLevel();
         PlacePlayer();
@@ -7232,6 +7318,153 @@ static void HudDrawHook() {
     if (g_originalHudDraw) g_originalHudDraw();
 }
 
+// Custom animation override hooks (desktop CMultiplayerSA_CustomAnimations.cpp,
+// CClientGame.cpp:4225-4355, CIFPEngine.cpp:41-105).
+// All four CAnimManager entry points have verified R_AARCH64_JUMP_SLOTs in libGTASA.so 2.10 arm64.
+using AddAnimGroupFn = void* (*)(void* clump, int groupId, int animId);
+using BlendAnimGroupFn = void* (*)(void* clump, int groupId, int animId, float delta);
+using AddAnimHierFn = void* (*)(void* clump, void* hier, int flags);
+using BlendAnimHierFn = void* (*)(void* clump, void* hier, int flags, float delta);
+using GetAnimAssocFn = void* (*)(int groupId, int animId);
+
+static AddAnimGroupFn g_origAddAnimGroup = nullptr;
+static BlendAnimGroupFn g_origBlendAnimGroup = nullptr;
+static AddAnimHierFn g_origAddAnimHier = nullptr;
+static BlendAnimHierFn g_origBlendAnimHier = nullptr;
+static GetAnimAssocFn g_getAnimAssoc = nullptr;
+static const int* g_numAnimAssocGroups = nullptr;
+
+static void PumpPedAnimReplacements() {
+    static int64_t nextRetryMs = 0;
+    const bool dirty = g_pedAnimRulesDirty.exchange(false, std::memory_order_acq_rel);
+    const int64_t now = GameNowMs();
+    if (!dirty && now < nextRetryMs) return;
+
+    auto& f = PedRpc();
+    if (!f.getAnimBlock || !f.getAnimation) return;
+
+    bool hasUnresolved = false;
+    size_t resolvedCount = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_customAnimMutex);
+        g_pedAnimMap.clear();
+        for (auto& r : g_pedAnimRules) {
+            if (!r.origHier) {
+                auto* ib = static_cast<unsigned char*>(f.getAnimBlock(r.internalBlock.c_str()));
+                if (ib && ib[0x10]) {
+                    r.origHier = f.getAnimation(r.internalAnim.c_str(), ib);
+                }
+            }
+            if (!r.customHier) {
+                auto aliasIt = g_customIfpAliases.find(r.customBlock);
+                const char* cName = (aliasIt != g_customIfpAliases.end()) ? aliasIt->second.c_str() : r.customBlock.c_str();
+                auto* cb = static_cast<unsigned char*>(f.getAnimBlock(cName));
+                if (cb && cb[0x10]) {
+                    r.customHier = f.getAnimation(r.customAnim.c_str(), cb);
+                }
+            }
+            if (r.origHier && r.customHier) {
+                g_pedAnimMap[r.pedId][r.origHier] = r.customHier;
+                ++resolvedCount;
+            } else {
+                hasUnresolved = true;
+            }
+        }
+    }
+    g_hasActiveAnimReplacements.store(!g_pedAnimMap.empty(), std::memory_order_release);
+    nextRetryMs = hasUnresolved ? (now + 500) : INT64_MAX;
+
+    static size_t lastLogged = 0;
+    if (resolvedCount != lastLogged && resolvedCount > 0) {
+        lastLogged = resolvedCount;
+        ENGINE_LOGI("DIAG engineReplaceAnimation: active=%zu across %zu peds (unresolved=%d)",
+                    resolvedCount, g_pedAnimMap.size(), hasUnresolved ? 1 : 0);
+    }
+}
+
+static uint32_t FindPedIdByClump(void* clump) {
+    if (!clump) return 0;
+    void* localPed = g_findPlayer ? g_findPlayer(0) : nullptr;
+    if (localPed && *reinterpret_cast<void* const*>(static_cast<const unsigned char*>(localPed) + 0x20) == clump) {
+        return ServerWorld::LocalPlayer();
+    }
+    for (const auto& [id, body] : g_remoteBodies) {
+        if (!body.ped || IsPlaceableVtable(body.ped)) continue;
+        if (*reinterpret_cast<void* const*>(static_cast<const unsigned char*>(body.ped) + 0x20) == clump) {
+            return id;
+        }
+    }
+    return 0;
+}
+
+static void* FindReplacedHierarchy(void* clump, void* origHier) {
+    if (!clump || !origHier || !g_hasActiveAnimReplacements.load(std::memory_order_acquire)) return nullptr;
+    const uint32_t pedId = FindPedIdByClump(clump);
+    if (pedId == 0) return nullptr;
+    auto pedIt = g_pedAnimMap.find(pedId);
+    if (pedIt == g_pedAnimMap.end()) return nullptr;
+    auto hierIt = pedIt->second.find(origHier);
+    return hierIt != pedIt->second.end() ? hierIt->second : nullptr;
+}
+
+static void* AddAnimHierHook(void* clump, void* hier, int flags) {
+    if (void* custom = FindReplacedHierarchy(clump, hier)) hier = custom;
+    return g_origAddAnimHier ? g_origAddAnimHier(clump, hier, flags) : nullptr;
+}
+
+static void* BlendAnimHierHook(void* clump, void* hier, int flags, float delta) {
+    if (void* custom = FindReplacedHierarchy(clump, hier)) hier = custom;
+    return g_origBlendAnimHier ? g_origBlendAnimHier(clump, hier, flags, delta) : nullptr;
+}
+
+static void* AddAnimGroupHook(void* clump, int groupId, int animId) {
+    if (g_hasActiveAnimReplacements.load(std::memory_order_acquire) &&
+        g_getAnimAssoc && g_origAddAnimHier && g_numAnimAssocGroups &&
+        groupId >= 0 && groupId < *g_numAnimAssocGroups) {
+        if (void* staticAssoc = g_getAnimAssoc(groupId, animId)) {
+            const auto* sa = static_cast<const unsigned char*>(staticAssoc);
+            // CAnimBlendStaticAssociation (verified in Init 0x461d60-0x461d94):
+            // +0x0A animId, +0x0C animGroup, +0x0E flags, +0x18 hierarchy.
+            void* origHier = *reinterpret_cast<void* const*>(sa + 0x18);
+            if (void* custom = FindReplacedHierarchy(clump, origHier)) {
+                const uint16_t flags = *reinterpret_cast<const uint16_t*>(sa + 0x0E);
+                const int16_t origId = *reinterpret_cast<const int16_t*>(sa + 0x0A);
+                const int16_t origGroup = *reinterpret_cast<const int16_t*>(sa + 0x0C);
+                if (void* assoc = g_origAddAnimHier(clump, custom, flags)) {
+                    auto* dst = static_cast<unsigned char*>(assoc);
+                    *reinterpret_cast<int16_t*>(dst + 0x44) = origId;
+                    *reinterpret_cast<int16_t*>(dst + 0x1A) = origGroup;
+                    return assoc;
+                }
+            }
+        }
+    }
+    return g_origAddAnimGroup ? g_origAddAnimGroup(clump, groupId, animId) : nullptr;
+}
+
+static void* BlendAnimGroupHook(void* clump, int groupId, int animId, float delta) {
+    if (g_hasActiveAnimReplacements.load(std::memory_order_acquire) &&
+        g_getAnimAssoc && g_origBlendAnimHier && g_numAnimAssocGroups &&
+        groupId >= 0 && groupId < *g_numAnimAssocGroups) {
+        if (void* staticAssoc = g_getAnimAssoc(groupId, animId)) {
+            const auto* sa = static_cast<const unsigned char*>(staticAssoc);
+            void* origHier = *reinterpret_cast<void* const*>(sa + 0x18);
+            if (void* custom = FindReplacedHierarchy(clump, origHier)) {
+                const uint16_t flags = *reinterpret_cast<const uint16_t*>(sa + 0x0E);
+                const int16_t origId = *reinterpret_cast<const int16_t*>(sa + 0x0A);
+                const int16_t origGroup = *reinterpret_cast<const int16_t*>(sa + 0x0C);
+                if (void* assoc = g_origBlendAnimHier(clump, custom, flags, delta)) {
+                    auto* dst = static_cast<unsigned char*>(assoc);
+                    *reinterpret_cast<int16_t*>(dst + 0x44) = origId;
+                    *reinterpret_cast<int16_t*>(dst + 0x1A) = origGroup;
+                    return assoc;
+                }
+            }
+        }
+    }
+    return g_origBlendAnimGroup ? g_origBlendAnimGroup(clump, groupId, animId, delta) : nullptr;
+}
+
 static void ProcessCarGenerators() {
     if (g_allowAmbientVehicles.load(std::memory_order_relaxed) && g_processCarGenerators) g_processCarGenerators();
 }
@@ -7327,6 +7560,29 @@ bool InstallServerSessionHook() {
     } else {
         g_originalHudDraw = nullptr;
         ENGINE_LOGE("DIAG nametags: could not hook CHud::Draw");
+    }
+    // CAnimManager hooks for engineReplaceAnimation (libGTASA 2.10 arm64 JUMP_SLOTs).
+    std::array<Import, 4> animImports{{
+        {"_ZN12CAnimManager12AddAnimationEP7RpClump12AssocGroupId11AnimationId", 0x83dcb0, reinterpret_cast<void*>(&AddAnimGroupHook)},
+        {"_ZN12CAnimManager14BlendAnimationEP7RpClump12AssocGroupId11AnimationIdf", 0x844df8, reinterpret_cast<void*>(&BlendAnimGroupHook)},
+        {"_ZN12CAnimManager12AddAnimationEP7RpClumpP19CAnimBlendHierarchyi", 0x845be0, reinterpret_cast<void*>(&AddAnimHierHook)},
+        {"_ZN12CAnimManager14BlendAnimationEP7RpClumpP19CAnimBlendHierarchyif", 0x844020, reinterpret_cast<void*>(&BlendAnimHierHook)},
+    }};
+    g_origAddAnimGroup = reinterpret_cast<AddAnimGroupFn>(dlsym(handle, animImports[0].symbol));
+    g_origBlendAnimGroup = reinterpret_cast<BlendAnimGroupFn>(dlsym(handle, animImports[1].symbol));
+    g_origAddAnimHier = reinterpret_cast<AddAnimHierFn>(dlsym(handle, animImports[2].symbol));
+    g_origBlendAnimHier = reinterpret_cast<BlendAnimHierFn>(dlsym(handle, animImports[3].symbol));
+    g_getAnimAssoc = reinterpret_cast<GetAnimAssocFn>(dlsym(handle, "_ZN12CAnimManager18GetAnimAssociationE12AssocGroupId11AnimationId"));
+    g_numAnimAssocGroups = static_cast<const int*>(dlsym(handle, "_ZN12CAnimManager26ms_numAnimAssocDefinitionsE"));
+    if (g_origAddAnimGroup && g_origBlendAnimGroup && g_origAddAnimHier && g_origBlendAnimHier &&
+        g_getAnimAssoc && g_numAnimAssocGroups && BindImports(handle, animImports)) {
+        ENGINE_LOGI("DIAG engineReplaceAnimation: CAnimManager hooks installed (4 JUMP_SLOTs)");
+    } else {
+        g_origAddAnimGroup = nullptr;
+        g_origBlendAnimGroup = nullptr;
+        g_origAddAnimHier = nullptr;
+        g_origBlendAnimHier = nullptr;
+        ENGINE_LOGE("DIAG engineReplaceAnimation: could not hook CAnimManager");
     }
     dlclose(handle);
     ENGINE_LOGI("Server session dispatcher installed before GTA threads (DoGameState)");
@@ -8119,6 +8375,13 @@ void RequestRemoteReset() {
         std::lock_guard<std::mutex> lock(g_nametagMutex);
         g_nametagEntries.clear();
     }
+    {
+        std::lock_guard<std::mutex> lock(g_customAnimMutex);
+        g_pedAnimRules.clear();
+        g_customIfpAliases.clear();
+        g_pedAnimRulesDirty.store(true, std::memory_order_release);
+    }
+    g_hasActiveAnimReplacements.store(false, std::memory_order_release);
     g_pendingLocalHealth = g_pendingLocalArmor = -1.f;
     {
         std::lock_guard lock(g_localPlacementMutex);
@@ -8587,6 +8850,9 @@ void NoteObservedPedSync(uint32_t, const float*, const float*, const float*, uin
 void ForgetRemote(uint32_t) {}
 void RequestRemoteReset() {}
 void SetPlayerNametags(std::vector<NametagEntry>) {}
+void RegisterCustomIfpAlias(const std::string&, const std::string&) {}
+void SetPedAnimReplacement(uint32_t, const std::string&, const std::string&, const std::string&, const std::string&) {}
+void ClearPedAnimReplacement(uint32_t, const std::string&, const std::string&) {}
 void NoteRemoteVehicle(uint32_t, int, float, float, float, float) {}
 void NoteVehicleStartSync(uint32_t, const float*, const float*, const float*, const float*, float) {}
 void NoteRemoteSeat(uint32_t, uint32_t, uint8_t) {}

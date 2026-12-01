@@ -514,6 +514,9 @@ bool CopyCameraViewMatrix(float out[16]) {
     return true;
 }
 void SetPlayerNametags(std::vector<NametagEntry>) {}
+void RegisterCustomIfpAlias(const std::string&, const std::string&) {}
+void SetPedAnimReplacement(uint32_t, const std::string&, const std::string&, const std::string&, const std::string&) {}
+void ClearPedAnimReplacement(uint32_t, const std::string&, const std::string&) {}
 bool IsAmbientSphereVisible(float, float, float, float, bool&) { return false; }
 uint32_t NoteScriptPed(int model, float x, float y, float z, float) {
     if (model < 0 || model > 312 || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return 0;

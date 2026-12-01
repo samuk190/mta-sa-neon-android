@@ -10,6 +10,7 @@
 #include "EngineAssets.h"
 #include "EngineModelLoader.h"
 #include "EngineRenderer.h"
+#include "../gtasa/GameEngine.h"
 #include "LuaApiExtra.h"
 #include "LuaFileApi.h"
 
@@ -553,7 +554,10 @@ int LoadIFP(lua_State* L) {
     asset.blockName = block;
     asset.blockKey = blockKey;
     ParseIfpAnimNames(bytes, asset.animNames);
-    NativeLoadIFP(bytes);
+    std::string engineAlias;
+    if (NativeLoadIFP(bytes, &engineAlias) && !engineAlias.empty()) {
+        Game::RegisterCustomIfpAlias(blockKey, engineAlias);
+    }
     asset.bytes = std::move(bytes);
     g_ifpAssets.emplace(id, std::move(asset));
     g_ifpByBlock[blockKey] = id;
@@ -1093,22 +1097,20 @@ int ReplaceAnim(lua_State* L) {
             return 1;
         }
     }
-    if (!g_diagIfpHookLogged) {
-        g_diagIfpHookLogged = true;
-        LUA_LOGI("DIAG engineReplaceAnimation: CAnimManager GTA override hook pending (stored in IFP registry)");
-    }
     const std::string ibKey = LowerAscii(internalBlock);
     const std::string iaKey = LowerAscii(internalAnim);
+    const std::string caKey = LowerAscii(customAnim);
+    Game::SetPedAnimReplacement(pedId, ibKey, iaKey, ifpIt->second.blockKey, caKey);
     for (auto& existing : g_animOverrides) {
         if (existing.pedId == pedId && existing.internalBlock == ibKey && existing.internalAnim == iaKey) {
             existing.ifpId = ifpIt->first;
             existing.customBlock = ifpIt->second.blockKey;
-            existing.customAnim = LowerAscii(customAnim);
+            existing.customAnim = caKey;
             lua_pushboolean(L, 1);
             return 1;
         }
     }
-    g_animOverrides.push_back(AnimOverride{pedId, ifpIt->first, ibKey, iaKey, ifpIt->second.blockKey, LowerAscii(customAnim)});
+    g_animOverrides.push_back(AnimOverride{pedId, ifpIt->first, ibKey, iaKey, ifpIt->second.blockKey, caKey});
     lua_pushboolean(L, 1);
     return 1;
 }
@@ -1136,6 +1138,7 @@ int RestoreAnim(lua_State* L) {
         if (!iaKey.empty() && ov.internalAnim != iaKey) return false;
         return true;
     });
+    Game::ClearPedAnimReplacement(pedId, ibKey, iaKey);
     lua_pushboolean(L, g_animOverrides.size() < before ? 1 : 0);
     return 1;
 }

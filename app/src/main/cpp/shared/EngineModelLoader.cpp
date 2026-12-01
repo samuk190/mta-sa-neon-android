@@ -743,11 +743,12 @@ bool NativeRestoreCOL(std::uint16_t model) {
 }
 
 // Verified libGTASA.so 2.10 arm64: _ZN12CAnimManager12LoadAnimFileEP8RwStreambPA32_Kc (0x46776c).
-bool NativeLoadIFP(std::span<const std::uint8_t> ifpBytes) {
+bool NativeLoadIFP(std::span<const std::uint8_t> ifpBytes, std::string* outEngineAlias) {
     if (ifpBytes.size() < 8 || ifpBytes.size() > kMaxAssetBytes) return false;
     if (std::memcmp(ifpBytes.data(), "ANP", 3) != 0) return false;
     std::vector<std::uint8_t> copy(ifpBytes.begin(), ifpBytes.end());
     bool loaded = false;
+    std::string registeredAlias;
     GameTasks::Run([&] {
         if (!ResolveRenderWare() || !rw.open || !rw.close) return;
         using LoadAnimFileFn = void (*)(RwStream*, bool, const char (*)[32]);
@@ -821,8 +822,10 @@ bool NativeLoadIFP(std::span<const std::uint8_t> ifpBytes) {
             break;
         }
         if (!found) HOOK_LOGE("IFP: block %s was not registered by LoadAnimFile", alias);
+        else registeredAlias = alias;
         loaded = found;
     });
+    if (loaded && outEngineAlias) *outEngineAlias = std::move(registeredAlias);
     return loaded;
 }
 
@@ -898,8 +901,12 @@ bool NativeReplaceCOL(std::uint16_t, std::span<const std::uint8_t> colBytes) {
     return colBytes.size() >= 32 && colBytes[0] == 'C' && colBytes[1] == 'O' && colBytes[2] == 'L';
 }
 bool NativeRestoreCOL(std::uint16_t) { return true; }
-bool NativeLoadIFP(std::span<const std::uint8_t> ifpBytes) {
-    return ifpBytes.size() >= 8 && ifpBytes[0] == 'A' && ifpBytes[1] == 'N' && ifpBytes[2] == 'P';
+bool NativeLoadIFP(std::span<const std::uint8_t> ifpBytes, std::string* outEngineAlias) {
+    if (ifpBytes.size() >= 8 && ifpBytes[0] == 'A' && ifpBytes[1] == 'N' && ifpBytes[2] == 'P') {
+        if (outEngineAlias) *outEngineAlias = "wrifp0";
+        return true;
+    }
+    return false;
 }
 bool NativeGetModelTextureNames(std::uint16_t, std::vector<std::string>&) { return false; }
 void NativeReleaseModelAsset(std::uint64_t, void*) {}
