@@ -4882,21 +4882,6 @@ void RpcSetPlayerNametagShowing(uint32_t id, bool showing) {
 }
 
 namespace {
-std::string EscapeNametagText(const std::string& text) {
-    std::string out;
-    out.reserve(text.size());
-    for (unsigned char c : text) {
-        switch (c) {
-            case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            default: out.push_back(c < 32 ? ' ' : static_cast<char>(c)); break;
-        }
-    }
-    return out;
-}
-
 float PlayerMaxHealthOf(uint32_t id) {
     const auto stIt = g_stats.find(id);
     if (stIt != g_stats.end()) {
@@ -4909,53 +4894,36 @@ float PlayerMaxHealthOf(uint32_t id) {
     }
     return 100.0f;
 }
-
-void AppendNametagRect(std::string& frame, float x, float y, float w, float h, uint32_t argb) {
-    if (!(w > 0.0f) || !(h > 0.0f)) return;
-    char line[160];
-    std::snprintf(line, sizeof(line), "R %.1f %.1f %.1f %.1f %u\n", x, y, w, h, argb);
-    frame += line;
-}
-
-uint32_t PackArgb(uint8_t a, uint8_t r, uint8_t g, uint8_t b) {
-    return (static_cast<uint32_t>(a) << 24) |
-           (static_cast<uint32_t>(r) << 16) |
-           (static_cast<uint32_t>(g) << 8) |
-           static_cast<uint32_t>(b);
-}
 }  // namespace
 
 // Desktop CNametags::DoPulse + DrawTagForPlayer (CNametags.cpp:48-375).
-// Gap: per-player ProcessLineOfSight occlusion and connection-trouble icon are not run on
-// the VM thread (avoids blocking mta-net on game-thread LOS queries each frame).
+// Publishes per-player nametag metadata (visibility, nick, color, health, armor)
+// to GameEngine, which projects BONE_PELVIS via CSprite::CalcScreenCoors and draws
+// inside CHud::Draw on MainThread in the exact same GL frame as the 3D peds.
 void AppendPlayerNametags(std::string& frame, int screenW, int screenH) {
-    if (screenW <= 0 || screenH <= 0) return;
+    (void)frame;
+    if (screenW <= 0 || screenH <= 0) {
+        Game::SetPlayerNametags({});
+        return;
+    }
     const uint32_t localId = ServerWorld::LocalPlayer();
-    if (localId == 0) return;
+    if (localId == 0) {
+        Game::SetPlayerNametags({});
+        return;
+    }
 
     uint32_t players[256];
     const int count = ServerWorld::CopyPlayers(players, 256);
-    if (count <= 1) return;
-
-    float m[16];
-    if (!Game::CopyCameraViewMatrix(m)) return;
+    if (count <= 1) {
+        Game::SetPlayerNametags({});
+        return;
+    }
 
     const uint16_t localDim = ServerWorld::LocalDimension();
     const uint8_t localInterior = ServerWorld::InteriorOf(localId);
-    const float fResW = static_cast<float>(screenW);
-    const float fResH = static_cast<float>(screenH);
 
-    constexpr float kDefaultViewRange = 45.0f;
-    constexpr float kFullAlphaDistance = 7.0f;
-
-    struct PendingTag {
-        uint32_t id = 0;
-        float sx = 0.f;
-        float sy = 0.f;
-        float dist = 0.f;
-    };
-    std::vector<PendingTag> visible;
-    visible.reserve(static_cast<size_t>(count));
+    std::vector<Game::NametagEntry> entries;
+    entries.reserve(static_cast<size_t>(count));
 
     for (int i = 0; i < count; ++i) {
         const uint32_t id = players[i];
@@ -4967,56 +4935,25 @@ void AppendPlayerNametags(std::string& frame, int screenW, int screenH) {
         if (ServerWorld::DimensionOf(id) != localDim) continue;
         if (ServerWorld::InteriorOf(id) != localInterior) continue;
 
-        float px = 0.f, py = 0.f, pz = 0.f;
-        if (!Game::CopyRemotePose(id, px, py, pz)) continue;
-        pz += 0.3f;  // CNametags.cpp:248 (BONE_PELVIS + 0.3f)
-
-        const float vx = pz * m[8] + py * m[4] + px * m[0] + m[12];
-        const float vy = pz * m[9] + py * m[5] + px * m[1] + m[13];
-        const float vz = pz * m[10] + py * m[6] + px * m[2] + m[14];
-        if (!(vz > 0.1f) || vz >= kDefaultViewRange) continue;
-
-        const float sx = (vx / vz) * fResW;
-        const float sy = (vy / vz) * fResH;
-        if (sx <= -50.0f || sx >= fResW + 50.0f || sy <= -50.0f || sy >= fResH + 50.0f) continue;
-
-        visible.push_back({id, sx, sy, vz});
-    }
-
-    if (visible.empty()) return;
-    std::sort(visible.begin(), visible.end(), [](const PendingTag& a, const PendingTag& b) {
-        return a.dist > b.dist;  // CNametags::CompareNametagDistance (far to near)
-    });
-
-    char hdr[256];
-    for (const PendingTag& entry : visible) {
-        const uint32_t id = entry.id;
         ServerWorld::ActorSpawn visual;
-        float fHealth = (ServerWorld::CopyVisual(id, visual) && visual.health >= 0.0f) ? visual.health : 100.0f;
-        const float fMaxHealth = PlayerMaxHealthOf(id);
-        fHealth = std::min(100.0f, (fHealth / fMaxHealth) * 100.0f) * 7.52f;
-        if (!(fHealth > 0.0f)) continue;
+        const float rawHealth = (ServerWorld::CopyVisual(id, visual) && visual.health >= 0.0f) ? visual.health : 100.0f;
+        const float maxHealth = PlayerMaxHealthOf(id);
+        const float healthPct = std::clamp((rawHealth / maxHealth) * 100.0f, 0.0f, 100.0f);
+        if (!(healthPct > 0.0f)) continue;
 
         const BodyState body = LoadBody(id);
-        float fArmor = 0.0f;
+        float armor = 0.0f;
         if (body.haveArmor) {
-            fArmor = body.armor;
+            armor = body.armor;
         } else {
             Entity::PedSpawn spawn;
-            if (ServerWorld::CopyPedSpawn(id, spawn)) fArmor = spawn.armor;
+            if (ServerWorld::CopyPedSpawn(id, spawn)) armor = spawn.armor;
         }
-        fArmor = std::clamp(fArmor, 0.0f, 100.0f);
+        armor = std::clamp(armor, 0.0f, 100.0f);
 
-        const float alphaMod = (entry.dist < kFullAlphaDistance)
-            ? 1.0f
-            : std::clamp(1.0f - ((entry.dist - kFullAlphaDistance) / (kDefaultViewRange - kFullAlphaDistance)), 0.0f, 1.0f);
-        const uint8_t ucAlpha = static_cast<uint8_t>(180.0f * alphaMod);
-
-        const auto tagIt = g_nametags.find(id);
         std::string nick = (tagIt != g_nametags.end() && tagIt->second.textOverride && !tagIt->second.text.empty())
             ? tagIt->second.text
             : PlayerNameOf(id);
-        const std::string encoded = EscapeNametagText(nick);
 
         uint8_t ucR = 255, ucG = 255, ucB = 255;
         if (tagIt != g_nametags.end() && tagIt->second.colorOverride) {
@@ -5032,70 +4969,10 @@ void AppendPlayerNametags(std::string& frame, int screenW, int screenH) {
             }
         }
 
-        const float textX = std::floor(entry.sx);
-        const float textY = std::floor(entry.sy);
-        if (!encoded.empty()) {
-            // Shadow first, then colored nick (CNametags.cpp:279-281).
-            std::snprintf(hdr, sizeof(hdr),
-                          "X %.3f %.3f %.3f %.3f 1.0000 1.0000 %u 0 1 0 0 0 0 0.000 0.000 0.000 0.000 ",
-                          textX + 1.0f, textY + 1.0f, textX + 1.0f, textY + 1.0f, PackArgb(255, 0, 0, 0));
-            frame += hdr;
-            frame += encoded;
-            frame.push_back('\n');
-
-            std::snprintf(hdr, sizeof(hdr),
-                          "X %.3f %.3f %.3f %.3f 1.0000 1.0000 %u 0 1 0 0 0 0 0.000 0.000 0.000 0.000 ",
-                          textX, textY, textX, textY, PackArgb(255, ucR, ucG, ucB));
-            frame += hdr;
-            frame += encoded;
-            frame.push_back('\n');
-        }
-
-        // Health & armor bars (CNametags.cpp:286-367).
-        const float fHealthBar = fHealth / (750.0f / 510.0f);
-        long lRed = 0;
-        long lGreen = 0;
-        if (fHealthBar > 255.0f) {
-            lRed = std::clamp(static_cast<long>(512.0f - fHealthBar), 0L, 255L);
-            lGreen = 255;
-        } else {
-            lRed = 255;
-            lGreen = std::clamp(static_cast<long>(fHealthBar), 0L, 255L);
-        }
-        const uint8_t rFill = static_cast<uint8_t>(lRed);
-        const uint8_t gFill = static_cast<uint8_t>(lGreen);
-        const uint8_t rBack = static_cast<uint8_t>(lRed * 0.33f);
-        const uint8_t gBack = static_cast<uint8_t>(lGreen * 0.33f);
-
-        const float fHeight = fResH * 0.011f;
-        const float fWidth = fResW * 0.060f;
-        const float fTopOffset = fResH * 0.025f;
-        const float fBorder = fResW * 0.003f;
-        const float fRemovedWidth = std::clamp(fWidth - (fHealthBar / 512.0f * fWidth), 0.0f, fWidth);
-
-        const float baseLeft = entry.sx - fWidth * 0.5f;
-        const float baseTop = entry.sy + fTopOffset;
-
-        // Background
-        AppendNametagRect(frame, baseLeft - fBorder, baseTop - fBorder,
-                          fWidth + fBorder * 2.0f, fHeight + fBorder * 2.0f, PackArgb(ucAlpha, 0, 0, 0));
-
-        // Armor border
-        if (fArmor > 0.0f) {
-            const float fArmorAlpha = (fArmor / 100.0f) * (static_cast<float>(ucAlpha) / 255.0f);
-            const uint8_t ucArmorAlpha = static_cast<uint8_t>(std::clamp(255.0f * fArmorAlpha, 0.0f, 255.0f));
-            const uint32_t armorColor = PackArgb(ucArmorAlpha, 179, 177, 167);
-            AppendNametagRect(frame, baseLeft - fBorder, baseTop - fBorder, fBorder, fHeight + fBorder * 2.0f, armorColor);
-            AppendNametagRect(frame, baseLeft + fWidth, baseTop - fBorder, fBorder, fHeight + fBorder * 2.0f, armorColor);
-            AppendNametagRect(frame, baseLeft, baseTop - fBorder, fWidth, fBorder, armorColor);
-            AppendNametagRect(frame, baseLeft, baseTop + fHeight, fWidth, fBorder, armorColor);
-        }
-
-        // Health bar (filled + depleted background)
-        const float filledW = fWidth - fRemovedWidth;
-        AppendNametagRect(frame, baseLeft, baseTop, filledW, fHeight, PackArgb(ucAlpha, rFill, gFill, 0));
-        AppendNametagRect(frame, baseLeft + filledW, baseTop, fRemovedWidth, fHeight, PackArgb(ucAlpha, rBack, gBack, 0));
+        entries.push_back({id, std::move(nick), ucR, ucG, ucB, healthPct, armor});
     }
+
+    Game::SetPlayerNametags(std::move(entries));
 }
 
 void RpcSetWantedLevel(uint8_t level) {

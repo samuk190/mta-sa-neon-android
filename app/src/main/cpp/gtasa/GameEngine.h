@@ -194,6 +194,17 @@ bool IsLineOfSightClear(float startX, float startY, float startZ, float endX, fl
     const LineOfSightFlags& flags, bool& clear);
 // Snapshot of TheCamera.m_mViewMatrix (TheCamera + 0xA10, 4x4 row-major CMatrix), sampled on the game thread.
 bool CopyCameraViewMatrix(float out[16]);
+
+// World-attached player nametag state published by LuaPedApi and rendered on
+// MainThread inside CHud::Draw (same GL frame as 3D peds, zero drift).
+struct NametagEntry {
+    uint32_t id = 0;
+    std::string text;
+    uint8_t r = 255, g = 255, b = 255;
+    float healthPct = 100.f;
+    float armor = 0.f;
+};
+void SetPlayerNametags(std::vector<NametagEntry> entries);
 bool IsAmbientSphereVisible(float x, float y, float z, float radius, bool& visible);
 
 // Client-only ped for createPed (CStaticFunctionDefinitions::CreatePed 2815-2852).

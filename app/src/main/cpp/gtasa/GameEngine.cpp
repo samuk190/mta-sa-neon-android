@@ -2037,6 +2037,14 @@ bool CopyCameraViewMatrix(float out[16]) {
     return true;
 }
 
+static std::mutex g_nametagMutex;
+static std::vector<NametagEntry> g_nametagEntries;
+
+void SetPlayerNametags(std::vector<NametagEntry> entries) {
+    std::lock_guard<std::mutex> lock(g_nametagMutex);
+    g_nametagEntries = std::move(entries);
+}
+
 bool IsAmbientSphereVisible(float x, float y, float z, float radius, bool& visible) {
     float result = 0;
     if (!QueryGameWorld(WorldQuery::SphereVisible, {x, y, z}, radius, result)) return false;
@@ -6958,6 +6966,244 @@ static void ProcessPedsAfterPreRenderHook() {
     WorldObjects::PostPedsAfterPreRender();
 }
 
+// Same-frame GL player nametag renderer (desktop CNametags::DoPulse / DrawTagForPlayer,
+// CNametags.cpp:48-375). Runs on MainThread inside CHud::Draw (Render2dStuff 0x4d8a2c),
+// right after 3D rendering and 2D RwRenderState setup, into the exact same GL framebuffer
+// so nametags never lag or drift behind moving players or the camera.
+static void (*g_originalHudDraw)() = nullptr;
+
+static void RenderNativePlayerNametags() {
+    if (!leftMenu.load(std::memory_order_relaxed)) return;
+
+    std::vector<NametagEntry> entries;
+    {
+        std::lock_guard<std::mutex> lock(g_nametagMutex);
+        if (g_nametagEntries.empty()) return;
+        entries = g_nametagEntries;
+    }
+
+    struct RwV3d { float x, y, z; };
+    struct CRect { float left, bottom, right, top; };
+    struct CRGBA { uint8_t r, g, b, a; };
+
+    using CalcScreenFn = bool (*)(const RwV3d*, RwV3d*, float*, float*, bool, bool);
+    using BonePosFn = void (*)(void*, RwV3d&, uint32_t, bool);
+    using DrawRectFn = void (*)(const CRect*, const CRGBA*);
+    using FontScaleFn = void (*)(float);
+    using FontColorFn = void (*)(const CRGBA*);
+    using FontU8Fn = void (*)(uint8_t);
+    using FontI8Fn = void (*)(int8_t);
+    using FontFloatFn = void (*)(float);
+    using FontBgFn = void (*)(uint8_t, uint8_t);
+    using FontPrintFn = void (*)(float, float, uint16_t*);
+    using FontFlushFn = void (*)();
+
+    struct NativeHudApi {
+        bool looked = false;
+        bool ready = false;
+        const int32_t* rsGlobal = nullptr;
+        CalcScreenFn calcScreen = nullptr;
+        BonePosFn bonePos = nullptr;
+        DrawRectFn drawRect = nullptr;
+        FontScaleFn setScale = nullptr;
+        FontColorFn setColor = nullptr;
+        FontColorFn setDropColor = nullptr;
+        FontU8Fn setOrientation = nullptr;
+        FontFloatFn setCentreSize = nullptr;
+        FontU8Fn setFontStyle = nullptr;
+        FontU8Fn setProportional = nullptr;
+        FontBgFn setBackground = nullptr;
+        FontI8Fn setDropShadow = nullptr;
+        FontI8Fn setEdge = nullptr;
+        FontPrintFn printString = nullptr;
+        FontFlushFn renderFontBuffer = nullptr;
+    };
+    static NativeHudApi api;
+    if (!api.looked) {
+        api.looked = true;
+        if (void* lib = dlopen("libGTASA.so", RTLD_NOLOAD | RTLD_GLOBAL)) {
+            api.rsGlobal = static_cast<const int32_t*>(dlsym(lib, "RsGlobal"));
+            api.calcScreen = reinterpret_cast<CalcScreenFn>(
+                dlsym(lib, "_ZN7CSprite15CalcScreenCoorsERK5RwV3dPS0_PfS4_bb"));
+            api.bonePos = reinterpret_cast<BonePosFn>(
+                dlsym(lib, "_ZN4CPed26GetTransformedBonePositionER5RwV3djb"));
+            api.drawRect = reinterpret_cast<DrawRectFn>(
+                dlsym(lib, "_ZN9CSprite2d8DrawRectERK5CRectRK5CRGBA"));
+            api.setScale = reinterpret_cast<FontScaleFn>(dlsym(lib, "_ZN5CFont8SetScaleEf"));
+            api.setColor = reinterpret_cast<FontColorFn>(dlsym(lib, "_ZN5CFont8SetColorE5CRGBA"));
+            api.setDropColor = reinterpret_cast<FontColorFn>(dlsym(lib, "_ZN5CFont12SetDropColorE5CRGBA"));
+            api.setOrientation = reinterpret_cast<FontU8Fn>(dlsym(lib, "_ZN5CFont14SetOrientationEh"));
+            api.setCentreSize = reinterpret_cast<FontFloatFn>(dlsym(lib, "_ZN5CFont13SetCentreSizeEf"));
+            api.setFontStyle = reinterpret_cast<FontU8Fn>(dlsym(lib, "_ZN5CFont12SetFontStyleEh"));
+            api.setProportional = reinterpret_cast<FontU8Fn>(dlsym(lib, "_ZN5CFont15SetProportionalEh"));
+            api.setBackground = reinterpret_cast<FontBgFn>(dlsym(lib, "_ZN5CFont13SetBackgroundEhh"));
+            api.setDropShadow = reinterpret_cast<FontI8Fn>(dlsym(lib, "_ZN5CFont21SetDropShadowPositionEa"));
+            api.setEdge = reinterpret_cast<FontI8Fn>(dlsym(lib, "_ZN5CFont7SetEdgeEa"));
+            api.printString = reinterpret_cast<FontPrintFn>(dlsym(lib, "_ZN5CFont11PrintStringEffPt"));
+            api.renderFontBuffer = reinterpret_cast<FontFlushFn>(dlsym(lib, "_ZN5CFont16RenderFontBufferEv"));
+            api.ready = api.rsGlobal && api.calcScreen && api.drawRect && api.setScale &&
+                        api.setColor && api.setDropColor && api.setOrientation &&
+                        api.setCentreSize && api.setFontStyle && api.setProportional &&
+                        api.setBackground && api.setDropShadow && api.setEdge &&
+                        api.printString && api.renderFontBuffer;
+            if (!api.ready) {
+                ENGINE_LOGE("DIAG nametags: missing libGTASA 2D HUD/font symbols; native nametags disabled");
+            }
+        }
+    }
+    if (!api.ready) return;
+
+    // RsGlobal.maximumWidth (+0x8), maximumHeight (+0xC) — verified in CSprite::CalcScreenCoors 0x6e9e90.
+    const float fResW = static_cast<float>(api.rsGlobal[2]);
+    const float fResH = static_cast<float>(api.rsGlobal[3]);
+    if (!(fResW > 0.0f) || !(fResH > 0.0f)) return;
+
+    constexpr float kDefaultViewRange = 45.0f;
+    constexpr float kFullAlphaDistance = 7.0f;
+
+    struct VisibleTag {
+        const NametagEntry* entry = nullptr;
+        float sx = 0.f;
+        float sy = 0.f;
+        float dist = 0.f;
+    };
+    std::vector<VisibleTag> visible;
+    visible.reserve(entries.size());
+
+    for (const NametagEntry& entry : entries) {
+        auto bodyIt = g_remoteBodies.find(entry.id);
+        if (bodyIt == g_remoteBodies.end() || !bodyIt->second.ped || IsPlaceableVtable(bodyIt->second.ped))
+            continue;
+        void* ped = bodyIt->second.ped;
+        RwV3d worldPos{0.f, 0.f, 0.f};
+        const auto* rawPed = static_cast<const unsigned char*>(ped);
+        bool havePos = false;
+        if (api.bonePos && *reinterpret_cast<void* const*>(rawPed + 0x20) &&
+            *reinterpret_cast<void* const*>(rawPed + 0x18)) {
+            // Desktop CNametags.cpp:244: pPlayer->GetBonePosition(BONE_PELVIS, vecPosition)
+            api.bonePos(ped, worldPos, 1 /* BONE_PELVIS */, false);
+            havePos = std::isfinite(worldPos.x) && std::isfinite(worldPos.y) && std::isfinite(worldPos.z);
+        }
+        if (!havePos) {
+            float h = 0.f;
+            if (!ReadBodyPos(ped, worldPos.x, worldPos.y, worldPos.z, h)) continue;
+        }
+        worldPos.z += 0.3f;  // CNametags.cpp:248
+
+        RwV3d screenPos{0.f, 0.f, 0.f};
+        api.calcScreen(&worldPos, &screenPos, nullptr, nullptr, false, false);
+        if (!(screenPos.z > 0.1f) || screenPos.z >= kDefaultViewRange) continue;
+        if (screenPos.x <= -50.0f || screenPos.x >= fResW + 50.0f ||
+            screenPos.y <= -50.0f || screenPos.y >= fResH + 50.0f) continue;
+
+        visible.push_back({&entry, screenPos.x, screenPos.y, screenPos.z});
+    }
+    if (visible.empty()) return;
+
+    std::sort(visible.begin(), visible.end(), [](const VisibleTag& a, const VisibleTag& b) {
+        return a.dist > b.dist;  // CNametags::CompareNametagDistance (far to near)
+    });
+
+    auto drawRect = [&](float left, float top, float width, float height, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+        if (!(width > 0.0f) || !(height > 0.0f)) return;
+        const CRect rect{left, top + height, left + width, top};
+        const CRGBA color{r, g, b, a};
+        api.drawRect(&rect, &color);
+    };
+
+    const float fontScale = std::clamp(0.45f * (fResH / 720.0f), 0.35f, 1.25f);
+    const CRGBA shadowColor{0, 0, 0, 255};
+    uint16_t wideBuf[128];
+
+    for (const VisibleTag& v : visible) {
+        const NametagEntry& entry = *v.entry;
+        const float fHealth = std::clamp(entry.healthPct, 0.0f, 100.0f) * 7.52f;
+        if (!(fHealth > 0.0f)) continue;
+
+        const float alphaMod = (v.dist < kFullAlphaDistance)
+            ? 1.0f
+            : std::clamp(1.0f - ((v.dist - kFullAlphaDistance) / (kDefaultViewRange - kFullAlphaDistance)), 0.0f, 1.0f);
+        const uint8_t ucAlpha = static_cast<uint8_t>(180.0f * alphaMod);
+
+        // Health & armor bars (CNametags.cpp:286-367).
+        const float fHealthBar = fHealth / (750.0f / 510.0f);
+        long lRed = 0;
+        long lGreen = 0;
+        if (fHealthBar > 255.0f) {
+            lRed = std::clamp(static_cast<long>(512.0f - fHealthBar), 0L, 255L);
+            lGreen = 255;
+        } else {
+            lRed = 255;
+            lGreen = std::clamp(static_cast<long>(fHealthBar), 0L, 255L);
+        }
+        const uint8_t rFill = static_cast<uint8_t>(lRed);
+        const uint8_t gFill = static_cast<uint8_t>(lGreen);
+        const uint8_t rBack = static_cast<uint8_t>(lRed * 0.33f);
+        const uint8_t gBack = static_cast<uint8_t>(lGreen * 0.33f);
+
+        const float fHeight = fResH * 0.011f;
+        const float fWidth = fResW * 0.060f;
+        const float fTopOffset = fResH * 0.025f;
+        const float fBorder = fResW * 0.003f;
+        const float fRemovedWidth = std::clamp(fWidth - (fHealthBar / 512.0f * fWidth), 0.0f, fWidth);
+
+        const float baseLeft = v.sx - fWidth * 0.5f;
+        const float baseTop = v.sy + fTopOffset;
+
+        // Outer black background / border
+        drawRect(baseLeft - fBorder, baseTop - fBorder,
+                 fWidth + fBorder * 2.0f, fHeight + fBorder * 2.0f, 0, 0, 0, ucAlpha);
+
+        // Armor border
+        if (entry.armor > 0.0f) {
+            const float fArmorAlpha = (std::clamp(entry.armor, 0.0f, 100.0f) / 100.0f) * (static_cast<float>(ucAlpha) / 255.0f);
+            const uint8_t ucArmorAlpha = static_cast<uint8_t>(std::clamp(255.0f * fArmorAlpha, 0.0f, 255.0f));
+            drawRect(baseLeft - fBorder, baseTop - fBorder, fBorder, fHeight + fBorder * 2.0f, 179, 177, 167, ucArmorAlpha);
+            drawRect(baseLeft + fWidth, baseTop - fBorder, fBorder, fHeight + fBorder * 2.0f, 179, 177, 167, ucArmorAlpha);
+            drawRect(baseLeft, baseTop - fBorder, fWidth, fBorder, 179, 177, 167, ucArmorAlpha);
+            drawRect(baseLeft, baseTop + fHeight, fWidth, fBorder, 179, 177, 167, ucArmorAlpha);
+        }
+
+        // Health bar (filled + depleted background)
+        const float filledW = fWidth - fRemovedWidth;
+        drawRect(baseLeft, baseTop, filledW, fHeight, rFill, gFill, 0, ucAlpha);
+        drawRect(baseLeft + filledW, baseTop, fRemovedWidth, fHeight, rBack, gBack, 0, ucAlpha);
+
+        // Nickname centered above the bar (CNametags.cpp:277-281).
+        if (!entry.text.empty()) {
+            size_t outLen = 0;
+            for (unsigned char ch : entry.text) {
+                if (outLen >= 127) break;
+                if (ch < 0x20 || ch == '~') ch = ' ';
+                wideBuf[outLen++] = static_cast<uint16_t>(ch);
+            }
+            wideBuf[outLen] = 0;
+            if (outLen > 0) {
+                api.setFontStyle(1);      // FONT_SUBTITLES
+                api.setProportional(1);
+                api.setBackground(0, 0);
+                api.setOrientation(0);    // 0 = ALIGN_CENTER (verified at 0x6cf1dc)
+                api.setCentreSize(fResW);
+                api.setEdge(0);
+                api.setDropShadow(1);
+                api.setDropColor(&shadowColor);
+                api.setScale(fontScale);
+                const CRGBA nickColor{entry.r, entry.g, entry.b, 255};
+                api.setColor(&nickColor);
+                api.printString(std::floor(v.sx), std::floor(v.sy), wideBuf);
+            }
+        }
+    }
+
+    api.renderFontBuffer();
+    api.setDropShadow(0);
+}
+
+static void HudDrawHook() {
+    if (g_originalHudDraw) g_originalHudDraw();
+    RenderNativePlayerNametags();
+}
+
 static void ProcessCarGenerators() {
     if (g_allowAmbientVehicles.load(std::memory_order_relaxed) && g_processCarGenerators) g_processCarGenerators();
 }
@@ -7038,6 +7284,21 @@ bool InstallServerSessionHook() {
     } else {
         g_processPedsAfterPreRender = nullptr;
         ENGINE_LOGE("DIAG attach: could not hook CWorld::ProcessPedsAfterPreRender, attached objects keep the pre-physics lead");
+    }
+    // CHud::Draw (libGTASA 2.10 arm64 JUMP_SLOT 0x845ec8, called from Render2dStuff 0x4d8a2c
+    // after 3D rendering and 2D RwRenderState setup, before CTouchInterface::DrawAll and
+    // CFont::RenderFontBuffer). Draws world-attached player nametags in the exact same GL frame
+    // as the 3D scene (desktop CNametags::DoPulse, CNametags.cpp:48-375).
+    std::array<Import, 1> hudDrawImports{{
+        {"_ZN4CHud4DrawEv", 0x845ec8, reinterpret_cast<void*>(&HudDrawHook)},
+    }};
+    g_originalHudDraw = reinterpret_cast<decltype(g_originalHudDraw)>(
+        dlsym(handle, hudDrawImports[0].symbol));
+    if (g_originalHudDraw && BindImports(handle, hudDrawImports)) {
+        ENGINE_LOGI("DIAG nametags: CHud::Draw hook installed (same-frame GL nametag renderer)");
+    } else {
+        g_originalHudDraw = nullptr;
+        ENGINE_LOGE("DIAG nametags: could not hook CHud::Draw");
     }
     dlclose(handle);
     ENGINE_LOGI("Server session dispatcher installed before GTA threads (DoGameState)");
@@ -7826,6 +8087,10 @@ void SetPedVitals(uint32_t id, float health, float armor) {
 void RequestRemoteReset() {
     ++g_localLife;
     g_pendingDamage.clear();
+    {
+        std::lock_guard<std::mutex> lock(g_nametagMutex);
+        g_nametagEntries.clear();
+    }
     g_pendingLocalHealth = g_pendingLocalArmor = -1.f;
     {
         std::lock_guard lock(g_localPlacementMutex);
@@ -8293,6 +8558,7 @@ void SetPedHost(uint32_t, bool) {}
 void NoteObservedPedSync(uint32_t, const float*, const float*, const float*, uint64_t) {}
 void ForgetRemote(uint32_t) {}
 void RequestRemoteReset() {}
+void SetPlayerNametags(std::vector<NametagEntry>) {}
 void NoteRemoteVehicle(uint32_t, int, float, float, float, float) {}
 void NoteVehicleStartSync(uint32_t, const float*, const float*, const float*, const float*, float) {}
 void NoteRemoteSeat(uint32_t, uint32_t, uint8_t) {}

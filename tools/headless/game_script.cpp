@@ -513,6 +513,7 @@ bool CopyCameraViewMatrix(float out[16]) {
     std::memcpy(out, g_hostViewMatrix, sizeof(g_hostViewMatrix));
     return true;
 }
+void SetPlayerNametags(std::vector<NametagEntry>) {}
 bool IsAmbientSphereVisible(float, float, float, float, bool&) { return false; }
 uint32_t NoteScriptPed(int model, float x, float y, float z, float) {
     if (model < 0 || model > 312 || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return 0;
