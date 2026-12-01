@@ -49,6 +49,8 @@ void SyncPlayerNametagOnNickChange(uint32_t id, const std::string& oldNick, cons
 void RpcSetPlayerNametagColor(uint32_t id, uint8_t r, uint8_t g, uint8_t b);
 void RpcRemovePlayerNametagColor(uint32_t id);
 void RpcSetPlayerNametagShowing(uint32_t id, bool showing);
+// CNametags::DoPulse / DrawTagForPlayer (CNametags.cpp:48-375). VM thread only.
+void AppendPlayerNametags(std::string& frame, int screenW, int screenH);
 void RpcSetWantedLevel(uint8_t level);
 
 // Thread-safe vehicle flag updates from server sync packets (VEHICLE_RESYNC, VEHICLE_SPAWN,

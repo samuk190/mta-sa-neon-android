@@ -3737,6 +3737,8 @@ std::string LuaVMStub::pumpDx(bool renderFrame) {
     PublishClientObjects();
     diagPump.lap(6);
     if (!WorldRPG::Debug::Flag("nodx")) {
+        // CClientGame.cpp:975-978: default player nametags (nick, health, armor) before HUD/DX render.
+        Script::AppendPlayerNametags(g_dx.frame, g_dx.screenW, g_dx.screenH);
         DxSetAspectRatioAdjustmentAllowed(true);
         fireHandlers("onClientHUDRender", 0, ClientRootElement());
         DxSetAspectRatioAdjustmentAllowed(false);
