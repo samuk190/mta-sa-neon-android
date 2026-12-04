@@ -9,6 +9,7 @@
 #include "WorldShaderRuntime.h"
 #include "EngineAssets.h"
 #include "EngineModelLoader.h"
+#include "IfpConvert.h"
 #include "EngineRenderer.h"
 #include "../gtasa/GameEngine.h"
 #include "LuaApiExtra.h"
@@ -144,58 +145,6 @@ std::string ReadFixedCString(const std::uint8_t* p, size_t cap) {
     size_t len = 0;
     while (len < cap && p[len] != 0) ++len;
     return std::string(reinterpret_cast<const char*>(p), len);
-}
-
-void ParseIfpAnimNames(const std::vector<std::uint8_t>& data, std::vector<std::string>& outNames) {
-    outNames.clear();
-    if (data.size() < 36) return;
-    if (std::memcmp(data.data(), "ANP3", 4) == 0) {
-        // GTA:SA IFP v3 (ANP3): [4B magic][4B size][24B internalName][4B numAnims]
-        // Each animation starts with [24B animName][4B numObjects][4B frameDataSize][4B unknown].
-        const std::uint32_t numAnims = ReadLeU32(data.data() + 32);
-        if (numAnims == 0 || numAnims > 4096) return;
-        size_t pos = 36;
-        for (std::uint32_t a = 0; a < numAnims && pos + 36 <= data.size(); ++a) {
-            std::string name = ReadFixedCString(data.data() + pos, 24);
-            const std::uint32_t numObjects = ReadLeU32(data.data() + pos + 24);
-            const std::uint32_t frameDataSize = ReadLeU32(data.data() + pos + 28);
-            if (!name.empty()) outNames.push_back(std::move(name));
-            pos += 36;
-            // Walk objects to reach the next animation header when frame data is present.
-            size_t objPos = pos;
-            bool ok = true;
-            for (std::uint32_t o = 0; o < numObjects; ++o) {
-                if (objPos + 44 > data.size()) { ok = false; break; }
-                const std::uint32_t frameType = ReadLeU32(data.data() + objPos + 24);
-                const std::uint32_t numFrames = ReadLeU32(data.data() + objPos + 28);
-                objPos += 44;
-                const size_t stride = (frameType == 3) ? 10u : (frameType == 4 ? 16u : 20u);
-                const size_t bytes = static_cast<size_t>(numFrames) * stride;
-                if (bytes > data.size() - objPos) { ok = false; break; }
-                objPos += bytes;
-            }
-            if (ok) {
-                pos = objPos;
-            } else if (frameDataSize <= data.size() - pos) {
-                pos += frameDataSize;
-            } else {
-                break;
-            }
-        }
-    } else if (std::memcmp(data.data(), "ANPK", 4) == 0) {
-        // GTA3/VC IFP v1 (ANPK): scan chunk headers for NAME chunks.
-        size_t pos = 8;
-        while (pos + 8 <= data.size()) {
-            const std::uint32_t chunkSize = ReadLeU32(data.data() + pos + 4);
-            const size_t aligned = (static_cast<size_t>(chunkSize) + 3u) & ~size_t{3u};
-            if (aligned > data.size() - (pos + 8)) break;
-            if (std::memcmp(data.data() + pos, "NAME", 4) == 0 && chunkSize > 0) {
-                std::string name = ReadFixedCString(data.data() + pos + 8, chunkSize);
-                if (!name.empty()) outNames.push_back(std::move(name));
-            }
-            pos += 8 + aligned;
-        }
-    }
 }
 
 void UnlinkImageModels(uint32_t imgId) {
@@ -428,8 +377,9 @@ bool LooksCol(const std::string& data) {
     return LooksColBytes(std::span(reinterpret_cast<const std::uint8_t*>(data.data()), data.size()));
 }
 
+// CIFPEngine::IsIFPData (CIFPEngine.cpp:158-162); the version is checked by IfpConvert like CClientIFP::ReadIFPByVersion.
 bool LooksIfpBytes(std::span<const std::uint8_t> data) {
-    return data.size() >= 32 && std::memcmp(data.data(), "ANP", 3) == 0 && (data[3] == 'K' || data[3] == '3');
+    return data.size() > 32 && std::memcmp(data.data(), "ANP", 3) == 0;
 }
 
 bool LooksIfp(const std::string& data) {
@@ -546,6 +496,12 @@ int LoadIFP(lua_State* L) {
             return FailFalse(L, Usage("engineLoadIFP", "Error loading IFP", input), true);
     }
 
+    // CClientIFP::Load (CClientIFP.cpp:42-70): a file the desktop reader refuses is "Error loading IFP". What it
+    // reads (ANPK, ANP2 or ANP3) goes to the engine as the compressed ANP3 the desktop would have built.
+    IfpConvert::Result converted;
+    if (!IfpConvert::ToEngineAnp3(bytes, block, converted))
+        return FailFalse(L, Usage("engineLoadIFP", "Error loading IFP", isRaw ? "Corrupt IFP file data" : input), true);
+
     const std::string blockKey = LowerAscii(block);
     const uint32_t id = CreateResourceElement("ifp");
     if (!id) return FailFalse(L, Usage("engineLoadIFP", "Error loading IFP", "resource element unavailable"), true);
@@ -553,10 +509,12 @@ int LoadIFP(lua_State* L) {
     asset.generation = ActiveVmOwnerGeneration();
     asset.blockName = block;
     asset.blockKey = blockKey;
-    ParseIfpAnimNames(bytes, asset.animNames);
+    asset.animNames = std::move(converted.animNames);
     std::string engineAlias;
-    if (NativeLoadIFP(bytes, &engineAlias) && !engineAlias.empty()) {
+    if (NativeLoadIFP(converted.anp3, &engineAlias) && !engineAlias.empty()) {
         Game::RegisterCustomIfpAlias(blockKey, engineAlias);
+    } else {
+        LUA_LOGI("DIAG engineLoadIFP: block %s was not loaded into the engine", block.c_str());
     }
     asset.bytes = std::move(bytes);
     g_ifpAssets.emplace(id, std::move(asset));

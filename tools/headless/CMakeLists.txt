@@ -63,6 +63,7 @@ set(NATIVE_SOURCES
     "${NATIVE_DIR}/shared/BreakEffects.cpp"
     "${NATIVE_DIR}/shared/EngineModelLoader.cpp"
     "${NATIVE_DIR}/shared/EngineAssets.cpp"
+    "${NATIVE_DIR}/shared/IfpConvert.cpp"
     "${NATIVE_DIR}/shared/SampMapParser.cpp"
     "${NATIVE_DIR}/shared/LuaEngineApi.cpp"
     "${NATIVE_DIR}/shared/LuaCategoryHooks.cpp"
@@ -249,6 +250,8 @@ target_link_libraries(neon_core PRIVATE luaapi rocketweb ZLIB::ZLIB neon_cryptop
 # PacketReliability, PacketOrdering); the calls come from NeonJoinProtocol.cpp.
 add_executable(neon_headless "${HEADLESS_DIR}/main.cpp" $<TARGET_OBJECTS:neon_core>)
 add_executable(neon_resource_tests "${HEADLESS_DIR}/resource_tests.cpp" $<TARGET_OBJECTS:neon_core>)
+# IfpConvert alone: custom IFP files (ANPK / ANP2 / ANP3) rewritten for CAnimManager::LoadAnimFile.
+add_executable(neon_ifp_convert_tests "${HEADLESS_DIR}/ifp_convert_tests.cpp" "${NATIVE_DIR}/shared/IfpConvert.cpp")
 add_executable(neon_dx_conversion_tests "${HEADLESS_DIR}/dx_conversion_tests.cpp" $<TARGET_OBJECTS:neon_core>)
 add_executable(neon_ped_query_tests "${HEADLESS_DIR}/ped_query_tests.cpp" $<TARGET_OBJECTS:neon_core>)
 add_executable(neon_spatial_tests "${HEADLESS_DIR}/spatial_tests.cpp" $<TARGET_OBJECTS:neon_core>)

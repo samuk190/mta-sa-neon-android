@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed — server custom animations (`engineLoadIFP`) reach the GTA engine in every IFP version
+
+- **`engineLoadIFP` (`shared/IfpConvert.cpp`, `shared/EngineAssets.cpp`)**: follows desktop `CClientIFP` (`CClientIFP.cpp:42-1152`). ANPK (IFP v1), ANP2 and ANP3 files are read as the desktop reads them, bone ids are taken from bone names (GTA III names too), every key frame is compressed, and the 32 ped bones a file leaves out get the desktop rest-pose frame. The result goes to `CAnimManager::LoadAnimFile` as compressed ANP3. Before this, ANPK and ANP2 files returned an element but never reached the engine, so `setPedAnimation` / `engineReplaceAnimation` with that block did nothing. A file the desktop cannot read now fails with "Error loading IFP" (`CIFPEngine::IsIFPData` raw check, `CIFPEngine.cpp:158-162`). Deviation: sequences with no frames are dropped, because GTA's frame lookup needs at least one key frame.
+- **`NativeLoadIFP` (`shared/EngineModelLoader.cpp`)**: GTA never frees an animation block or its hierarchy slots (180 blocks, 2500 hierarchies). Loading the same file again (a resource restart or a reconnect) now reuses the block that is already loaded instead of taking new slots until the "no room" guard refuses it.
+- Host tests: `neon_ifp_convert_tests` (ANPK/ANP2/ANP3 conversion, truncated and invalid files); `neon_resource_tests` 880/880. Not yet run on a device.
+
 ### Fixed — desktop/Android parity audit (`docs/DESKTOP_VS_ANDROID_INVESTIGATION.md`)
 
 - **`ENTITY_ADD` / packet 81 Lua types (`EntityAddCore.cpp`, `LuaVMStub.cpp`)**: `LUA_TTABLEREF=9`, `LUA_TSTRING_LONG=10` (`CLuaArgument.h:25-26`); long strings keep byte-align; outbound `WriteLuaValue` writes doubles and `LUA_TSTRING_LONG` when needed.

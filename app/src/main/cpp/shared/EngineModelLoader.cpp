@@ -786,6 +786,32 @@ bool NativeLoadIFP(std::span<const std::uint8_t> ifpBytes, std::string* outEngin
             HOOK_LOGE("IFP: CAnimManager globals not resolved; animation block skipped");
             return;
         }
+        // GTA never frees a block or its hierarchy slots, so the same file loaded again (a resource restart, a
+        // reconnect, two resources shipping one IFP) is given the block it already has instead of a new one.
+        // Compared with the name field blanked, since that is the only part that differs between loads.
+        std::memset(copy.data() + kHeaderName, 0, 24);
+        struct LoadedIfp {
+            std::vector<std::uint8_t> bytes;
+            std::string alias;
+        };
+        static std::vector<LoadedIfp> loadedIfps;  // game thread only
+        const auto blockLoaded = [&](const std::string& name) {
+            for (std::int32_t i = 0; i < *numBlocks && i < kMaxBlocks; ++i) {
+                const std::uint8_t* b = blocks + static_cast<std::size_t>(i) * 0x20u;
+                if (strncmp(reinterpret_cast<const char*>(b), name.c_str(), 16) == 0) return b[0x10] != 0;
+            }
+            return false;
+        };
+        for (const LoadedIfp& previous : loadedIfps) {
+            if (previous.bytes != copy || !blockLoaded(previous.alias)) continue;
+            HOOK_LOGI("DIAG IFP: same file as block %s, reused (hierarchies used %d of %d)", previous.alias.c_str(),
+                      *numAnims, kMaxHierarchies);
+            registeredAlias = previous.alias;
+            loaded = true;
+            return;
+        }
+        std::vector<std::uint8_t> cacheKey = copy;
+
         std::int32_t fileAnims = 0;
         std::memcpy(&fileAnims, copy.data() + kHeaderCount, sizeof(fileAnims));
         if (fileAnims <= 0 || *numAnims < 0 || *numBlocks < 0 ||
@@ -800,7 +826,6 @@ bool NativeLoadIFP(std::span<const std::uint8_t> ifpBytes, std::string* outEngin
         static std::uint32_t aliasSerial = 0;
         char alias[kAliasMax + 1] = {};
         std::snprintf(alias, sizeof(alias), "wrifp%u", ++aliasSerial);
-        std::memset(copy.data() + kHeaderName, 0, 24);
         std::memcpy(copy.data() + kHeaderName, alias, std::strlen(alias));
 
         RwMemory mem{copy.data(), static_cast<std::uint32_t>(copy.size())};
@@ -821,8 +846,12 @@ bool NativeLoadIFP(std::span<const std::uint8_t> ifpBytes, std::string* outEngin
                       *reinterpret_cast<const std::int32_t*>(b + 0x18), firstAnim, *numAnims, kMaxHierarchies);
             break;
         }
-        if (!found) HOOK_LOGE("IFP: block %s was not registered by LoadAnimFile", alias);
-        else registeredAlias = alias;
+        if (!found) {
+            HOOK_LOGE("IFP: block %s was not registered by LoadAnimFile", alias);
+        } else {
+            registeredAlias = alias;
+            loadedIfps.push_back({std::move(cacheKey), alias});
+        }
         loaded = found;
     });
     if (loaded && outEngineAlias) *outEngineAlias = std::move(registeredAlias);
