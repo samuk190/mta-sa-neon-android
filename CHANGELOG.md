@@ -8,15 +8,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
-### Fixed — desktop/Android parity audit, first batch (`docs/DESKTOP_VS_ANDROID_INVESTIGATION.md`)
+### Fixed — desktop/Android parity audit (`docs/DESKTOP_VS_ANDROID_INVESTIGATION.md`)
 
-- **`ENTITY_ADD` Lua argument type IDs (`shared/entity/EntityAddCore.cpp`)**: `LUA_TTABLEREF` is `9` and `LUA_TSTRING_LONG` is `10` on desktop (`CLuaArgument.h:25-26`); Android had them swapped, which misaligned any custom data holding a table ref or long string. Strings longer than 512 bytes are now kept instead of discarded (up to 65535).
-- **Weapon property names (`shared/LuaWeaponApi.cpp`, `gtasa/WorldNativeHooks.cpp`)**: `firing_speed` and `required_skill_level` now reach `CWeaponInfo` (they were sent under names the native setter did not check). `speed` and `req_stat_level` are accepted on read.
-- **Ped fighting style (`gtasa/WorldNativeHooks.cpp`)**: `NativeSetPedFightingStyle` ORs `0x20` into `m_nAllowedAttackMoves` as desktop `CPedSA::SetFightingStyle` does, instead of zeroing it.
-- **`Matrix` rotation (`shared/LuaOopApi.cpp`)**: `Matrix:setRotation` / `Matrix(..., rot)` use the desktop `CMatrix::SetRotation` convention and `Matrix:getRotation` inverts it.
-- **`load()` sandbox (`shared/LuaVmSet.cpp`, `shared/LuaResourceApi.cpp`)**: Lua 5.3 chunks inherit the caller's `_ENV` instead of falling back to shared `_G`. `load()` accepts the `mode` and `env` arguments and rejects binary chunks when mode is `t`.
+- **`ENTITY_ADD` / packet 81 Lua types (`EntityAddCore.cpp`, `LuaVMStub.cpp`)**: `LUA_TTABLEREF=9`, `LUA_TSTRING_LONG=10` (`CLuaArgument.h:25-26`); long strings keep byte-align; outbound `WriteLuaValue` writes doubles and `LUA_TSTRING_LONG` when needed.
+- **Weapon property names (`LuaWeaponApi.cpp`, `WorldNativeHooks.cpp`)**: `firing_speed` / `required_skill_level` (and `speed` / `req_stat_level`) reach `CWeaponInfo`.
+- **Ped fighting style / RPC natives (`WorldNativeHooks.cpp`, `LuaPedApi.cpp`)**: `NativeSetPedFightingStyle` ORs `0x20` into allowed moves (`CPedSA.cpp:850-860`); `RpcSetPedFightingStyle` / `MoveAnim` / `Headless` call `WorldNative` setters. Headless uses `CPed::RemoveBodyPart(2)`; restore clears `bRemoveHead` directly, because vanilla libGTASA sets that flag for any body part and has no desktop restore hook.
+- **`Matrix` rotation (`LuaOopApi.cpp`)**: desktop `CMatrix::SetRotation` / `GetRotation` (`CMatrix.h:221-279`), including scale preserve.
+- **`load()` sandbox + resource globals (`LuaVmSet.cpp`, `LuaResourceApi.cpp`, `LuaVMStub.cpp`)**: Lua 5.3 inherits caller `_ENV`; `resource` / `resourceName` / `guiRoot` set like `CLuaMain.cpp:170-180`.
+- **`SET_CONTROL_STATE` / `setControlState` (`ControlToggles.cpp`, `LuaPedApi.cpp`, `LuaApiExtra.cpp`)**: local player forces pad via `MaskGetter` (`CClientPad.cpp:133-208`, `CInputRPCs.cpp:220-239`). `false` releases the forced press and never blocks the player's own input.
+- **Server RPC queue (`ServerRpc.cpp`)**: stays at 4096 (alpha.10); the comment and `neon_server_rpc_tests` now match that bound.
+- **Pure sync camera + XY clamp (`NeonJoinProtocol.cpp`)**: `WriteCameraOrientation` (`CNetAPI.cpp:1023-1114`); `SFloatSync<14,10>` clamps before `*1024`; Z clamped to `±99999`.
+- **`MAP_INFO` nametags/radar (`CorePackets.cpp`, `LuaFieldApi.cpp`)**: `SMapInfoFlagsSync` (`CPacketHandler.cpp:2457-2458`).
+- **`CHAT_ECHO` (`PacketHandler.cpp`, `LuaVMStub.cpp`)**: `onClientChatMessage` gets the speaker as source and the real `messageType` (`CPacketHandler.cpp:1474-1541`); the line keeps its RGB base colour.
+- **`PLAYER_CHANGE_NICK`**: empty old nick pushes `false` (`CPacketHandler.cpp:1456-1465`).
+- **Bullet sync receive mask (`CombatSync.cpp`)**: uses `SYNC_SETTINGS` weapon mask.
+- **`SendVehicleDamageSync`**: per-part dirty bits (`SyncStructures.h:1709-1727`).
+- **`gui-gridlist`**: visible rows from height + `scroll`/`scrollX` (no 8-row hard cap).
 
-Not yet done from the audit: `SET_CONTROL_STATE` local-ped check, headless restore, world shaders, camera and vehicle-damage sync, `SYNC_SETTINGS`, and the remaining sections. Not built or run on a device.
+Still open: world-shader trampolines (need verified `libGTASA.so 2.10` disasm), many Batch 3–5 gaps. Not yet run on a device.
 
 ### Fixed — the on-screen keyboard no longer shrinks the whole DX screen
 
@@ -42,7 +51,7 @@ With a DX input focused (the World RPG login), the Android keyboard scaled the w
 
 Device `DIAG pump` / `DIAG timer` logs on the login screen showed `total=466–503 ms` with only `cpu=18–22 ms`: 95% of each `mta-net` pulse was blocked in `GameTasks::Run` / `GameTasks::RunQuery` waiting for GTA's 33.3 ms frames (`timers=330–367 ms` from `worldrpg_map_ruas_ls` calling 8× `engineImportTXD` in a loop plus `vehicle_labels` and `drift_smoke` calling `getElementsWithinRange`; `misc=46 ms` from `PulseSpatial`; `render=69 ms`). Because `login_camera.lua` moves the camera in `onClientPreRender`, a 500 ms pulse updated the camera at 2 FPS.
 - `GameTasks::Service()` (`gtasa/GameTasks.cpp`) now drains follow-up `Run` and `RunQuery` tasks within a 4 ms per-frame cap (500 µs grace wait) in FIFO order, instead of exiting after the first `Run` task and forcing every subsequent `engineImportTXD` to sleep a full 33.3 ms GTA frame.
-- `LuaSpatialApi::Collect()` (`shared/LuaSpatialApi.cpp`) now runs at most one blocking `Game::CopySpatialScene()` round-trip per 30 ms (reusing the sampled native positions/bounds across `PulseSpatial()` and `getElementsWithinRange()` calls in the same frame), uses `std::unordered_map`, and skips attachment propagation when no attachments exist.
+- `LuaSpatialApi::Collect()` (`shared/LuaSpatialApi.cpp`) now runs at most one blocking `Game::CopySpatialScene()` round-trip per 30 ms (reusing the sampled native positions/bounds across `PulseSpatial()` and `getElementsWithinRange()` calls in the same frame), uses `std::unordered_map`, and skips attachment propagation when no attachments exist. Live `CopyPose` / `CopyRemotePose` positions are kept when that native round-trip is skipped (throttle or `Collect(false)`); only the previous native radius is reused for those ids so `ApplyServerSpawn` / `setElementPosition` still fire `onClientColShapeLeave` (`spatial_tests` leaves==1).
 
 ### Fixed — server panels laid out for a screen smaller than any desktop
 

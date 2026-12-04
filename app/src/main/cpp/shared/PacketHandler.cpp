@@ -175,9 +175,12 @@ bool HandleChatEcho(const uint8_t* body, size_t length, size_t bits) {
     std::snprintf(prefix, sizeof(prefix), "#%02X%02X%02X", msg.red, msg.green, msg.blue);
     const std::string colored = std::string(prefix) + msg.text;
     PKT_LOGI("ChatEcho: %s", colored.c_str());
-    const bool notCancelled = WorldRPG::Script::ActiveVmOnChat(msg.text.c_str(), msg.red, msg.green, msg.blue);
-    if (notCancelled)
-        WorldRPG::JniBridge::PostGameLine(0, colored.c_str());
+    const uint32_t speaker = (msg.speaker != 0 && msg.speaker != 0x1FFFFu) ? msg.speaker : 0;
+    const bool notCancelled = WorldRPG::Script::ActiveVmOnChat(
+        msg.text.c_str(), msg.red, msg.green, msg.blue, msg.messageType, speaker);
+    // Desktop ChatEchoColor keeps the RGB as the line's base colour even when colorCoded,
+    // so text before the first #RRGGBB code stays in that colour.
+    if (notCancelled) WorldRPG::JniBridge::PostGameLine(0, colored.c_str());
     return true;
 }
 

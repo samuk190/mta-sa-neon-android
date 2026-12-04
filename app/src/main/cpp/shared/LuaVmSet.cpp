@@ -14,6 +14,7 @@ extern "C" {
 #include "../net/raknet/RakNetWrapper.h"
 
 #include <algorithm>
+#include <cstring>
 #include <vector>
 
 namespace WorldRPG::Script {

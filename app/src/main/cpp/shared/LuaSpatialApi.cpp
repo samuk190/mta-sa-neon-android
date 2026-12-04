@@ -17,6 +17,7 @@
 #include <map>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace WorldRPG::Script {
 namespace {
@@ -286,10 +287,23 @@ void Collect(bool native) {
     }
     std::vector<Spatial::Element> scene;
     ServerWorld::CopySpatialElements(scene);
+    // Live ped/vehicle poses must survive Collect(false) and the 30 ms CopySpatialScene
+    // throttle. Restoring the previous world snapshot over those undoes ApplyServerSpawn /
+    // setElementPosition and drops onClientColShapeLeave (spatial_tests leaves==1).
+    std::unordered_set<uint32_t> livePose;
+    livePose.reserve(scene.size());
     for(auto& e:scene) {
         float x=0,y=0,z=0,h=0;
-        if(e.id==ServerWorld::LocalPlayer()) { Game::CopyPose(x,y,z,h); e.position={x,y,z}; e.bounds.center=e.position; }
-        else if(!e.shape && Game::CopyRemotePose(e.id,x,y,z)) { e.position={x,y,z}; e.bounds.center=e.position; }
+        if(e.id==ServerWorld::LocalPlayer()) {
+            Game::CopyPose(x,y,z,h);
+            e.position={x,y,z};
+            e.bounds.center=e.position;
+            livePose.insert(e.id);
+        } else if(!e.shape && Game::CopyRemotePose(e.id,x,y,z)) {
+            e.position={x,y,z};
+            e.bounds.center=e.position;
+            livePose.insert(e.id);
+        }
     }
     if(native) {
         Game::CopySpatialScene(scene);
@@ -297,7 +311,14 @@ void Collect(bool native) {
     }
     else for(auto& e:scene) if(!e.shape) {
         const auto* old=world.Find(e.id);
-        if(old && old->generation==e.generation) { e.position=old->position; e.bounds=old->bounds; }
+        if(!old || old->generation!=e.generation) continue;
+        if(livePose.count(e.id)) {
+            e.bounds.radius = old->bounds.radius;
+            e.bounds.center = e.position;
+            continue;
+        }
+        e.position=old->position;
+        e.bounds=old->bounds;
     }
     for(auto& e:scene) ApplySpatialArea(e.id,e.generation,e.interior,e.dimension);
     for(const auto& [id,shape]:localShapes) scene.push_back(shape.element);

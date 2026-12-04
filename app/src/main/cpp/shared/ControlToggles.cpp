@@ -2,6 +2,7 @@
 
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <mutex>
 #include <strings.h>
 
@@ -47,6 +48,10 @@ std::array<bool, kModCommandCount> g_modEnabled = [] {
 }();
 std::atomic<uint64_t> g_gtaDisabled{0};
 std::atomic<bool> g_cursorControlsDisabled{false};
+// Forced local-player pad state (setControlState / SET_CONTROL_STATE / setAnalogControlState).
+std::array<uint8_t, kGtaControlCount> g_forcedDigital{};  // 0 = unset, 2 = forced pressed
+std::array<float, kGtaControlCount> g_forcedAnalog{};
+std::array<uint8_t, kGtaControlCount> g_forcedAnalogSet{};
 
 constexpr uint64_t Bit(Gta control) { return uint64_t{1} << static_cast<unsigned>(control); }
 
@@ -196,6 +201,7 @@ void SetAllControlsEnabled(bool gtaControls, bool modCommands, bool enabled) {
 
 void ResetAll() {
     g_cursorControlsDisabled.store(false, std::memory_order_relaxed);
+    ClearAllForced();
     SetAllControlsEnabled(true, true, true);
 }
 
@@ -213,17 +219,112 @@ bool IsGtaControlDisabled(Gta control) { return (DisabledGtaMask() & Bit(control
 
 int32_t MaskGetter(Getter getter, int32_t raw) {
     if (g_cursorControlsDisabled.load(std::memory_order_relaxed)) return 0;
-    const uint64_t disabled = DisabledGtaMask();
-    if (disabled == 0) return raw;
     const size_t index = static_cast<size_t>(getter);
     if (index >= kGetterCount) return raw;
     const Policy& policy = kPolicy[index];
-    if (!policy.axis) return (disabled & Bit(policy.negative)) ? 0 : raw;
-    // The stick getters return a short in w0; its upper half is not defined, so only the low 16 bits are read.
+    const uint64_t disabled = DisabledGtaMask();
+
+    // Apply forced local pad state after the toggle mask (CClientPad::SetControlState).
+    auto forcedDigital = [&](Gta control) -> int {
+        const size_t i = static_cast<size_t>(control);
+        if (i >= kGtaControlCount) return -1;
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (g_forcedDigital[i] == 0) return -1;
+        return g_forcedDigital[i] == 2 ? 1 : 0;
+    };
+    auto forcedAnalog = [&](Gta control, float& out) -> bool {
+        const size_t i = static_cast<size_t>(control);
+        if (i >= kGtaControlCount) return false;
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (!g_forcedAnalogSet[i]) return false;
+        out = g_forcedAnalog[i];
+        return true;
+    };
+
+    if (!policy.axis) {
+        if (disabled & Bit(policy.negative)) return 0;
+        const int forced = forcedDigital(policy.negative);
+        if (forced >= 0) return forced;
+        float analog = 0.f;
+        if (forcedAnalog(policy.negative, analog)) return analog > 0.f ? 1 : 0;
+        return raw;
+    }
+
+    // Axis: each half can be forced independently. Stick range is [-128, 128].
+    float neg = 0.f, pos = 0.f;
+    bool haveNeg = forcedAnalog(policy.negative, neg);
+    bool havePos = forcedAnalog(policy.positive, pos);
+    if (!haveNeg) {
+        const int d = forcedDigital(policy.negative);
+        if (d >= 0) {
+            haveNeg = true;
+            neg = d > 0 ? 1.f : 0.f;
+        }
+    }
+    if (!havePos) {
+        const int d = forcedDigital(policy.positive);
+        if (d >= 0) {
+            havePos = true;
+            pos = d > 0 ? 1.f : 0.f;
+        }
+    }
+    if (haveNeg || havePos) {
+        if ((disabled & Bit(policy.negative)) != 0) neg = 0.f;
+        if ((disabled & Bit(policy.positive)) != 0) pos = 0.f;
+        if (neg > 0.f) return static_cast<int32_t>(-std::lround(neg * 128.f));
+        if (pos > 0.f) return static_cast<int32_t>(std::lround(pos * 128.f));
+        return 0;
+    }
+
+    if (disabled == 0) return raw;
     const int16_t value = static_cast<int16_t>(raw);
     if (value < 0 && (disabled & Bit(policy.negative))) return 0;
     if (value > 0 && (disabled & Bit(policy.positive))) return 0;
     return raw;
+}
+
+bool SetForcedControlState(const char* name, bool enabled) {
+    const Gta gta = FindGtaControl(name);
+    if (gta == Gta::Count) return false;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    // Desktop setControlState(false) releases a forced press; it never blocks the player's own input.
+    g_forcedDigital[static_cast<size_t>(gta)] = enabled ? 2u : 0u;
+    return true;
+}
+
+void ClearForcedControlState(const char* name) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!name) {
+        g_forcedDigital.fill(0);
+        return;
+    }
+    const Gta gta = FindGtaControl(name);
+    if (gta != Gta::Count) g_forcedDigital[static_cast<size_t>(gta)] = 0;
+}
+
+bool SetForcedAnalogState(const char* name, float value) {
+    const Gta gta = FindGtaControl(name);
+    if (gta == Gta::Count) return false;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    const size_t i = static_cast<size_t>(gta);
+    if (!(value >= 0.f)) {
+        g_forcedAnalogSet[i] = 0;
+        g_forcedAnalog[i] = 0.f;
+        return true;
+    }
+    if (value > 1.f) value = 1.f;
+    g_forcedAnalog[i] = value;
+    g_forcedAnalogSet[i] = 1;
+    // Digital force for the same control is superseded by the analog override.
+    g_forcedDigital[i] = 0;
+    return true;
+}
+
+void ClearAllForced() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_forcedDigital.fill(0);
+    g_forcedAnalog.fill(0.f);
+    g_forcedAnalogSet.fill(0);
 }
 
 }  // namespace WorldRPG::Controls

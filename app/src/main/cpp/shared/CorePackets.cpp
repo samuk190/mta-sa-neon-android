@@ -34,6 +34,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace WorldRPG::JniBridge { void PostGameLine(int kind, const char* text); }
@@ -1157,7 +1158,9 @@ bool HandlePlayerChangeNick(const uint8_t* body, size_t length, size_t bits) {
         Script::SyncPlayerNametagOnNickChange(playerId, oldNick, newNick);
         lua_State* L = Script::ActiveVmState();
         if (!L) return;
-        lua_pushlstring(L, oldNick.data(), oldNick.size());
+        // CPacketHandler.cpp:1456-1465: missing old nick pushes false, not "".
+        if (oldNick.empty()) lua_pushboolean(L, 0);
+        else lua_pushlstring(L, oldNick.data(), oldNick.size());
         lua_pushlstring(L, newNick.data(), newNick.size());
         Script::ActiveVmFireElementEvent(L, "onClientPlayerChangeNick", playerId, 2);
     });
@@ -1557,6 +1560,9 @@ bool HandleMapInfo(const uint8_t* body, size_t length, size_t bits) {
 
     uint8_t mapFlagsRaw = 0;
     if (!reader.ReadBits(&mapFlagsRaw, 3)) return false;
+    // SMapInfoFlagsSync (SyncStructures.h:2241-2256): nametags, radar, clouds.
+    const bool showNametags = (mapFlagsRaw & 0x01u) != 0;
+    const bool showRadar = (mapFlagsRaw & 0x02u) != 0;
     const bool cloudsEnabled = (mapFlagsRaw & 0x04u) != 0;
 
     float gravity = 0.008f;
@@ -1798,6 +1804,7 @@ bool HandleMapInfo(const uint8_t* body, size_t length, size_t bits) {
         if (clockHour < 24 && clockMin < 60) Game::NoteScriptTime(clockHour, clockMin);
         Script::RpcSetMinuteDuration(minuteDuration);
         Script::RpcSetCloudsEnabled(cloudsEnabled);
+        Script::RpcSetMapInfoFlags(showNametags, showRadar);
         Script::RpcSetGravity(gravity);
         Script::RpcSetGameSpeed(gameSpeed);
         Script::RpcSetWaveHeight(waveHeight);
@@ -1991,27 +1998,50 @@ bool SendDestroySatchels() {
 
 bool SendVehicleDamageSync(uint32_t vehicleId, const uint8_t doorStates[6], const uint8_t wheelStates[4],
                            const uint8_t panelStates[7], const uint8_t lightStates[4]) {
-    // CDeathmatchVehicle::SyncDamageModel (CDeathmatchVehicle.cpp:118-129):
-    // [ElementID vehicleId] [SVehicleDamageSync(true, true, true, true, true)]
+    // CDeathmatchVehicle::SyncDamageModel (CDeathmatchVehicle.cpp:118-129) +
+    // SVehiclePartStateSync::Write (SyncStructures.h:1709-1727): per-part dirty bit, then state.
+    struct LastDamage {
+        uint8_t doors[6]{}, wheels[4]{}, panels[7]{}, lights[4]{};
+        bool have = false;
+    };
+    static std::mutex s_damageMu;
+    static std::unordered_map<uint32_t, LastDamage> s_last;
+    LastDamage prev;
+    {
+        std::lock_guard<std::mutex> lock(s_damageMu);
+        prev = s_last[vehicleId];
+    }
     BitStreamWriter w;
     w.Write(MtaIds::Packet::VehicleDamageSync);
     WriteElementId(w, vehicleId);
-    auto writePartStates = [&](const uint8_t* states, size_t count, unsigned bitsPerPart) {
-        // SVehiclePartStateSync::Write (SyncStructures.h:1709-1727): interleaved per part.
+    auto writePartStates = [&](const uint8_t* states, const uint8_t* previous, size_t count, unsigned bitsPerPart,
+                               bool havePrev) {
         for (size_t i = 0; i < count; ++i) {
-            if (states) {
-                WriteFlag(w, true);
-                WriteBitsValue(w, states[i], bitsPerPart);
-            } else {
+            if (!states) {
                 WriteFlag(w, false);
+                continue;
             }
+            const bool changed = !havePrev || previous[i] != states[i];
+            WriteFlag(w, changed);
+            if (changed) WriteBitsValue(w, states[i], bitsPerPart);
         }
     };
-    writePartStates(doorStates, 6, 3);
-    writePartStates(wheelStates, 4, 2);
-    writePartStates(panelStates, 7, 2);
-    writePartStates(lightStates, 4, 2);
-    return DispatchOutboundPacket(MtaIds::Packet::VehicleDamageSync, w, true, true);
+    writePartStates(doorStates, prev.doors, 6, 3, prev.have);
+    writePartStates(wheelStates, prev.wheels, 4, 2, prev.have);
+    writePartStates(panelStates, prev.panels, 7, 2, prev.have);
+    writePartStates(lightStates, prev.lights, 4, 2, prev.have);
+    if (!DispatchOutboundPacket(MtaIds::Packet::VehicleDamageSync, w, true, true)) return false;
+    LastDamage next = prev;
+    next.have = true;
+    if (doorStates) std::memcpy(next.doors, doorStates, sizeof(next.doors));
+    if (wheelStates) std::memcpy(next.wheels, wheelStates, sizeof(next.wheels));
+    if (panelStates) std::memcpy(next.panels, panelStates, sizeof(next.panels));
+    if (lightStates) std::memcpy(next.lights, lightStates, sizeof(next.lights));
+    {
+        std::lock_guard<std::mutex> lock(s_damageMu);
+        s_last[vehicleId] = next;
+    }
+    return true;
 }
 
 bool SendCustomData(uint32_t elementId, const std::string& key, const uint8_t* encodedValue, size_t encodedLen,

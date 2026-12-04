@@ -833,16 +833,36 @@ static void DrawElement(std::string& out, uint32_t id, const GuiElement& element
             AppendText(out, x + 2, box.y, x + w, box.y + header, textColor, alpha, title);
             x += w;
         }
-        for (size_t row = 0; row < element.gridRows.size() && row < 8; ++row) {
-            x = box.x;
-            const double y = box.y + header + static_cast<double>(row) * 16.0;
+        // Desktop CGUIGridList_Impl: rows fill the client area; scroll offsets shift the window.
+        constexpr double kRowH = 16.0;
+        const double bodyH = std::max(0.0, box.h - header);
+        const size_t visibleRows = bodyH > 0.0 ? static_cast<size_t>(std::floor(bodyH / kRowH)) : 0;
+        const size_t totalRows = element.gridRows.size();
+        size_t firstRow = 0;
+        if (visibleRows > 0 && totalRows > visibleRows) {
+            const double maxFirst = static_cast<double>(totalRows - visibleRows);
+            firstRow = static_cast<size_t>(std::lround(maxFirst * std::clamp(element.scroll, 0.0, 100.0) / 100.0));
+            if (firstRow > totalRows - visibleRows) firstRow = totalRows - visibleRows;
+        }
+        double totalColW = 0.0;
+        for (const auto& column : element.columns) totalColW += std::max(8.0, box.w * column.width);
+        const double overflowX = std::max(0.0, totalColW - box.w);
+        const double offsetX = overflowX * std::clamp(element.scrollX, 0.0, 100.0) / 100.0;
+        const size_t lastRow = visibleRows == 0 ? firstRow : std::min(totalRows, firstRow + visibleRows);
+        for (size_t row = firstRow; row < lastRow; ++row) {
+            x = box.x - offsetX;
+            const double y = box.y + header + static_cast<double>(row - firstRow) * kRowH;
             for (size_t col = 0; col < element.columns.size() && col < element.gridRows[row].size(); ++col) {
                 const double w = std::max(8.0, box.w * element.columns[col].width);
+                if (x + w < box.x || x > box.x + box.w) {
+                    x += w;
+                    continue;
+                }
                 const auto& cell = element.gridRows[row][col];
-                if (cell.selected) AppendRect(out, Box{x, y, w, 16.0}, kCheckMark, alpha * 0.45);
+                if (cell.selected) AppendRect(out, Box{x, y, w, kRowH}, kCheckMark, alpha * 0.45);
                 const uint32_t cellColor = 0xFF000000u | (static_cast<uint32_t>(cell.r) << 16) |
                     (static_cast<uint32_t>(cell.g) << 8) | static_cast<uint32_t>(cell.b);
-                AppendText(out, x + 2, y, x + w, y + 16.0, cellColor, alpha * (cell.a / 255.0),
+                AppendText(out, x + 2, y, x + w, y + kRowH, cellColor, alpha * (cell.a / 255.0),
                     OneLine(cell.text.c_str(), cell.text.size()));
                 x += w;
             }

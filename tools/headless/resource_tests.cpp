@@ -565,7 +565,8 @@ void CheckLifecycleEvents(WorldRPG::Script::LuaVMStub& vm) {
     }
     RunLua(vm, "lifecycle-server-remove", R"LUA(
         assert(table.concat(lcLog, " ") == "lc:a|5|nil|lp", "server remove: " .. table.concat(lcLog, " "))
-        assert(getElementData(localPlayer, "lc:a") == nil)
+        -- Desktop CLuaElementDefs::GetElementData returns false when the key is missing.
+        assert(getElementData(localPlayer, "lc:a") == false)
         lcLog = {}
         local e = createElement("dummy")
         lcDummy = e and e.id

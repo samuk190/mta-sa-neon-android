@@ -1516,8 +1516,11 @@ bool NativeSetPedHeadless(uint32_t id, bool headless) {
         if (!ped) return true;
         auto* bytes = static_cast<uint8_t*>(ped);
         if ((bytes[kEntityTypeOff] & 0x07u) != 3u) return true;
+        // Desktop CClientPed::SetHeadless -> CPedSA::RemoveBodyPart((bHeadless) ? 2 : 1, 0). Desktop's
+        // multiplayer hook turns part 1 into "restore"; vanilla libGTASA has no such hook and sets
+        // bRemoveHead for any node (0x5a601c), so restoring clears the flag instead.
         if (headless) {
-            if (g_pedRemoveBodyPart) g_pedRemoveBodyPart(ped, 3, 0);
+            g_pedRemoveBodyPart(ped, 2, 0);
         } else {
             uint64_t flags = 0;
             std::memcpy(&flags, bytes + kPedFlagsOff, sizeof(flags));

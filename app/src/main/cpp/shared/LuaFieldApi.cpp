@@ -19,6 +19,10 @@
 #include "WorldNativeBridge.h"
 #include "../gtasa/GameEngine.h"
 
+namespace WorldRPG::JniBridge {
+void PostGameLine(int kind, const char* text);
+}
+
 extern "C" {
 #include "lua.h"
 #include "lauxlib.h"
@@ -53,7 +57,8 @@ struct Fields {
     bool collisionsSet = false;
     bool collisions = true;
     bool doubleSided = false;
-    bool streamable = false;
+    // Desktop CLuaElementDefs::IsElementStreamable: true unless the element holds a stream reference.
+    bool streamable = true;
     bool lightingSet = false;
     float lighting = 0.f;
 };
@@ -80,6 +85,8 @@ bool g_diagCollision = false;
 bool g_nearSet = false;
 float g_near = 0.3f;
 bool g_clouds = true;
+bool g_showNametags = true;
+bool g_showRadar = true;
 bool g_birds = true;
 float g_rain = 0.f;
 int g_blur = 36;
@@ -1419,7 +1426,7 @@ int l_isElementStreamable(lua_State* L) {
         return 1;
     }
     const auto found = g_fields.find(id);
-    lua_pushboolean(L, found != g_fields.end() && found->second.streamable ? 1 : 0);
+    lua_pushboolean(L, found == g_fields.end() || found->second.streamable ? 1 : 0);
     return 1;
 }
 int l_setElementLighting(lua_State* L) {
@@ -2043,6 +2050,16 @@ void RpcSetCloudsEnabled(bool enabled) {
     WorldNative::SetCloudsEnabled(enabled);
 }
 
+void RpcSetMapInfoFlags(bool showNametags, bool showRadar) {
+    g_showNametags = showNametags;
+    g_showRadar = showRadar;
+    // The activity owns the F11 player map; mirror MAP_INFO like toggleControl("radar").
+    WorldRPG::JniBridge::PostGameLine(20, showRadar ? "radar|1" : "radar|0");
+}
+
+bool MapNametagsEnabled() { return g_showNametags; }
+bool MapRadarEnabled() { return g_showRadar; }
+
 void RpcSetRainLevel(float level) {
     g_rain = level;
     WorldNative::SetRainLevel(level, true);
@@ -2276,6 +2293,9 @@ void RpcResetMapInfo() {
     g_farSet = false;
     g_fogSet = false;
     g_waterSet = false;
+    g_showNametags = true;
+    g_showRadar = true;
+    WorldRPG::JniBridge::PostGameLine(20, "radar|1");
     for (bool& g : g_glitches) g = false;
     for (size_t i = 0; i < sizeof(g_jetpackWeapons) / sizeof(g_jetpackWeapons[0]); ++i) {
         g_jetpackWeapons[i] = (i == 22 || i == 28 || i == 32);

@@ -190,7 +190,8 @@ void WriteBulletHit(Net::BitStreamWriter& w, const BulletHit& hit) {
 }
 
 bool ReceivesBulletSyncWeapon(uint8_t weapon) {
-    return weapon >= 22 && weapon <= 34;
+    // CPacketHandler::Packet_WeaponBulletSync uses the SYNC_SETTINGS weapon mask.
+    return WeaponUsesBulletSync(weapon);
 }
 
 bool ReadPlayerBulletSync(WorldRPG::Net::BitStreamReader& reader, SBulletSync& out) {

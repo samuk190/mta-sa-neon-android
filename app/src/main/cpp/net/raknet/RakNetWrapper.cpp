@@ -195,6 +195,16 @@ void BitStreamWriter::Write(float value) {
     pImpl_->WriteBitsInternal(bytes, 32);
 }
 
+void BitStreamWriter::Write(double value) {
+    uint8_t bytes[8];
+    memcpy(bytes, &value, 8);
+    pImpl_->WriteBitsInternal(bytes, 64);
+}
+
+void BitStreamWriter::AlignWriteToByteBoundary() {
+    while ((pImpl_->bitOffset % 8) != 0) WriteBit(false);
+}
+
 void BitStreamWriter::Write(const char* str) {
     if (!str) {
         Write(static_cast<uint16_t>(0));

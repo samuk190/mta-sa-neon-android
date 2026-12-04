@@ -303,6 +303,11 @@ int SetAnalogControlState(lua_State* L) {
     if (lua_gettop(L) < 2 || lua_isnil(L, 2)) {
         std::lock_guard<std::mutex> lock(g_controlsMutex);
         g_analogOverrides.erase(canonical);
+        // Negative clears the pad override (CClientPad::SetControlState float path).
+        Controls::SetForcedAnalogState(canonical, -1.f);
+        if (const char* opp = AnalogOppositeControl(canonical)) {
+            Controls::SetForcedAnalogState(opp, -1.f);
+        }
         lua_pushboolean(L, 1);
         return 1;
     }
@@ -323,6 +328,10 @@ int SetAnalogControlState(lua_State* L) {
         if (const char* opp = AnalogOppositeControl(canonical)) {
             g_analogOverrides[opp] = 0.0f;
         }
+    }
+    Controls::SetForcedAnalogState(canonical, clamped);
+    if (const char* opp = AnalogOppositeControl(canonical)) {
+        Controls::SetForcedAnalogState(opp, 0.f);
     }
     lua_pushboolean(L, 1);
     return 1;
@@ -433,6 +442,11 @@ int GetElementData(lua_State* L) {
     const char* key = luaL_checkstring(L, 2);
     lua_settop(L, 2);
     PushElementDataValue(L, id, key);
+    // Desktop CLuaElementDefs::GetElementData pushes false when the key is missing, not nil.
+    if (lua_isnil(L, -1)) {
+        lua_pop(L, 1);
+        lua_pushboolean(L, 0);
+    }
     return 1;
 }
 

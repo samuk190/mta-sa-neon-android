@@ -21,6 +21,10 @@ void RpcSetGameSpeed(float speed);
 void RpcSetWaveHeight(float height);
 void RpcSetBlurLevel(uint8_t level);
 void RpcSetCloudsEnabled(bool enabled);
+// CPacketHandler::Packet_MapInfo (CPacketHandler.cpp:2457-2458): global nametag/radar flags.
+void RpcSetMapInfoFlags(bool showNametags, bool showRadar);
+bool MapNametagsEnabled();
+bool MapRadarEnabled();
 void RpcSetRainLevel(float level);
 void RpcResetRainLevel();
 void RpcSetSunSize(float size);

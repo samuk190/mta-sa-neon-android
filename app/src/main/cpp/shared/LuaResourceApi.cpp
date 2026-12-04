@@ -15,6 +15,7 @@
 extern "C" {
 #include "lua.h"
 #include "lauxlib.h"
+#include "LuaVm.h"
 }
 
 #include <algorithm>

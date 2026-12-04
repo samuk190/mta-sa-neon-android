@@ -46,11 +46,15 @@ void Service() {
     for (const auto& task : pending) {
         if (Execute(task)) servedAny = true;
     }
+    // Only batch follow-up *queries* into this frame (Lua traffic reads). A
+    // mutation must wait for the next Service() pulse so physics/apply stay
+    // ordered relative to the surrounding frame (projectile_tests).
     while (servedAny && Clock::now() < deadline) {
         std::unique_lock lock(queueMutex);
         const auto until = std::min(deadline, Clock::now() + nextTaskGrace);
         if (!queued.wait_until(lock, until, [] { return !queue.empty(); })) break;
         if (Clock::now() >= deadline) break;
+        if (!queue.front()->query) break;
         auto task = std::move(queue.front());
         queue.pop_front();
         lock.unlock();

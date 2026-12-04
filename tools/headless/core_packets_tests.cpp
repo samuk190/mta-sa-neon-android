@@ -1494,7 +1494,8 @@ void TestPcCompatTextAndEncodingFixes() {
         Check(out.text == longMsg, "DecodeChatEcho long UTF-8 preserved without truncation");
     }
 
-    // 2. BitStreamReader::AlignReadToByteBoundary + LUA_TSTRING_LONG (kind 9) byte alignment
+    // 2. BitStreamReader::AlignReadToByteBoundary + LUA_TSTRING_LONG (kind 10) byte alignment
+    // Desktop CLuaArgument.h:25-26: LUA_TTABLEREF = 9, LUA_TSTRING_LONG = 10.
     {
         uint8_t buf[3] = {0xAA, 0x55, 0xCC};
         Net::BitStreamReader r(buf, sizeof(buf), sizeof(buf) * 8);
@@ -1521,8 +1522,8 @@ void TestPcCompatTextAndEncodingFixes() {
         ev.Bytes(reinterpret_cast<const uint8_t*>(evName.data()), evName.size());
         ev.Id(1);  // root element (unaligns bitstream!)
         ev.Compressed32(2);  // argument count
-        // Arg 1: LUA_TSTRING_LONG (kind = 9)
-        ev.Bits(9, 4);
+        // Arg 1: LUA_TSTRING_LONG (kind = 10)
+        ev.Bits(10, 4);
         ev.Compressed32(static_cast<uint32_t>(payload.size()));
         // Align write to byte boundary (CLuaArgument::WriteToBitStream)
         const size_t rem = ev.w.GetBitLength() % 8;
@@ -1542,7 +1543,7 @@ void TestPcCompatTextAndEncodingFixes() {
         // Also check Entity::ReadLuaValue with unaligned LUA_TSTRING_LONG
         Pkt datum;
         datum.Bit(true);  // force unaligned offset = 1
-        datum.Bits(9, 4);
+        datum.Bits(10, 4);
         datum.Compressed32(static_cast<uint32_t>(payload.size()));
         const size_t drem = datum.w.GetBitLength() % 8;
         if (drem != 0) datum.Bits(0, static_cast<unsigned>(8 - drem));

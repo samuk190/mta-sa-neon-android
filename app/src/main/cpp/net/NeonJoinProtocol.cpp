@@ -550,10 +550,80 @@ struct NeonJoinClient::Impl {
             w.WriteBits(bytes, static_cast<size_t>(bits));
         };
         auto fixed24 = [&](BitStreamWriter& w, float coord) {
-            int32_t fixed = static_cast<int32_t>(std::lround(static_cast<double>(coord) * 1024.0));
+            // SFloatSync<14,10>::Write (SyncStructures.h:60-76): clamp the float first, then *1024.
+            double d = static_cast<double>(coord);
+            if (d > 8191.0) d = 8191.0;
+            if (d < -8192.0) d = -8192.0;
+            int32_t fixed = static_cast<int32_t>(std::lround(d * 1024.0));
             if (fixed > 8388607) fixed = 8388607;
             if (fixed < -8388608) fixed = -8388608;
             low(w, static_cast<uint32_t>(fixed) & 0xFFFFFFu, 24);
+        };
+        auto writeCameraOrientation = [&](BitStreamWriter& w, float baseX, float baseY, float baseZ) {
+            // CNetAPI::WriteCameraOrientation (CNetAPI.cpp:1023-1114).
+            constexpr float kPi = 3.14159265f;
+            float camX = 0.f, camY = 0.f, camZ = 0.f;
+            float fwdX = 0.f, fwdY = 1.f, fwdZ = 0.f;
+            float view[16];
+            if (WorldRPG::Game::CopyCameraViewMatrix(view)) {
+                // TheCamera+0xA10 is sampled as a CMatrix (right/front/up/pos rows).
+                camX = view[12];
+                camY = view[13];
+                camZ = view[14];
+                fwdX = view[4];
+                fwdY = view[5];
+                fwdZ = view[6];
+            } else {
+                camX = baseX;
+                camY = baseY;
+                camZ = baseZ + 0.6f;
+                fwdX = std::sin(cameraWrapped);
+                fwdY = std::cos(cameraWrapped);
+                fwdZ = 0.f;
+            }
+            float rotZ = std::atan2(fwdX, fwdY);
+            const float planar = std::sqrt(fwdX * fwdX + fwdY * fwdY);
+            float rotX = std::atan2(fwdZ, planar > 1e-6f ? planar : 1e-6f);
+            auto writeRot8 = [&](float value) {
+                float alpha = (value - (-kPi)) / (2.f * kPi);
+                if (alpha < 0.f) alpha = 0.f;
+                if (alpha > 1.f) alpha = 1.f;
+                w.Write(static_cast<uint8_t>(std::lround(alpha * 255.f)));
+            };
+            writeRot8(rotZ);
+            writeRot8(rotX);
+
+            const float relX = baseX - camX, relY = baseY - camY, relZ = baseZ - camZ;
+            const float maxRel = std::max(std::fabs(relX), std::max(std::fabs(relY), std::fabs(relZ)));
+            const float maxAbs = std::max(std::fabs(camX), std::max(std::fabs(camY), std::fabs(camZ)));
+            const bool useAbs = maxAbs < maxRel;
+            const float useX = useAbs ? camX : relX;
+            const float useY = useAbs ? camY : relY;
+            const float useZ = useAbs ? camZ : relZ;
+            const float useMax = useAbs ? maxAbs : maxRel;
+            struct Entry { uint8_t bits; float range; };
+            const Entry table[4] = {{3, 4.f}, {5, 16.f}, {9, 256.f}, {14, 8192.f}};
+            uint8_t idx = 3;
+            for (uint8_t i = 0; i < 3; ++i) {
+                if (table[i].range > useMax) {
+                    idx = i;
+                    break;
+                }
+            }
+            low(w, useAbs ? 1u : 0u, 1);
+            low(w, idx, 2);
+            const float range = table[idx].range;
+            const uint8_t bits = table[idx].bits;
+            auto writeComp = [&](float value) {
+                float alpha = (value - (-range)) / (2.f * range);
+                if (alpha < 0.f) alpha = 0.f;
+                if (alpha > 1.f) alpha = 1.f;
+                const uint32_t maxv = (1u << bits) - 1u;
+                low(w, static_cast<uint32_t>(std::lround(alpha * maxv)), bits);
+            };
+            writeComp(useX);
+            writeComp(useY);
+            writeComp(useZ);
         };
         const float moveX = hasLastPure ? x - lastPureX : 0.f;
         const float moveY = hasLastPure ? y - lastPureY : 0.f;
@@ -607,9 +677,8 @@ struct NeonJoinClient::Impl {
             loggedContext = true;
             JOIN_LOGI("DIAG PLAYER_PURESYNC skipped at bitstream 0x0030: "
                       "SNativeTaskLocomotionSync (NativeTaskLocomotionPresentation 0x3C). "
-                      "Not read: HasJetPack, GetContactEntity and IsOnGround (bIsOnGround stays set). "
-                      "WriteCameraOrientation (CNetAPI.cpp 1023-1114) has no camera matrix; "
-                      "the 8-bit yaw below reuses GetCameraRotation and pitch stays level.");
+                      "Contact-relative position and some SPlayerPuresyncFlags still hardcoded. "
+                      "WriteCameraOrientation uses CopyCameraViewMatrix when available.");
         }
         w.Write(ServerWorld::SyncTimeContext(ServerWorld::LocalPlayer()));
         w.Write(keys);
@@ -620,7 +689,11 @@ struct NeonJoinClient::Impl {
         low(w, syncFlags, 15);                      // ground, duck, velocity while moving
         fixed24(w, x);
         fixed24(w, y);
-        w.Write(z);
+        // SPositionSync::Write clamps Z to [-SYNC_POSITION_LIMIT+1, SYNC_POSITION_LIMIT-1].
+        float zOut = z;
+        if (zOut > 99999.f) zOut = 99999.f;
+        if (zOut < -99999.f) zOut = -99999.f;
+        w.Write(zOut);
         low(w, rotationBits, 16);
         if (releaseVelocity) {
             // SVelocitySync::Write with modulus 0 (SyncStructures.h 582-587): one clear bit.
@@ -683,15 +756,7 @@ struct NeonJoinClient::Impl {
         };
         w.Write(playerArmorByte(WorldRPG::Game::CopyLocalArmor()));
         low(w, cameraBits, 12);                     // SCameraRotationSync = GetCameraRotation
-        const auto camZ = static_cast<uint8_t>(
-            std::clamp(std::lround(255.0 * ((static_cast<double>(cameraWrapped) + pi) / (2.0 * pi))), 0L, 255L));
-        w.Write(camZ);
-        w.Write(static_cast<uint8_t>(128));         // camera rot X, level
-        low(w, 0, 1);                               // camera offset is relative
-        low(w, 0, 2);                               // 3-bit offset table
-        low(w, 4, 3);
-        low(w, 4, 3);
-        low(w, 4, 3);
+        writeCameraOrientation(w, x, y, z);
         if (localWeapon.valid) PlayerWeaponSync::WritePure(w, localWeapon, keys);
         const auto damage = WorldRPG::Game::PeekDamage();
         if (damage.serial) {
@@ -851,8 +916,11 @@ struct NeonJoinClient::Impl {
                    std::fabs(az - bz) >= kFloatEpsilon;
         };
         auto fixed24 = [](BitStreamWriter& w, float coord) {
-            // SFloatSync<14, 10> at bitstream 0x0030 (SPositionComponentSync): value * 1024, 24 bits.
-            int32_t fixed = static_cast<int32_t>(std::lround(static_cast<double>(coord) * 1024.0));
+            // SFloatSync<14,10>::Write: clamp float to [-8192,8191] then *1024.
+            double d = static_cast<double>(coord);
+            if (d > 8191.0) d = 8191.0;
+            if (d < -8192.0) d = -8192.0;
+            int32_t fixed = static_cast<int32_t>(std::lround(d * 1024.0));
             if (fixed > 8388607) fixed = 8388607;
             if (fixed < -8388608) fixed = -8388608;
             WriteFieldLsb(w, static_cast<uint32_t>(fixed) & 0xFFFFFFu, 24);

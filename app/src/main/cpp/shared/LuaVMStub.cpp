@@ -1555,24 +1555,44 @@ static void WriteLuaValue(lua_State* L, int index, Net::BitStreamWriter& w, int 
             WriteBits(w, 1, 4);
             WriteBits(w, lua_toboolean(L, index) ? 1u : 0u, 1);
             return;
-        case LUA_TNUMBER:
+        case LUA_TNUMBER: {
+            // Desktop CLuaArgument::WriteToBitStream (CLuaArgument.cpp:682-707):
+            // int / float / double via GetDataTypeToUse.
             WriteBits(w, 3, 4);
             if (lua_isinteger(L, index)) {
                 WriteBits(w, 0, 1);
                 WriteCompressed(w, static_cast<uint32_t>(static_cast<int32_t>(lua_tointeger(L, index))), 4);
             } else {
-                WriteBits(w, 1, 1);
-                WriteBits(w, 0, 1);
-                w.Write(static_cast<float>(lua_tonumber(L, index)));
+                const double number = lua_tonumber(L, index);
+                const float asFloat = static_cast<float>(number);
+                if (static_cast<double>(asFloat) == number) {
+                    WriteBits(w, 1, 1);
+                    WriteBits(w, 0, 1);
+                    w.Write(asFloat);
+                } else {
+                    WriteBits(w, 1, 1);
+                    WriteBits(w, 1, 1);
+                    w.Write(number);
+                }
             }
             return;
+        }
         case LUA_TSTRING: {
+            // Desktop CLuaArgument.cpp:712-745: short strings use LUA_TSTRING (4) +
+            // compressed ushort length; longer strings use LUA_TSTRING_LONG (10) +
+            // compressed uint length after AlignWriteToByteBoundary.
             size_t length = 0;
             const char* text = lua_tolstring(L, index, &length);
-            WriteBits(w, 4, 4);
-            const auto clipped = static_cast<uint32_t>(std::min(length, size_t{65535}));
-            WriteCompressed(w, clipped, 2);
-            if (clipped && text) w.WriteBytes(reinterpret_cast<const uint8_t*>(text), clipped);
+            if (length <= 65535u) {
+                WriteBits(w, 4, 4);
+                WriteCompressed(w, static_cast<uint32_t>(length), 2);
+                if (length && text) w.WriteBytes(reinterpret_cast<const uint8_t*>(text), length);
+            } else {
+                WriteBits(w, 10, 4);
+                WriteCompressed(w, static_cast<uint32_t>(length), 4);
+                w.AlignWriteToByteBoundary();
+                if (length && text) w.WriteBytes(reinterpret_cast<const uint8_t*>(text), length);
+            }
             return;
         }
         case LUA_TTABLE: {
@@ -3163,8 +3183,18 @@ static void RunResourceJob(const WorldRPG::Script::ResourceLoadJob& job) {
     lua_pushglobaltable(L);
     lua_setfield(L, -2, "__index");
     lua_setmetatable(L, -2);
+    // Desktop CLuaMain.cpp:170-180: resource, resourceRoot, resourceName, guiRoot.
     PushElement(L, job.rootElement);
     lua_setfield(L, -2, "resourceRoot");
+    if (PushResourceInstance(L, job.netId, job.generation)) {
+        lua_setfield(L, -2, "resource");
+    }
+    lua_pushlstring(L, job.name.data(), job.name.size());
+    lua_setfield(L, -2, "resourceName");
+    if (const uint32_t gui = GuiEnsureResourceRoot(job.name, job.netId, job.generation)) {
+        PushElement(L, gui);
+        lua_setfield(L, -2, "guiRoot");
+    }
     KeepResourceEnvironment(L, job.generation, -1);
     const int envRef = luaL_ref(L, LUA_REGISTRYINDEX);
     int cachedOk = 0, noCacheOk = 0;
@@ -3200,7 +3230,8 @@ static void FlushPendingChat(lua_State* L) {
     g_dx.pendingChat.clear();
 }
 
-bool LuaVMStub::onChatMessage(const char* text, int red, int green, int blue) {
+bool LuaVMStub::onChatMessage(const char* text, int red, int green, int blue, uint8_t messageType,
+                              uint32_t sourceElement) {
     if (!text) return true;
     if (!g_dx.chatHooked || !pImpl_->L) {
         return true;
@@ -3213,8 +3244,10 @@ bool LuaVMStub::onChatMessage(const char* text, int red, int green, int blue) {
     lua_pushinteger(L, red);
     lua_pushinteger(L, green);
     lua_pushinteger(L, blue);
-    lua_pushinteger(L, 0);
-    return fireHandlers("onClientChatMessage", 5, ClientRootElement());
+    lua_pushinteger(L, messageType);
+    // CPacketHandler.cpp:1532-1533: fire on the speaker when present, else root.
+    const uint32_t source = sourceElement ? sourceElement : ClientRootElement();
+    return fireHandlers("onClientChatMessage", 5, source, nullptr, source != ClientRootElement());
 }
 
 // Fires onClientClick (and onClientCursorMove) for the queued touches. Signature as on desktop:
@@ -3906,13 +3939,14 @@ static bool ReadLuaArg(lua_State* L, Net::BitStreamReader& reader, int depth) {
         lua_pushnumber(L, number);
         return true;
     }
-    if (kind == 4 || kind == 9) {
+    if (kind == 4 || kind == 10) {
         uint32_t length = 0;
         const uint32_t maxLen = kind == 4 ? 65536u : 1024u * 1024u;
         if (!ReadCompressedBits(reader, kind == 4 ? 2 : 4, length) || length > maxLen) return false;
         // Desktop CLuaArgument::ReadFromBitStream (CLuaArgument.cpp:587-610):
-        // LUA_TSTRING_LONG (kind 9) aligns to a byte boundary before reading its payload.
-        if (kind == 9 && length > 0) reader.AlignReadToByteBoundary();
+        // LUA_TSTRING_LONG (kind 10) aligns to a byte boundary before reading its payload.
+        // CLuaArgument.h:25-26: LUA_TTABLEREF = 9, LUA_TSTRING_LONG = 10.
+        if (kind == 10 && length > 0) reader.AlignReadToByteBoundary();
         std::string text(length, '\0');
         if (length && !reader.ReadBits(reinterpret_cast<uint8_t*>(text.data()), length * 8)) return false;
         lua_pushlstring(L, text.data(), length);
@@ -3928,7 +3962,8 @@ static bool ReadLuaArg(lua_State* L, Net::BitStreamReader& reader, int depth) {
         }
         return true;
     }
-    if (kind == 10) {
+    // Desktop CLuaArgument.h:25: LUA_TTABLEREF = 9 (compressed table index into knownTables).
+    if (kind == 9) {
         uint32_t ref = 0;
         if (!ReadCompressedBits(reader, 4, ref)) return false;
         lua_pushnil(L);
@@ -4344,8 +4379,9 @@ void ActiveVmResetSession() {
     g_dx.screenW = width;
     g_dx.screenH = height;
 }
-bool ActiveVmOnChat(const char* text, int red, int green, int blue) {
-    return g_active && g_active->onChatMessage(text, red, green, blue);
+bool ActiveVmOnChat(const char* text, int red, int green, int blue, uint8_t messageType,
+                    uint32_t sourceElement) {
+    return g_active && g_active->onChatMessage(text, red, green, blue, messageType, sourceElement);
 }
 void ActiveVmAppendDraw(const std::string& lines) { g_dx.frame += lines; }
 void ActiveVmAppendPostGuiDraw(const std::string& lines) { g_dx.postGuiFrame += lines; }

@@ -126,9 +126,12 @@ public:
     void Write(uint32_t value);
     void Write(int32_t value);
     void Write(float value);
+    void Write(double value);
     void Write(const char* str);
     void WriteBytes(const uint8_t* data, size_t length);
     void WriteBits(const uint8_t* data, size_t bitCount);
+    // RakNet BitStream::AlignWriteToByteBoundary: pad to the next byte boundary.
+    void AlignWriteToByteBoundary();
 
     // Integer compression shared by NeonJoinProtocol and the Lua writer.
     // `bytes` is the width (1-4). Partial bytes stay on the existing right-aligned path.

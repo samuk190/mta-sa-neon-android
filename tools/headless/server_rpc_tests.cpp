@@ -704,11 +704,11 @@ void Objects() {
 
 void QueueAndSession() {
     Fixture f;
-    for (int i = 0; i < 600; ++i) f.Send(Pkt(Rpc::SetPlayerMoney).I32(i).w);
-    Check(ServerRpc::Pending() <= 512, "the queue is bounded");
+    for (int i = 0; i < 4200; ++i) f.Send(Pkt(Rpc::SetPlayerMoney).I32(i).w);
+    Check(ServerRpc::Pending() <= 4096, "the queue is bounded");
     f.Pump();
     Check(ServerRpc::Pending() == 0, "Pump drains the queue");
-    Check(LuaNumber(f, "getPlayerMoney()") == 511, "operations run in arrival order, the overflow is dropped");
+    Check(LuaNumber(f, "getPlayerMoney()") == 4095, "operations run in arrival order, the overflow is dropped");
     Check(f.Send(Pkt(Rpc::SetCameraTarget).U8(17).Id(ServerWorld::LocalPlayer()).w), "SET_CAMERA_TARGET bumps context");
     Check(ServerRpc::CameraSyncTimeContext() == 17, "camera context stored");
     f.Send(Pkt(Rpc::SetPlayerMoney).I32(9).w);

@@ -82,6 +82,16 @@ constexpr size_t kGetterCount = static_cast<size_t>(Getter::Count);
 // disabled. An axis getter drops only the disabled direction, as CClientPad::ProcessToggledControl does
 // (CClientPad.cpp:803-870: "left" clears LeftStickX < 0, "right" clears LeftStickX > 0, "forwards" clears
 // LeftStickY < 0, "backwards" clears LeftStickY > 0, and the vehicle forms act on the same stick).
+// Forced states from setControlState / setPedControlState(localPlayer) / SET_CONTROL_STATE (107) and
+// setAnalogControlState are applied after the toggle mask (CClientPad.cpp:133-208).
 int32_t MaskGetter(Getter getter, int32_t raw);
+
+// CClientPad::SetControlState for the local player. Digital force; returns false for unknown names.
+bool SetForcedControlState(const char* name, bool enabled);
+// Clear one forced digital control, or all when name is null.
+void ClearForcedControlState(const char* name);
+// CClientPad::SetControlState(float) for the 14 analog names. value in [0,1]; < 0 clears the override.
+bool SetForcedAnalogState(const char* name, float value);
+void ClearAllForced();
 
 }  // namespace WorldRPG::Controls

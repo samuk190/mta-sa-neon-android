@@ -40,8 +40,8 @@ namespace {
 using Net::BitStreamReader;
 namespace Rpc = MtaIds::Rpc;
 
-// A stalled VM must not grow the queue without bound. 512 RPCs is far more than a server sends in the seconds
-// before the VM exists (a join sends well under a hundred).
+// A stalled VM must not grow the queue without bound. Raised to 4096 in alpha.10: large servers send
+// several hundred RPCs during a join before the VM exists, and 512 dropped some of them.
 constexpr size_t kMaxQueued = 4096;
 
 std::mutex g_mutex;

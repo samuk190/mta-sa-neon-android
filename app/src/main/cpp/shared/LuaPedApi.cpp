@@ -3,6 +3,7 @@
 #include "LuaApiExtra.h"
 #include "LuaFieldApi.h"
 #include "LuaVMStub.h"
+#include "ControlToggles.h"
 #include "ServerWorld.h"
 #include "PedQueries.h"
 #include "WorldNativeBridge.h"
@@ -878,16 +879,21 @@ int SetPedControlState(lua_State* L) {
         lua_pushboolean(L, 0);
         return 1;
     }
+    const bool enabled = lua_toboolean(L, stateIndex) != 0;
     {
         std::lock_guard lock(g_controlMu);
-        g_controls[id][control] = lua_toboolean(L, stateIndex) != 0;
+        g_controls[id][control] = enabled;
     }
-    if (std::strcmp(ServerWorld::ElementKindName(id), "ped") == 0 && ServerWorld::ActorHosted(id)) {
-        lua_pushboolean(L, Game::SetOwnedPedControl(id, control.c_str(), lua_toboolean(L, stateIndex) != 0));
+    // Desktop CClientPad::SetControlState / CInputRPCs::SetControlState: local player
+    // drives the real pad; hosted client peds use the owned-control path.
+    if (id == ServerWorld::LocalPlayer()) {
+        lua_pushboolean(L, Controls::SetForcedControlState(control.c_str(), enabled) ? 1 : 0);
         return 1;
     }
-    static bool once = false;
-    DiagOnce(once, "DIAG setPedControlState: CPad is not written; the control is stored for getPedControlState");
+    if (std::strcmp(ServerWorld::ElementKindName(id), "ped") == 0 && ServerWorld::ActorHosted(id)) {
+        lua_pushboolean(L, Game::SetOwnedPedControl(id, control.c_str(), enabled) ? 1 : 0);
+        return 1;
+    }
     lua_pushboolean(L, 1);
     return 1;
 }
@@ -4902,7 +4908,7 @@ float PlayerMaxHealthOf(uint32_t id) {
 // inside CHud::Draw on MainThread in the exact same GL frame as the 3D peds.
 void AppendPlayerNametags(std::string& frame, int screenW, int screenH) {
     (void)frame;
-    if (screenW <= 0 || screenH <= 0) {
+    if (screenW <= 0 || screenH <= 0 || !MapNametagsEnabled()) {
         Game::SetPlayerNametags({});
         return;
     }
@@ -5022,6 +5028,7 @@ void RpcSetPedFightingStyle(uint32_t id, uint8_t style) {
     state.haveFight = true;
     state.fight = style;
     StoreBody(id, state);
+    WorldNative::SetPedFightingStyle(id, style);
 }
 
 void RpcSetPedMoveAnim(uint32_t id, uint32_t anim) {
@@ -5030,6 +5037,7 @@ void RpcSetPedMoveAnim(uint32_t id, uint32_t anim) {
     state.haveWalk = true;
     state.walk = anim;
     StoreBody(id, state);
+    WorldNative::SetPedWalkingStyle(id, static_cast<int32_t>(anim));
 }
 
 void RpcSetPedOnFire(uint32_t id, bool onFire) {
@@ -5044,6 +5052,7 @@ void RpcSetPedHeadless(uint32_t id, bool headless) {
     state.haveHead = true;
     state.headless = headless;
     StoreBody(id, state);
+    WorldNative::SetPedHeadless(id, headless);
 }
 
 void NotePedArmor(uint32_t id, float armor) {
@@ -5067,15 +5076,14 @@ void RpcSetPedFrozen(uint32_t id, bool frozen) {
 }
 
 void PedSetServerControlState(const std::string& control, bool enabled) {
+    // CInputRPCs::SetControlState (CInputRPCs.cpp:220-239): always the local player.
     const uint32_t id = ServerWorld::LocalPlayer();
     if (!id || control.empty() || !KnownControl(control.c_str())) return;
     {
         std::lock_guard lock(g_controlMu);
         g_controls[id][control] = enabled;
     }
-    if (std::strcmp(ServerWorld::ElementKindName(id), "ped") == 0 && ServerWorld::ActorHosted(id)) {
-        Game::SetOwnedPedControl(id, control.c_str(), enabled);
-    }
+    Controls::SetForcedControlState(control.c_str(), enabled);
 }
 
 void RpcReloadPedWeapon(uint32_t id) {
